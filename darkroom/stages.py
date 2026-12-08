@@ -21,6 +21,13 @@ DENOISED = "denoised.fits"
 DECONVOLVED = "deconvolved.fits"
 STRETCHED_FIT = "stretched.fit"
 STRETCHED_TIF = "stretched.tif"
+STRETCHED_JPG = "stretched.jpg"
+# [denoise] sky_strength > 0: a second, more strongly denoised version for the sky
+DENOISED_SKY = "denoised_sky.fits"
+DECONVOLVED_SKY = "deconvolved_sky.fits"
+STRETCH_TARGET = "stretched_target"     # the two versions stretched separately (only the .jpg is kept)
+STRETCH_SKY = "stretched_sky"
+STRETCH_MASK_JPG = "stretched_mask.jpg"  # preview of the blend mask (white = target version)
 STARLESS = "starless.tif"
 FINAL = "final"
 PROCESS = "process"
@@ -478,13 +485,21 @@ def color(work: Path, sensor="Sony IMX585", filt="UV/IR Block", focal=160.0, pix
     tools.check_outputs([spcc], log)
 
 
-def denoise(work: Path, strength: float = 0.6, cpu: bool = False) -> None:
+def denoise(work: Path, strength: float = 0.6, cpu: bool = False, sky_strength: float = 0.0) -> None:
+    """``sky_strength`` > 0 also writes denoised_sky.fits at that strength, for the sky."""
     from . import denoise as dn
     work = _abs(work)
     src = tools.require_file(work / SPCC, "colour-calibrated image (run `darkroom color` first)")
+    sky = (work / DENOISED_SKY, sky_strength) if sky_strength > 0 else None
     with tools.StageLog(work, "denoise") as log:
-        dn.run(src, work / DENOISED, strength, cpu, log.path, log)
-    tools.check_outputs([work / DENOISED], log.path)
+        dn.run(src, work / DENOISED, strength, cpu, log.path, log, sky=sky)
+    tools.check_outputs([work / DENOISED] + ([work / DENOISED_SKY] if sky else []), log.path)
+
+
+def sky_on(denoise_table: dict) -> bool:
+    """[denoise] sky_strength > 0: the sky is denoised at its own strength and blended in after
+    the stretch (see blend_target_sky)."""
+    return float(denoise_table.get("sky_strength", 0) or 0) > 0
 
 
 def deconv_on(deconv_table: dict) -> bool:
@@ -497,16 +512,28 @@ def stretch_source(deconv_table: dict) -> str:
     return DECONVOLVED if deconv_on(deconv_table) else DENOISED
 
 
-def deconv(work: Path, strength: float = 0.0, psf="auto", cpu: bool = False) -> None:
+def stretch_sky_source(deconv_table: dict, denoise_table: dict) -> str | None:
+    """The sky version the stretch stage also reads when [denoise] sky_strength is on, else None."""
+    if not sky_on(denoise_table):
+        return None
+    return DECONVOLVED_SKY if deconv_on(deconv_table) else DENOISED_SKY
+
+
+def deconv(work: Path, strength: float = 0.0, psf="auto", cpu: bool = False, sky: bool = False) -> None:
+    """``sky``: also deconvolve denoised_sky.fits into deconvolved_sky.fits ([denoise] sky_strength)."""
     from . import deconv as dc
     work = _abs(work)
     if not strength > 0:
         raise tools.StageError("deconvolution is off ([deconv] strength = 0); set [deconv] strength or pass "
                                "--strength (0 < value <= 1)")
     src = tools.require_file(work / DENOISED, "denoised image (run `darkroom denoise` first)")
+    pair = None
+    if sky:
+        pair = (tools.require_file(work / DENOISED_SKY, "denoised sky version ([denoise] sky_strength is on; "
+                                   "run `darkroom denoise` first)"), work / DECONVOLVED_SKY)
     with tools.StageLog(work, "deconv") as log:
-        dc.run(src, work / DECONVOLVED, strength, psf, cpu, log.path, log)
-    tools.check_outputs([work / DECONVOLVED], log.path)
+        dc.run(src, work / DECONVOLVED, strength, psf, cpu, log.path, log, sky=pair)
+    tools.check_outputs([work / DECONVOLVED] + ([work / DECONVOLVED_SKY] if sky else []), log.path)
 
 
 def sky_level(path: Path, balance=(1.0, 1.0, 1.0)) -> float:
@@ -536,25 +563,40 @@ def sky_level(path: Path, balance=(1.0, 1.0, 1.0)) -> float:
     return float(np.median(mean[np.isfinite(mean)]))
 
 
-def stretch(work: Path, asinh=25.0, shadows=-2.5, target_bg=0.10, sat=0.35, src: str = DENOISED,
-            method: str = "asinh", ghs_d=4.0, ghs_b=12.0, ghs_hp=0.9, ghs_sp="auto",
-            balance="1,1,1") -> None:
-    from .config import parse_balance
-    work = _abs(work)
-    what = ("deconvolved image (run `darkroom deconv` first)" if src == DECONVOLVED
-            else "denoised image (run `darkroom denoise` first)")
-    tools.require_file(work / src, what)
-    if method not in ("asinh", "ghs"):
-        raise tools.StageError(f'[stretch] method should be "asinh" or "ghs", got {method!r}')
-    try:
-        bal = parse_balance(balance)
-    except ValueError as e:
-        raise tools.StageError(f"[stretch] {e}") from None
-    values = {"WORK": str(work), "ASINH": siril.fmt_num(asinh), "SHADOWS": siril.fmt_num(shadows),
-              "TARGET_BG": siril.fmt_num(target_bg), "SAT": siril.fmt_num(sat), "INPUT": src}
-    if bal != (1.0, 1.0, 1.0):
-        r, g, b = (siril.fmt_num(v) for v in bal)
-        values["BALANCE"] = f"{r} 0 0 0 {g} 0 0 0 {b}"
+# The blend of [denoise] sky_strength: a soft mask from the blurred brightness of the sky
+# version's stretched image, 0 on the sky and 1 on the target, between these levels (as a
+# fraction of the way from the sky median to the 99.9th percentile) with a smoothstep.
+SKY_MASK_LO = 0.08
+SKY_MASK_HI = 0.35
+SKY_MASK_BLUR = 6.0           # Gaussian sigma in pixels
+
+
+def sky_blend_mask(sky_img, lo: float = SKY_MASK_LO, hi: float = SKY_MASK_HI, blur: float = SKY_MASK_BLUR):
+    """The blend mask (H x W, 0..1) from a stretched H x W x 3 image in 0..1: 0 where it is
+    sky, 1 where it is target (and bright stars), smooth in between."""
+    import numpy as np
+    from scipy.ndimage import gaussian_filter
+    lum = gaussian_filter(np.asarray(sky_img, dtype=np.float32).mean(-1), blur)
+    sky = float(np.median(lum))
+    top = float(np.percentile(lum, 99.9))
+    z = (lum - sky) / max(top - sky, 1e-6)
+    m = np.clip((z - lo) / (hi - lo), 0, 1)
+    return (m * m * (3 - 2 * m)).astype(np.float32)
+
+
+def blend_target_sky(target_img, sky_img, mask):
+    """mask * target + (1 - mask) * sky, for H x W x 3 images and an H x W mask."""
+    import numpy as np
+    m = np.asarray(mask, dtype=np.float32)[..., None]
+    return m * np.asarray(target_img, dtype=np.float32) + (1 - m) * np.asarray(sky_img, dtype=np.float32)
+
+
+def _siril_stretch(work: Path, src: str, values: dict, bal, method: str, ghs_hp, ghs_sp,
+                   log_name: str, script_name: str = "stretch.ssf", output: str | None = None) -> None:
+    """Run stretch.ssf on ``src``; with ``output``, it writes <output>.fit/.tif/.jpg instead of stretched.*"""
+    values = values | {"INPUT": src}
+    if output:
+        values["OUTPUT"] = output
     note = None
     if method == "ghs":
         if ghs_sp == "auto":
@@ -567,14 +609,108 @@ def stretch(work: Path, asinh=25.0, shadows=-2.5, target_bg=0.10, sat=0.35, src:
             sp = float(ghs_sp)
             note = f"[darkroom] ghs SP = {siril.fmt_num(sp)} (set)"
         print(note, flush=True)
-        values |= {"GHS": "1", "GHS_D": siril.fmt_num(ghs_d), "GHS_B": siril.fmt_num(ghs_b),
-                   "GHS_SP": siril.fmt_num(sp), "GHS_HP": siril.fmt_num(ghs_hp)}
-    script = siril.render_file("stretch.ssf", work, values)
-    log = tools.logs_dir(work) / "stretch.log"
+        values["GHS_SP"] = siril.fmt_num(sp)
+    if script_name == "stretch.ssf":
+        script = siril.render_file("stretch.ssf", work, values)
+    else:                                       # keep the target version's script beside it
+        script = (tools.logs_dir(work) / script_name).resolve()
+        script.write_text(siril.render((siril.template_dir() / "stretch.ssf").read_text(), values))
+    log = tools.logs_dir(work) / log_name
     siril.run_script(script, log)
     if note:
         with open(log, "a") as f:            # run_script starts the log afresh
             f.write(note + "\n")
+    name = output or Path(STRETCHED_FIT).stem
+    tools.check_outputs([work / f"{name}.fit", work / f"{name}.tif"], log)
+
+
+def stretch(work: Path, asinh=25.0, shadows=-2.5, target_bg=0.10, sat=0.35, src: str = DENOISED,
+            method: str = "asinh", ghs_d=4.0, ghs_b=12.0, ghs_hp=0.9, ghs_sp="auto",
+            balance="1,1,1", sky_src: str | None = None) -> None:
+    """``sky_src`` ([denoise] sky_strength on): stretch ``src`` and ``sky_src`` separately with the
+    same settings (ghs_sp = "auto" measured on each), then blend them, target from ``src`` and
+    sky from ``sky_src`` (see sky_blend_mask), into stretched.fit/.tif/.jpg."""
+    from .config import parse_balance
+    work = _abs(work)
+    what = ("deconvolved image (run `darkroom deconv` first)" if src == DECONVOLVED
+            else "denoised image (run `darkroom denoise` first)")
+    tools.require_file(work / src, what)
+    if sky_src:
+        tools.require_file(work / sky_src, f"sky version ([denoise] sky_strength is on; run "
+                           f"`darkroom {'deconv' if sky_src == DECONVOLVED_SKY else 'denoise'}` first)")
+    if method not in ("asinh", "ghs"):
+        raise tools.StageError(f'[stretch] method should be "asinh" or "ghs", got {method!r}')
+    try:
+        bal = parse_balance(balance)
+    except ValueError as e:
+        raise tools.StageError(f"[stretch] {e}") from None
+    values = {"WORK": str(work), "ASINH": siril.fmt_num(asinh), "SHADOWS": siril.fmt_num(shadows),
+              "TARGET_BG": siril.fmt_num(target_bg), "SAT": siril.fmt_num(sat)}
+    if bal != (1.0, 1.0, 1.0):
+        r, g, b = (siril.fmt_num(v) for v in bal)
+        values["BALANCE"] = f"{r} 0 0 0 {g} 0 0 0 {b}"
+    if method == "ghs":
+        values |= {"GHS": "1", "GHS_D": siril.fmt_num(ghs_d), "GHS_B": siril.fmt_num(ghs_b),
+                   "GHS_HP": siril.fmt_num(ghs_hp)}
+    if not sky_src:
+        _siril_stretch(work, src, values, bal, method, ghs_hp, ghs_sp, "stretch.log")
+        return
+    _siril_stretch(work, src, values, bal, method, ghs_hp, ghs_sp, "stretch.log", output=STRETCH_TARGET)
+    _siril_stretch(work, sky_src, values, bal, method, ghs_hp, ghs_sp, "stretch_sky.log",
+                   script_name="stretch_sky.ssf", output=STRETCH_SKY)
+    _write_sky_blend(work, src, sky_src)
+
+
+def _write_sky_blend(work: Path, src: str, sky_src: str) -> None:
+    """Blend stretched_target.* and stretched_sky.* into stretched.tif, .fit and .jpg, write
+    the mask preview, and delete the per-version FITS and TIFF files (their .jpg stay)."""
+    import numpy as np
+    import tifffile
+    from astropy.io import fits
+    from PIL import Image
+    log = tools.logs_dir(work) / "stretch.log"
+    tif = {k: work / f"{k}.tif" for k in (STRETCH_TARGET, STRETCH_SKY)}
+    fit = {k: work / f"{k}.fit" for k in (STRETCH_TARGET, STRETCH_SKY)}
+    with tifffile.TiffFile(tif[STRETCH_TARGET]) as t:
+        page = t.pages[0]
+        icc = page.tags["InterColorProfile"].value if "InterColorProfile" in page.tags else None
+        target = page.asarray()
+    sky = tifffile.imread(tif[STRETCH_SKY])
+    if target.shape != sky.shape or target.ndim != 3 or target.shape[-1] != 3:
+        raise tools.StageError(f"stretch: {tif[STRETCH_TARGET].name} and {tif[STRETCH_SKY].name} should be "
+                               f"RGB images of one size, got {target.shape} and {sky.shape}")
+    scale = 65535.0 if target.dtype == np.uint16 else 1.0
+    target = target.astype(np.float32) / scale
+    sky = sky.astype(np.float32) / scale
+    mask = sky_blend_mask(sky)
+    out = np.clip(blend_target_sky(target, sky, mask), 0, 1)
+    del target, sky
+    out16 = (out * 65535 + 0.5).astype(np.uint16)
+    tifffile.imwrite(work / STRETCHED_TIF, out16, photometric="rgb", iccprofile=icc)
+    Image.fromarray((out16 >> 8).astype(np.uint8)).save(work / STRETCHED_JPG, quality=95)
+    del out, out16
+    # The FITS files are stored bottom-up, the TIFFs top-down: the mask is flipped for them.
+    with fits.open(fit[STRETCH_TARGET]) as h:
+        hdr, ft = h[0].header.copy(), h[0].data.astype(np.float32)
+    fs = fits.getdata(fit[STRETCH_SKY]).astype(np.float32)
+    if ft.shape != fs.shape or ft.shape != (3, *mask.shape):
+        raise tools.StageError(f"stretch: {fit[STRETCH_TARGET].name} and {fit[STRETCH_SKY].name} do not match "
+                               f"the TIFFs (shapes {ft.shape}, {fs.shape}, mask {mask.shape})")
+    mf = mask[::-1][None]
+    hdr["HISTORY"] = f"darkroom: target from {src}, sky from {sky_src}, blended after the stretch"
+    fits.PrimaryHDU((mf * ft + (1 - mf) * fs).astype(np.float32), header=hdr).writeto(
+        work / STRETCHED_FIT, overwrite=True)
+    small = Image.fromarray((mask * 255 + 0.5).astype(np.uint8))
+    small.resize((max(1, mask.shape[1] // 3), max(1, mask.shape[0] // 3))).save(work / STRETCH_MASK_JPG,
+                                                                                    quality=90)
+    for p in (*tif.values(), *fit.values()):
+        p.unlink(missing_ok=True)
+    msg = (f"[darkroom] blended after the stretch: target from {src}, sky from {sky_src}; mask mean "
+           f"{float(mask.mean()):.3f}, {100 * float((mask > 0.5).mean()):.1f}% above 0.5 "
+           f"(preview {STRETCH_MASK_JPG}; the sky version's Siril log is stretch_sky.log)")
+    print(msg, flush=True)
+    with open(log, "a") as f:
+        f.write(msg + "\n")
     tools.check_outputs([work / STRETCHED_FIT, work / STRETCHED_TIF], log)
 
 
@@ -711,6 +847,8 @@ def result_params(stage: str, table: dict) -> dict:
     for k in _RESULT_KEYS[stage]:
         v = table[k]
         out[k] = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and k != "erode" else v
+    if stage == "denoise" and sky_on(table):
+        out["sky_strength"] = float(table["sky_strength"])     # recorded only when on
     if stage == "color" and str(table.get("narrowband", "none")) != "none":
         out["narrowband"] = table["narrowband"]
     if stage == "stretch":
@@ -766,21 +904,37 @@ def _mosaic_optics(table: dict) -> dict:
 _OPTIONAL_KEYS = {"stack": ("subs_count", "subs_digest", "focal", "pixel")}
 
 
-def stretch_params(stretch_table: dict, deconv_table: dict) -> dict:
+def stretch_params(stretch_table: dict, deconv_table: dict, denoise_table: dict | None = None) -> dict:
     """Recorded settings of the stretch stage. Its input is recorded only when it is
     deconvolved.fits, so work dirs made before the deconv stage existed (or with it off) stay
-    up to date, and switching deconvolution on or off reruns stretch and what follows."""
+    up to date, and switching deconvolution on or off reruns stretch and what follows. The
+    same goes for [denoise] sky_strength, recorded (with the sky input) only when on."""
     out = result_params("stretch", stretch_table)
     if deconv_on(deconv_table):
         out["input"] = DECONVOLVED
+    if denoise_table is not None and sky_on(denoise_table):
+        out["sky_strength"] = float(denoise_table["sky_strength"])
+        out["sky_input"] = stretch_sky_source(deconv_table, denoise_table)
     return out
 
 
-def outputs(work: Path, stage: str) -> list[Path]:
+def deconv_params(deconv_table: dict, denoise_table: dict | None = None) -> dict:
+    """Recorded settings of the deconv stage; [denoise] sky_strength only when on."""
+    out = result_params("deconv", deconv_table)
+    if denoise_table is not None and sky_on(denoise_table):
+        out["sky_strength"] = float(denoise_table["sky_strength"])
+    return out
+
+
+def outputs(work: Path, stage: str, params: dict | None = None) -> list[Path]:
+    """The files ``stage`` writes; with ``params`` (its recorded settings) the sky versions of
+    [denoise] sky_strength are included when it is on."""
     work = _abs(work)
     names = {"stack": [STACK], "bge": [BGE, BGE_BACKGROUND], "color": [SPCC], "denoise": [DENOISED],
              "deconv": [DECONVOLVED], "stretch": [STRETCHED_FIT, STRETCHED_TIF], "starnet": [STARLESS],
              "finish": [f"{FINAL}.tif", f"{FINAL}.jpg"]}[stage]
+    if params and params.get("sky_strength"):
+        names = names + {"denoise": [DENOISED_SKY], "deconv": [DECONVOLVED_SKY]}.get(stage, [])
     return [work / n for n in names]
 
 
@@ -793,8 +947,9 @@ def inputs(work: Path, stage: str, params: dict) -> list[Path]:
             files.append(Path(params["dark"]))
         files += [Path(params[k]) for k in ("bias", "flats") if params.get(k)]
         return files
-    names = {"bge": [STACK], "color": [BGE], "denoise": [SPCC], "deconv": [DENOISED],
-             "stretch": [params.get("input", DENOISED)],
+    names = {"bge": [STACK], "color": [BGE], "denoise": [SPCC],
+             "deconv": [DENOISED] + ([DENOISED_SKY] if params.get("sky_strength") else []),
+             "stretch": [params.get("input", DENOISED)] + ([params["sky_input"]] if params.get("sky_input") else []),
              "starnet": [STRETCHED_TIF], "finish": [STRETCHED_TIF, STARLESS]}[stage]
     if stage == "finish" and params.get("stars") == "keep":
         names = [STRETCHED_TIF]                 # the starless image is not read
@@ -894,7 +1049,7 @@ def same_params(stage: str, old: dict | None, new: dict) -> bool:
 
 def up_to_date(work: Path, stage: str, params: dict) -> tuple[bool, str]:
     """(True, "") if ``stage`` can be skipped, else (False, reason it has to run)."""
-    outs = outputs(work, stage)
+    outs = outputs(work, stage, params)
     missing = [p.name for p in outs if not p.is_file()]
     if missing:
         return False, f"{missing[0]} does not exist"

@@ -199,7 +199,19 @@ def measure_fwhm(image: np.ndarray, log=None, max_stars: int = 300, min_stars: i
 
 # ---------------------------------------------------------------------- run
 
-def run(src: Path, dst: Path, strength: float, psf, cpu: bool, log_path: Path, log=print) -> None:
+def _read_rgb(src: Path):
+    from astropy.io import fits
+    with fits.open(src) as hdul:
+        hdr, data = hdul[0].header, hdul[0].data.astype(np.float32)
+    if not (data.ndim == 3 and data.shape[0] == 3):
+        raise tools.StageError(f"{src}: expected a 3-channel Siril/GraXpert FITS, got shape {data.shape}")
+    return hdr, np.ascontiguousarray(np.moveaxis(data, 0, -1))
+
+
+def run(src: Path, dst: Path, strength: float, psf, cpu: bool, log_path: Path, log=print,
+        sky: tuple[Path, Path] | None = None) -> None:
+    """Deconvolve ``src`` into ``dst``. ``sky`` = (source, destination): deconvolve that image
+    too, with the same model, strength and PSF (the sky version of [denoise] sky_strength)."""
     import onnxruntime as ort
     from astropy.io import fits
 
@@ -210,11 +222,7 @@ def run(src: Path, dst: Path, strength: float, psf, cpu: bool, log_path: Path, l
             "(the same as `darkroom fetch-models --deconv`)")
         models.fetch_deconv_model(log_path, log)
     models.verify_deconv_model(model)
-    with fits.open(src) as hdul:
-        hdr, data = hdul[0].header, hdul[0].data.astype(np.float32)
-    if not (data.ndim == 3 and data.shape[0] == 3):
-        raise tools.StageError(f"{src}: expected a 3-channel Siril/GraXpert FITS, got shape {data.shape}")
-    img = np.ascontiguousarray(np.moveaxis(data, 0, -1))
+    hdr, img = _read_rgb(src)
     if min(img.shape[:2]) < WIN // 2:
         raise tools.StageError(f"{src}: the image is {img.shape[1]}x{img.shape[0]}; deconvolution needs at "
                                f"least {WIN // 2} pixels on each side")
@@ -235,10 +243,21 @@ def run(src: Path, dst: Path, strength: float, psf, cpu: bool, log_path: Path, l
     sess = ort.InferenceSession(str(model), providers=prov)
     log(f"providers: {sess.get_providers()}  (load {time.time() - t:.1f}s)")
 
+    history = (f"GraXpert object deconvolution {models.DECONV_VERSION} strength {strength:g} "
+               f"psf {fwhm:.2f}px via onnxruntime {ort.__version__} {backend}")
     t = time.time()
     out = deconvolve(img, sess, strength, fwhm, log)
     log(f"deconvolution done in {time.time() - t:.1f}s")
     check_finite(out, "deconv")
-    hdr["HISTORY"] = (f"GraXpert object deconvolution {models.DECONV_VERSION} strength {strength:g} "
-                      f"psf {fwhm:.2f}px via onnxruntime {ort.__version__} {backend}")
+    hdr["HISTORY"] = history
     fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr).writeto(dst, overwrite=True)
+    if sky:
+        sky_src, sky_dst = sky
+        hdr, img = _read_rgb(sky_src)
+        log(f"deconvolving {Path(sky_src).name} (the sky version) with the same strength and PSF")
+        t = time.time()
+        out = deconvolve(img, sess, strength, fwhm, log)
+        log(f"deconvolution done in {time.time() - t:.1f}s")
+        check_finite(out, "deconv")
+        hdr["HISTORY"] = history
+        fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr).writeto(sky_dst, overwrite=True)

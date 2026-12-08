@@ -93,7 +93,7 @@ def test_stretch_command_passes_the_settings(tmp_path, monkeypatch):
     write(tmp_path, '[stretch]\nmethod = "ghs"\nbalance = "0.92,0.90,1.18"\n')
     assert cli.main(["stretch", "--work", str(tmp_path), "--ghs-sp", "0.003"]) == 0
     assert got == {"src": "denoised.fits", "method": "ghs", "ghs_d": 4.0, "ghs_b": 12.0, "ghs_hp": 0.9,
-                   "ghs_sp": 0.003, "balance": "0.92,0.90,1.18"}
+                   "ghs_sp": 0.003, "balance": "0.92,0.90,1.18", "sky_src": None}
 
 
 # --- the script

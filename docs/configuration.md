@@ -122,7 +122,22 @@ If the fetch fails on every server, Siril downloads the spectra itself, as it do
 | Key | Default | Meaning |
 |---|---|---|
 | `strength` | 0.6 | 0 to 1 |
+| `sky_strength` | 0 (off) | 0 to 1: a second strength for the sky, blended in after the stretch; `strength` then sets the target. See below |
 | `cpu` | false | run on the CPU instead of the Apple GPU (about 15 times slower) |
+
+### A cleaner sky with the target unchanged: `sky_strength`
+
+A stronger denoise cleans a grainy sky, but it can make the target paler. The stretch (the autostretch, and GHS with `ghs_sp = "auto"`) is measured from the sky, so on a cleaner sky it stretches harder and lifts the bright target toward white. Mixing two denoise strengths before the stretch therefore changes nothing; the mix has to happen after it.
+
+With `sky_strength` above 0, the `denoise` stage writes a second image, `denoised_sky.fits`, at that strength, from the same model run. The `deconv` stage, when it is on, deconvolves it too (`deconvolved_sky.fits`). The `stretch` stage stretches both with the same settings, each as it would be stretched alone, and blends the two stretched images through a soft mask made from the sky version's brightness, blurred over 6 pixels: the sky comes from the `sky_strength` version, the target and the bright stars from the `strength` version, with a smooth change between them. The result is the usual `stretched.tif`, `stretched.fit` and `stretched.jpg`, so StarNet and `finish` work as before. `stretched_target.jpg`, `stretched_sky.jpg` and `stretched_mask.jpg` (white where the target version is used) are kept for checking.
+
+```toml
+[denoise]
+strength = 0.6        # the target
+sky_strength = 0.9    # the sky
+```
+
+Try it when a stronger denoise fixes a noisy sky but turns the target pale. On M42 (2 h 11 min, low in the sky) it kept the nebula's colour from the 0.6 run and the sky noise of the 0.9 run; on ten hours of M31 the gain was small (see the [gallery](gallery.md#m42-the-orion-nebula)). The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it; at 0 nothing changes and existing work directories stay up to date.
 
 ## [deconv]
 
@@ -215,7 +230,7 @@ On the two-night M31 stack (GHS, `balance = "0.92,0.90,1.18"`, `black = 0.06`, `
 
 ## Value checks
 
-Values are checked when the settings are read, before any stage runs: `[color] focal` and `pixel` above 0; `[bge] smoothing` and `[denoise] strength` from 0 to 1; `[stretch] asinh` above 0, `shadows` from -10 to 0, `target_bg` between 0 and 1, `sat` at least -1, `method` `asinh` or `ghs`, `ghs_d` from 0 to 10, `ghs_b` from -5 to 15, `ghs_hp` from 0 to 1, `ghs_sp` `"auto"` or from 0 to `ghs_hp`, `balance` three numbers from 0.5 to 2; `[finish] gamma` and `sharpen_radius` above 0, `mid` between 0 and 1, `black` from 0 to below 1, `sat`, `yb` and `sharpen` at least 0, `core`, `star_strength`, `blue_shift` and `core_white` from 0 to 1, `erode` a whole number of at least 0. NaN and infinity are refused. The `[color]` names cannot contain a double quote.
+Values are checked when the settings are read, before any stage runs: `[color] focal` and `pixel` above 0; `[bge] smoothing`, `[denoise] strength` and `sky_strength` from 0 to 1; `[stretch] asinh` above 0, `shadows` from -10 to 0, `target_bg` between 0 and 1, `sat` at least -1, `method` `asinh` or `ghs`, `ghs_d` from 0 to 10, `ghs_b` from -5 to 15, `ghs_hp` from 0 to 1, `ghs_sp` `"auto"` or from 0 to `ghs_hp`, `balance` three numbers from 0.5 to 2; `[finish] gamma` and `sharpen_radius` above 0, `mid` between 0 and 1, `black` from 0 to below 1, `sat`, `yb` and `sharpen` at least 0, `core`, `star_strength`, `blue_shift` and `core_white` from 0 to 1, `erode` a whole number of at least 0. NaN and infinity are refused. The `[color]` names cannot contain a double quote.
 
 ## Looks
 

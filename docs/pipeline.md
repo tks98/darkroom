@@ -59,6 +59,8 @@ Siril applies an arcsinh stretch, which brightens faint parts while keeping star
 
 With `[stretch] method = "ghs"` the arcsinh step is replaced by Siril's generalised hyperbolic stretch, centred on the sky level that darkroom measures from the linear image. `[stretch] balance` can multiply R, G and B before either stretch, as a cosmetic shift on top of SPCC. See [configuration](configuration.md#stretch).
 
+With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength (and `deconv`, when on, `deconvolved_sky.fits`), and this stage stretches both versions with the same settings and blends them through a brightness mask: the target from the normal version, the sky from the stronger one. See [configuration](configuration.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
+
 ## starnet
 
 StarNet splits the stretched image into a starless image. darkroom runs StarNet2 2.6, installed by `darkroom get-starnet`, or the older StarNet v2.0.2 if you point it at that folder; the two gave the same M31 result to within 0.01 of an 8-bit level. Switching versions reruns this stage and `finish`. The star layer is worked out later as the difference. With `[finish] stars = "keep"` (the cluster look) this stage is skipped.

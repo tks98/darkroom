@@ -65,6 +65,12 @@ def robust_spread(sample, log=print):
 
 def denoise(image, session, strength, log=print):
     """image: H x W x 3 float32 in [0,1]. Mirrors GraXpert's tiling/normalization."""
+    return denoise_strengths(image, session, (strength,), log)[0]
+
+
+def denoise_strengths(image, session, strengths, log=print) -> list:
+    """denoise() at each of ``strengths``, running the model once: the strength only sets how
+    much of the model's output is mixed back with the original."""
     original = image.copy()
     median, mad = robust_spread(image[::4, ::4, :], log)
 
@@ -96,7 +102,8 @@ def denoise(image, session, strength, log=print):
 
     thr = THR / 0.04 * mad + median
     blend = np.where(original < thr, output, original)
-    return np.clip(blend * strength + original * (1 - strength), 0, 1).astype(np.float32)
+    return [np.clip(blend * strength + original * (1 - strength), 0, 1).astype(np.float32)
+            for strength in strengths]
 
 
 def check_finite(out, stage: str) -> None:
@@ -142,7 +149,10 @@ def providers(cpu: bool, available, system: str | None = None) -> tuple[list, st
     return ["CPUExecutionProvider"], "CPU"
 
 
-def run(src: Path, dst: Path, strength: float, cpu: bool, log_path: Path, log=print) -> None:
+def run(src: Path, dst: Path, strength: float, cpu: bool, log_path: Path, log=print,
+        sky: tuple[Path, float] | None = None) -> None:
+    """Denoise ``src`` into ``dst``. ``sky`` = (path, strength): also write a second version at
+    that strength, from the same model run ([denoise] sky_strength)."""
     import onnxruntime as ort
     from astropy.io import fits
 
@@ -168,8 +178,14 @@ def run(src: Path, dst: Path, strength: float, cpu: bool, log_path: Path, log=pr
     log(f"providers: {sess.get_providers()}  (load {time.time() - t:.1f}s)")
 
     t = time.time()
-    out = denoise(img, sess, strength, log)
+    jobs = [(dst, strength)] + ([sky] if sky else [])
+    outs = denoise_strengths(img, sess, [k for _, k in jobs], log)
     log(f"denoise done in {time.time() - t:.1f}s")
-    check_finite(out, "denoise")
-    hdr["HISTORY"] = f"GraXpert denoise 3.0.2 strength {strength} via onnxruntime {ort.__version__} {backend}"
-    fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr).writeto(dst, overwrite=True)
+    for out in outs:
+        check_finite(out, "denoise")
+    for (path, k), out in zip(jobs, outs):
+        h = hdr.copy()
+        h["HISTORY"] = f"GraXpert denoise 3.0.2 strength {k} via onnxruntime {ort.__version__} {backend}"
+        fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=h).writeto(path, overwrite=True)
+        if sky:
+            log(f"wrote {Path(path).name} (strength {k:g})")

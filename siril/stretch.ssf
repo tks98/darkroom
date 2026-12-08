@@ -9,6 +9,8 @@
 #   with SP from [stretch] ghs_sp (darkroom measures the sky level for "auto").
 # [stretch] balance multiplies R, G, B before the stretch (ccm; the line is
 # left out at 1,1,1).
+# OUTPUT renames the three files; darkroom uses it with [denoise] sky_strength,
+# stretching the target and sky versions separately before blending them.
 ############################################
 requires 1.4.0
 setext fit
@@ -19,10 +21,10 @@ load {{INPUT=denoised.fits}}
 {{if GHS}}ght -D={{GHS_D=}} -B={{GHS_B=}} -SP={{GHS_SP=}} -HP={{GHS_HP=}} -human
 autostretch -linked {{SHADOWS}} {{TARGET_BG}}
 satu {{SAT}} 1.5
-save stretched
-savejpg stretched 95
+save {{OUTPUT=stretched}}
+savejpg {{OUTPUT=stretched}} 95
 # Reload the saved FITS before writing the TIFF: Siril then assigns sRGB to the
 # (profile-less) FITS, which is how the reference StarNet input was produced.
 # Saving the TIFF straight from memory differs by up to ~11/65535.
-load stretched
-savetif stretched
+load {{OUTPUT=stretched}}
+savetif {{OUTPUT=stretched}}
