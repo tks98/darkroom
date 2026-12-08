@@ -74,6 +74,15 @@ Flats correct vignetting and dust shadows only when they match the optical train
 
 Ideally, take the flats right after the session. Check `masters/master_flat.fit` once, and the corners of the stack (see [what to check after stack](pipeline.md#what-to-check-after-stack)).
 
+Tested on two targets from a ZWO ASI294MC Pro (Sony IMX294, cooled to 0 °C, gain 120), behind a dual-band Hα/OIII filter at 299 mm. The calibration frames were 18 darks of 300 s, 50 bias frames and 20 flats of 70 ms. I took no flat darks, because 70 ms flats are close enough to bias.
+
+- NGC 2264, 55 lights of 300 s:
+  - The three masters took 8 seconds. The stack registered all 55 frames and stacked 45 in 30 seconds.
+  - The master flat shows the vignetting: corners 0.93 to 1.02 of the median, with the brightest point off-centre. It also shows a handful of dust donuts, none deeper than about 0.5%.
+  - I stacked the lights again without flats. The ratio of the two stacks shows what the flats removed: corners 11% darker than the centre, and 22% from the brightest to the darkest part.
+  - The darkest tenth of the sky in the corners rose from 0.64 to 0.70 of the centre's. The nebula, which fills the middle of the field, is the rest of that difference. The donuts are too shallow to see in either stack.
+- NGC 292, the Small Magellanic Cloud, 96 lights of 300 s. They used the same darks and bias, and flats taken 21 days later. darkroom warned about the gap. All 96 registered, and 78 were stacked in 54 seconds. The flats removed a similar falloff (corners 9% below the centre), and nothing looked over-corrected. With donuts this shallow, the test says little about dust from another session.
+
 ## Mosaics
 
 The Seestar's mosaic mode moves the mount between frames. It takes a couple of frames at each pointing, at dozens of pointings, and covers a field bigger than the sensor. Normal registration matches every frame against one reference frame and drops the frames that do not overlap it. On a 151-frame Rosette mosaic that lost 58 frames, and `framing = max` left visible rectangles of different depth.
@@ -90,9 +99,17 @@ The Seestar's mosaic mode moves the mount between frames. It takes a couple of f
 
 The later stages need an image with data everywhere, so the canvas has to be cropped. On a diagonal mosaic an upright rectangle wastes most of the canvas. On the Orion's Belt mosaic the largest upright rectangle was 3737×2373, 52% of the pixels with data. So `stack` tries every angle. When the best angle keeps at least 10% more, `stack` turns the image before it crops.
 
-On the Orion's Belt mosaic `stack` turned the canvas 27.5° clockwise and kept 4096×2951, 71% of the pixels with data. The crop holds all three belt stars, the Horsehead and the Flame Nebula. The Rosette mosaic is upright already, and its crop is the same as before.
+On the Orion's Belt mosaic `stack` turned the canvas 27.5° clockwise and kept 4096×2951, 71% of the pixels with data. The crop holds all three belt stars, the Horsehead and the Flame Nebula. The Rosette mosaic is upright already, and its crop is the same as before (2416×3905, 96% of the pixels with data).
 
 `stack` resamples a turned image once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
+
+Tested on the Orion's Belt mosaic's turned crop:
+
+- The angle search and the resampling took 11 seconds.
+- GraXpert's background extraction gave a smooth model (3.5% from darkest to brightest).
+- The sky was as even as on the upright crop. Block medians were within 0.5 to 1.3 times the noise per channel, against 0.5 to 1.2.
+- Siril accepted the turned plate solution for colour calibration ("already plate solved").
+- I did not check SPCC itself. Its spectral catalogue server was down that day. Siril crashed when the download failed, on the upright crop too.
 
 `--reuse-registration` restacks an already solved mosaic, for example with other `keep_*` settings. A mosaic needs more disk space than a normal stack, since the registered frames are 32-bit and as big as the whole canvas.
 

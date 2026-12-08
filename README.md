@@ -48,18 +48,22 @@ darkroom run  --work m31
 
 ## Documentation
 
-- [Installing](docs/install.md) and [Docker](docs/docker.md)
-- [Using darkroom](docs/usage.md): `init`, `run`, single stages, what to check after each
-- [Configuration](docs/configuration.md): every setting, darks, bias and flats, the galaxy, cluster and nebula looks
-- [How it works](docs/pipeline.md)
+- [Getting started](docs/getting-started.md): from install to a first finished image
+- [Installing](docs/install.md)
+- [Running darkroom in Docker](docs/docker.md): for Linux and Windows
+- [Using darkroom](docs/usage.md): `init`, `run`, single stages, calibration frames, several nights
+- [Configuration](docs/configuration.md): every setting and its default
+- [Tuning the look](docs/tuning.md): framing, stars, colour, cropping, the looks, comparing variants
+- [How it works](docs/pipeline.md): each stage, and what to check after it
 - [Troubleshooting](docs/troubleshooting.md)
-- [Using darkroom with an AI agent](docs/agents.md)
+- [Glossary](docs/glossary.md)
 - [Gallery](docs/gallery.md): M31, M42 and M13
-- [History](docs/history.md): how darkroom was built and checked
+- [Using darkroom with an AI agent](docs/agents.md)
+- [History](docs/history.md) and [design notes](docs/design-notes.md): how darkroom was built and checked
 
 ## Limitations
 
-darkroom has only run on macOS on Apple Silicon, with one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. I tuned each look on one or two images. darkroom does not support mono or LRGB data. [Using darkroom](docs/usage.md#what-has-not-been-tested) lists what is not tried yet.
+darkroom has only run on macOS on Apple Silicon. It has processed one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. I tuned each look on one or two images. darkroom does not support mono or LRGB data. [Using darkroom](docs/usage.md#what-has-not-been-tested) lists what is not tried yet.
 
 ## Licence
 

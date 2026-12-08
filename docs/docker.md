@@ -69,6 +69,8 @@ You still have to accept the licence.
 
 The image sets its home directory to `/cache`. The wrapper mounts the Docker volume `darkroom-cache` there. The volume holds GraXpert's models (about 600 MB), StarNet (about 200 MB), the GPU copy of the denoise model, and Siril's downloaded star catalogues. Siril keeps the catalogues in its config folder, `/cache/.config/siril/download_cache`. A mosaic's `stack` writes the star lists that it fetches for each pointing to that folder, so they stay in the volume. A second run of the same mosaic finds them all there and fetches nothing.
 
+Tested on the Rosette mosaic (151 frames), emulated on Apple Silicon: `stack` read all 151 catalogues from the cache with no download. It solved 139 of 151 frames in 17 seconds (3 seconds natively) and stacked 127. The crop was 2415×3904, one pixel smaller each way than natively.
+
 darkroom's copy of SPCC's star spectra is also in the volume, in `/cache/.cache/darkroom/gaia-xpsampled`. After darkroom fetches a field once, colour calibration of that field needs no network. To start again, remove the volume:
 
 ```sh

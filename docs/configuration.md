@@ -111,6 +111,11 @@ narrowband = "656.28/12,500.7/12,500.7/12"
 
 If you know your filter's bandwidths, use them. The result depends little on them. The flag is `--narrowband`, and `"none"` switches it off. When it is set, darkroom ignores `filter`. On the Seestar's LP filter, narrowband mode and the filter curve gave the same colour to within 0.3% (see [history](history.md#colour-through-the-lp-filter)).
 
+Tested on:
+
+- The Rosette mosaic, through the Seestar's LP filter. I compared the filter curve that the camera presets use ("ZWO Seestar LP") with narrowband mode. Narrowband mode used 656.3 nm and 20 nm for red, and 500.7 nm and 30 nm for green and blue. The colour factors were 0.896 / 1 / 0.914 and 0.896 / 1 / 0.911. That is a 0.3% difference in blue, and the images looked identical. Both fits used 1,241 stars, and both gave Siril's "imprecise solution" warning.
+- NGC 2264 from a ZWO ASI294MC Pro behind a dual-band Hα/OIII filter, with `narrowband = "656.28/12,500.7/12,500.7/12"`. The bandwidths of this filter are not known. SPCC fitted 1,376 stars with factors 0.808 / 0.788 / 1, and it gave the "imprecise solution" warning too. The stretched image has red hydrogen, dark sky and blue-green around the cluster.
+
 ### SPCC's star spectra: `spcc_local`
 
 SPCC needs the Gaia DR3 spectra of the stars in the field. Siril downloads them from its own servers on every run, Zenodo first. Siril 1.4.5 crashes when that server answers with an error (see [troubleshooting](troubleshooting.md#colour-calibration-stops-with-siril-could-not-download-the-star-spectra)).

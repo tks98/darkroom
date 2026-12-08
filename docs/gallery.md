@@ -75,7 +75,7 @@ Colour calibration moved little (factors 0.737 / 1.000 / 0.932). The area all th
 
 ![The Orion Nebula: a pink and white cloud with dark lanes, the four Trapezium stars visible in its bright centre, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6, one night (8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae (the Running Man, NGC 1977, at the top), and broadband data lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so the 301 of 432 subs taken above 25° went into the folder. Below that the sky grew up to 1.7 times brighter. Siril kept 262, 2 h 11 min in total.
+ZWO Seestar S30 Pro at gain 200, Bortle 6, one night (8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so the 301 of 432 subs taken above 25° went into the folder. Below that the sky grew up to 1.7 times brighter. Siril kept 262, 2 h 11 min in total.
 
 Nebula look, plus:
 

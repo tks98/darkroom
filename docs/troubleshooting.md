@@ -110,7 +110,7 @@ siril-cli saves its settings when a script ends. So the `set16bits`, `set32bits`
 
 ## A stage stops with NaN or infinite values
 
-`denoise`, `deconv` and `finish` check their result. They refuse to write an image with NaN or infinite pixels ("the result has N NaN or infinite value(s); nothing was written"), so they do not pass garbage to the next stage. Look at the output of the previous stage first.
+`denoise`, `deconv` and `finish` check their result. They refuse to write an image with NaN or infinite pixels, so they do not pass garbage to the next stage. The message is "the result has N NaN or infinite value(s); nothing was written". Look at the output of the previous stage first.
 
 darkroom handles the cases it knows of without an error. But an image with large empty areas is still a poor input, for example a mosaic stacked with `mosaic_crop = "none"` or a stack framed with `max`. Crop the stack to the area with data (`mosaic_crop = "rotate"` or `"rect"`, or `framing = "min"`). Then run again. Do not try to bypass the check. The known cases are:
 
