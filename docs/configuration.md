@@ -25,6 +25,8 @@ Unknown keys and bad values are errors that name the file and the key. Relative 
 | `camera` | detected by `init` | camera preset name, or the path of your own `.toml` |
 | `look` | `galaxy` | look preset name, or the path of your own `.toml` |
 
+See [tuning](tuning.md#looks) for the look presets and [tuning](tuning.md#cameras) for the camera presets.
+
 ### Picking a master dark
 
 With `dark = "auto"`, darkroom picks a master dark from the dark library in three steps:
@@ -47,7 +49,7 @@ darkroom records these settings only when they are set, so work directories made
 
 | Key | Default | Meaning |
 |---|---|---|
-| `framing` | `min` | `min`, `cog` or `max` (see below) |
+| `framing` | `min` | `min`, `cog` or `max` (see [tuning](tuning.md#framing)) |
 | `keep_fwhm` | 90 | percent of frames kept, sharpest first (weighted FWHM) |
 | `keep_round` | 90 | percent of frames kept, roundest stars first |
 | `keep_bkg` | 100 (off) | percent of frames kept, darkest sky first |
@@ -56,23 +58,7 @@ darkroom records these settings only when they are set, so work directories made
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
 | `mosaic_crop` | `rotate` | how a mosaic's canvas is cropped: `rotate`, `rect` or `none` (see below) |
 
-### Framing
-
-The Seestar re-centres the target during a session, so the frames do not line up exactly. On the M31 night they wandered by up to 300 pixels. Framing decides what to do with the edges:
-
-![The same M31 stack framed three ways, at the same scale. "min: 1710x3632" is the narrowest. "cog: 2160x3840" is the full sensor frame. "max: 2609x4050" is the widest, with a noisy strip down its left side and ragged, partly empty edges.](images/m31_framing.jpg)
-
-- `min` keeps only the area every frame covers. It is the cleanest and the narrowest.
-- `cog` keeps a full sensor frame centred on where the frames were on average. On M31 it was 2160×3840 instead of 1710×3632, and its edge strips were about 20% noisier.
-- `max` keeps the bounding box of all frames (2609×4050). Its edges are ragged and much noisier, and about 1% of it is never covered at all. Its brightness scale differs from the other two, and it always needs cropping.
-
-To compare framings without restacking from scratch:
-
-```sh
-darkroom stack --work m31 --reuse-registration --framing cog --out stack_cog
-```
-
-To adopt one, set `[stack] framing` and restack.
+`framing` decides what to do with the edges when the frames do not line up exactly. See [tuning](tuning.md#framing).
 
 With `mosaic = true`, the framing is always `max`, and darkroom then crops to the largest rectangle with data everywhere. If `framing` has another value, darkroom ignores it with a warning.
 
@@ -143,25 +129,7 @@ If the fetch fails on every server, Siril downloads the spectra itself, as it do
 | `sky_strength` | 0 (off) | 0 to 1: a second strength for the sky, blended in after the stretch. `strength` then sets the target. See below |
 | `cpu` | false | run on the CPU instead of the Apple GPU (about 15 times slower) |
 
-### A cleaner sky with the target unchanged: `sky_strength`
-
-A stronger denoise cleans a grainy sky, but it can make the target paler. The stretch (the autostretch, and GHS with `ghs_sp = "auto"`) takes its measurements from the sky. On a cleaner sky it stretches harder and lifts the bright target toward white. So a mix of two denoise strengths before the stretch changes nothing. The mix has to happen after the stretch.
-
-With `sky_strength` above 0:
-
-- The `denoise` stage writes a second image, `denoised_sky.fits`, at that strength, from the same model run.
-- The `deconv` stage, when it is on, deconvolves that image too (`deconvolved_sky.fits`).
-- The `stretch` stage stretches both images with the same settings, each as it would be stretched alone. It then blends the two stretched images through a soft mask made from the sky version's brightness, blurred over 6 pixels. The sky comes from the `sky_strength` version, and the target and the bright stars come from the `strength` version. The change between them is smooth.
-
-The result is the usual `stretched.tif`, `stretched.fit` and `stretched.jpg`, so StarNet and `finish` work as before. The stage also keeps `stretched_target.jpg`, `stretched_sky.jpg` and `stretched_mask.jpg` (white where the target version is used) for checking.
-
-```toml
-[denoise]
-strength = 0.6        # the target
-sky_strength = 0.9    # the sky
-```
-
-Try it when a stronger denoise fixes a noisy sky but turns the target pale. On M42 (2 h 11 min, low in the sky) it kept the nebula's colour from the 0.6 run and the sky noise of the 0.9 run. On ten hours of M31 the gain was small (see the [gallery](gallery.md#m42-the-orion-nebula)). The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date.
+`sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
 ## [deconv]
 
@@ -241,45 +209,11 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 
 With `stars = "keep"`, only `mid`, `sat`, `black`, `neutral` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
 
-### Shrinking stars
+`gamma` and `erode` shrink the stars in different ways. See [tuning](tuning.md#shrinking-stars).
 
-darkroom dims the star layer with a gamma curve. The curve dims a star's faint halo more than its bright centre. Stars get smaller and fainter, but they all stay:
+`yb`, `sharpen`, `core`, `blue_shift` and `core_white` change colour and detail in the finished image. See [tuning](tuning.md#colour-and-sharpening).
 
-![The same patch of star field at full size with three star settings. "gamma 1.0" leaves the stars as stacked. "gamma 1.6", the default, makes them visibly smaller and dimmer. "gamma 2.4" makes the field noticeably thinner.](images/m31_gamma.jpg)
-
-Above about 2.0, the field starts to look thinner. `erode` is kept for completeness. It shrinks stars with a minimum filter instead. Any value above 0 deletes the faint stars of 1 to 2 pixels entirely, which looks fake. Leave it at 0.
-
-### Colour and sharpening
-
-`yb` pushes yellow and blue apart inside the target only. This makes a galaxy's warm core and bluer arms easier to distinguish. It is cosmetic, not measured colour. On M31, 1.8 looked right. At 2.6 the core turned green-yellow and the arms purple.
-
-`sharpen` applies an unsharp mask to the target's brightness. A mask keeps the sky out, so the sky noise does not change. Too much sharpening puts halos along dust lanes.
-
-`core` is for a bright galaxy core that the stretch has pushed close to white. It works in three steps:
-
-1. It splits the target's brightness into a smooth base and the detail on top of it.
-2. It lowers the base where the base is above 55% brightness.
-3. It keeps the detail.
-
-The core then fades smoothly instead of flattening into a white disc. Colours keep their ratios, and nothing below the threshold changes.
-
-On M31 at 0.3:
-
-- No pixel in the centre is clipped any more. Before, 7% of the centre 60 pixels across was at 98% brightness or more.
-- M110's core is tamed the same way.
-- About 2% of the image changes.
-
-At 0.4 the core starts to look flat and greyish. `core` cannot show structure the data does not have. At the Seestar's 4 arcseconds per pixel, M31's core is a smooth bulge.
-
-`blue_shift` and `core_white` are a last colour pass on the finished image. They work in Oklab, a colour space in which hue and lightness can change separately. Both are cosmetic and off by default. Neither changes lightness.
-
-`blue_shift` turns hues in the purple band (Oklab hue 290 to 360 degrees, strongest at 325) toward blue (275). It leaves other hues alone, such as a yellow core or brown dust lanes. `core_white` reduces colour where Oklab lightness is above 0.5, and reaches the full amount at 0.8. A bright core goes white, and the fainter disk keeps its colour.
-
-On the two-night M31 stack (GHS, `balance = "0.92,0.90,1.18"`, `black = 0.06`, `sharpen = 0.8`, `sharpen_radius = 25`), the outer disk was purple (Oklab hue 320) and the core strongly yellow. `blue_shift = 1` and `core_white = 0.75` moved the disk to blue and the core to cream-white. That is close to the look of popular processed M31 images. The sky stayed neutral. A balance shift cannot do this. Removing red to turn purple into blue lets green dominate, which gave a green-teal cast and a yellow-green core.
-
-### Cropping
-
-`crop = "2:3"` takes the largest box of that shape that fits. The box is centred on the brightest part of the blurred image (the starless image, or the stretched one when stars are kept). For a target that is small in the frame, `crop_scale` shrinks that box: M13 used `crop = "1:1"` with `crop_scale = 0.45`. `crop_center = "x,y"` overrides the centre when the brightest point is the wrong place. `"x,y,w,h"` crops by pixels.
+`crop`, `crop_center` and `crop_scale` choose the part of the image to keep. See [tuning](tuning.md#cropping).
 
 ## Value checks
 
@@ -307,45 +241,3 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `erode`: a whole number of at least 0
 
 NaN and infinity are refused. The `[color]` names cannot contain a double quote.
-
-## Looks
-
-A look is a preset for `[stretch]` and `[finish]` (and the SPCC white reference). darkroom ships three, in `presets/looks/`:
-
-- `galaxy`, the default, comes from M31. StarNet removes the stars, the galaxy is enhanced, and the stars go back smaller.
-- `cluster` comes from M13 and is for targets made of stars. StarNet would remove the target itself and star reduction would dim it, so this look keeps the stars and skips StarNet. It stretches harder (`asinh = 100`) to keep the core resolved, and uses `sat = 1.3` and `black = 0.04`.
-- `nebula` comes from two Seestar S30 mosaics of emission nebulae, taken through the Seestar's dual-band LP filter: the Rosette, and the Flame and Horsehead area. It disables the yellow/blue push (`yb = 1`), because on the Rosette it turned the hydrogen-alpha red to orange. It stretches to a brighter background (`target_bg = 0.15`, `shadows = -2.8`) so that the faint outer gas shows. It also uses:
-  - more saturation (`sat = 1.5`, where 1.6 added colour noise to the sky)
-  - stronger star shrinking (`gamma = 1.8`) for star-rich Milky Way fields
-  - a darker sky (`black = 0.04`)
-  - gentler sharpening (0.5)
-  - `core = 0.2`
-
-I made each look from one or two images, and the cluster look from only 7.5 minutes of data. The nebula look's colour calibration used Siril's normal (broadband) mode with the LP filter's curve. It is not yet tuned for a dual-band filter. If you are not sure which look a target needs, run the galaxy look once and open `starless.tif`. If the target is missing from it, use `stars = "keep"`.
-
-To make your own look:
-
-1. Copy a file from `presets/looks/`.
-2. Change it.
-3. Set `look` to its path.
-
-## Cameras
-
-darkroom ships three camera presets:
-
-- `seestar-s30-pro` (160 mm, Sony IMX585)
-- `seestar-s30` for the original S30 (150 mm, Siril's `ZWO Seestar S30` sensor entry)
-- `zwo-asi294mc-pro`, a cooled colour camera (Sony IMX294, 4.63 µm pixels, Bayer RGGB)
-
-`init` detects the Seestars from the `CREATOR` keyword in the FITS header, and the ASI294MC Pro from `INSTRUME`. A preset whose text equals the header value wins. If no preset equals it, the longest matching text wins. So S30 Pro subs never get the S30 preset.
-
-Besides the `[color]` values, each preset records:
-
-- the Bayer pattern
-- which files count as subs (`Light_*.fit`)
-- how master darks are named, for `dark = "auto"`
-- the filter-name mapping
-
-The ASI294MC Pro preset has no focal length, because that depends on the telescope. `init` writes the subs' `FOCALLEN`. If the subs have none, set `[color] focal` yourself. The preset has no filter map either, because filter names are whatever the capture software was told.
-
-In a camera preset, `[camera]` takes `name`, `match_keyword`, `match`, `bayer` and `sub_glob`. `[darks]` takes `glob` and `filename` (a regular expression). Any other key is an error. A `sub_glob` that ends in `.fit` also matches `.fits` and `.fts`, in any case. With `dark = "auto"`, darkroom skips darks whose size or Bayer pattern differs from the subs. It checks the dark it picks in the same way as a dark given by name. darkroom reads `EXPOSURE` when the header has no `EXPTIME`.

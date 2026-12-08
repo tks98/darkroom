@@ -61,7 +61,7 @@ Siril applies an arcsinh stretch, which brightens faint parts and keeps star col
 
 With `[stretch] method = "ghs"`, Siril's generalised hyperbolic stretch replaces the arcsinh step. That stretch centres on the sky level that darkroom measures from the linear image. `[stretch] balance` can multiply R, G and B before either stretch, as a cosmetic shift on top of SPCC. See [configuration](configuration.md#stretch).
 
-With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength. When `deconv` is on, it also writes `deconvolved_sky.fits`. This stage then stretches both versions with the same settings and blends them through a brightness mask. The target comes from the normal version and the sky from the stronger one. See [configuration](configuration.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
+With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength. When `deconv` is on, it also writes `deconvolved_sky.fits`. This stage then stretches both versions with the same settings and blends them through a brightness mask. The target comes from the normal version and the sky from the stronger one. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
 ## starnet
 

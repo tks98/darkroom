@@ -31,7 +31,7 @@ To choose the dark, use one of these flags:
 
 With a cooled camera, add `--bias` and `--flats` (see [calibration frames](#calibration-frames)).
 
-Use `--look cluster` for a target made of stars and `--look nebula` for an emission nebula (see [Looks](configuration.md#looks)).
+Use `--look cluster` for a target made of stars and `--look nebula` for an emission nebula (see [Looks](tuning.md#looks)).
 
 The config file lists every setting. The settings that `init` did not set are commented out. Each one shows the value in effect and where that value comes from. So the file is also a record of how the image was made. Before the first run, set `[finish] crop` if you want one. darkroom finds a StarNet installed by `darkroom get-starnet` by itself. For any other StarNet, set `[starnet] dir` (or `DARKROOM_STARNET_DIR`).
 
@@ -134,29 +134,7 @@ The first time you process a new target, run one stage at a time: `--to stack`, 
 - After `starnet`, open `starless.tif`. Look for blotches where bright stars were, or for detail that was removed with the stars.
 - After `finish`, look at the core, the corners and the edge of the target at full size. The sky should be neutral, nothing should be clipped, and faint stars should still be there.
 
-## Comparing variants
-
-When you tune how the image looks, render two or three versions and put them side by side before you choose. Judging one change at a time is how you get a green core. `finish` takes about a second, so variants are cheap:
-
-```sh
-darkroom finish --work m31 --gamma 1.0 --out try_g10
-darkroom finish --work m31 --gamma 2.4 --out try_g24
-```
-
-[Configuration](configuration.md#finish) shows what the main `finish` settings do and what they look like when pushed too far.
-
-The stretch is slower to vary. `stretch` overwrites `stretched.*`, and then `starnet` and `finish` have to run again. Save your current finish with `--out`, then try the other stretch:
-
-```sh
-darkroom finish  --work m31 --out asinh_final
-darkroom stretch --work m31 --method ghs --balance 0.92,0.90,1.18
-darkroom starnet --work m31
-darkroom finish  --work m31 --out ghs_final
-```
-
-`--method ghs` uses Siril's generalised hyperbolic stretch instead of the arcsinh one. `--ghs-d`, `--ghs-b`, `--ghs-hp` and `--ghs-sp` set its parameters. `--ghs-sp auto` (the default) centres it on the sky level of the linear image. `--balance R,G,B` multiplies the colour channels before the stretch.
-
-When you decide, put the settings in `[stretch]` in `darkroom.toml`. If you do not, the next `run` uses the settings in the file again. [Configuration](configuration.md#stretch) has the settings and what they did on M31.
+To compare versions of the look before you choose, see [comparing variants](tuning.md#comparing-variants).
 
 ## Mosaics
 
@@ -176,7 +154,7 @@ The later stages need an image with data everywhere, so the canvas has to be cro
 
 On Alnilam `stack` turned the canvas 27.5° clockwise and kept 4096×2951, 71% of the pixels with data. The crop holds all three belt stars, the Horsehead and the Flame Nebula. The Rosette mosaic is upright already, and its crop is the same as before.
 
-`stack` resamples a turned image once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#framing)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
+`stack` resamples a turned image once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
 
 `--reuse-registration` restacks an already solved mosaic, for example with other `keep_*` settings. A mosaic needs more disk space than a normal stack, since the registered frames are 32-bit and as big as the whole canvas.
 

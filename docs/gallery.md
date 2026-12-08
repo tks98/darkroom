@@ -27,7 +27,7 @@ blue_shift = 1                 # purple disk -> blue
 core_white = 0.75              # yellow core -> cream-white
 ```
 
-The balance, `blue_shift` and `core_white` are cosmetic. I chose them to look like the popular processed versions of M31, and did not measure them. With the galaxy look's defaults the core is yellow and the disk purple-grey. See [configuration](configuration.md#colour-and-sharpening).
+The balance, `blue_shift` and `core_white` are cosmetic. I chose them to look like the popular processed versions of M31, and did not measure them. With the galaxy look's defaults the core is yellow and the disk purple-grey. See [tuning](tuning.md#colour-and-sharpening).
 
 The image also uses two denoise strengths, `[denoise] strength = 0.6` and `sky_strength = 0.9`, as described under [M42](#m42-the-orion-nebula). The galaxy and M110 come from the 0.6 version and the sky from the 0.9 version. The two are joined after the stretch through a brightness mask. (I first made these images by hand, before the setting existed.)
 

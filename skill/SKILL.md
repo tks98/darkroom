@@ -153,7 +153,8 @@ the end.
   than 5 °C from the subs. In that case, also make a no-dark stack. Compare
   noise and hot pixels before you choose. (On the M31 data the dark was
   10.6 °C off. The no-dark stack was only 2% noisier, but it left isolated hot
-  pixels.)
+  pixels.) Full write-up:
+  [master dark](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-master-dark-does-not-match-the-subs).
 - Framing: the default (`min`) keeps only the area common to all frames. If
   the mount drifted and that crop cuts into the target, compare
   `darkroom stack --work WORK --reuse-registration --framing cog --out stack_cog`.
@@ -204,10 +205,7 @@ the end.
   Its output says how much it downloaded, or that the copy already covered the
   field.
 - If `color` stops because Siril "could not download the star spectra",
-  darkroom's own download also failed on every server. Siril's SPCC servers
-  are down or rate-limiting (HTTP 429). Wait. Then rerun the stage. Do not
-  skip colour calibration. `darkroom catalog fetch --work DIR` downloads a
-  field in advance, for offline work.
+  see "Known failures". Do not skip colour calibration.
 - The plate-solve result (pixel scale, field centre) should match the camera.
 
 ### After `denoise`
@@ -282,6 +280,10 @@ darkroom finish --work WORK --gamma 1.4 --out try_g14
 darkroom finish --work WORK --gamma 2.0 --out try_g20
 ```
 
+The tables below are the short form. The full explanations, images and M31
+results are in
+[tuning](https://github.com/tks98/darkroom/blob/main/docs/tuning.md#how-far-is-too-far).
+
 The main `finish` settings, their effect, and what too far looks like:
 
 | Setting | Effect | Too far |
@@ -325,20 +327,17 @@ longer measured colour. Tell the user this when you describe the result.
 ## Choosing a look
 
 darkroom ships three looks. Pass `--look` to `init`, or set `[target] look`.
+[Tuning](https://github.com/tks98/darkroom/blob/main/docs/tuning.md#looks)
+describes each preset and its settings.
 
 - `galaxy` (the default): StarNet removes the stars, darkroom enhances the
-  galaxy, and the stars return at a smaller size. Made on M31.
-- `cluster`: for targets that are made of stars. StarNet would remove the
-  target itself, and star reduction would dim it. So the look sets
+  galaxy, and the stars return at a smaller size.
+- `cluster`: for targets that are made of stars. The look sets
   `[finish] stars = "keep"`. With this setting, StarNet does not run, and
   `gamma`, `star_strength`, `yb`, `core`, `sharpen` and `erode` have no
-  effect. The look uses a stronger arcsinh stretch (100) so that the core
-  stays resolved. Made on M13 from 7.5 minutes of data.
+  effect.
 - `nebula`: for emission nebulae. It has no yellow/blue push (`yb = 1`),
-  because the push turns hydrogen-alpha orange. It has a brighter stretch
-  background (0.15) for the faint gas, `sat = 1.5`, `gamma = 1.8` and
-  `black = 0.04`. Made on two Seestar S30 mosaics (the Rosette and the
-  Horsehead area) through the dual-band LP filter.
+  because the push turns hydrogen-alpha orange.
 
 If you are not sure which look applies, run the galaxy look once. Then look at
 `starless.tif`. If the target is not in it, use `stars = "keep"`.
@@ -355,85 +354,64 @@ that each look comes from one or two images.
 
 ## Known failures
 
-### GraXpert's own GPU denoise fails on recent macOS
+Each item says what to recognise and what to do. The linked section in
+`docs/troubleshooting.md` has the full symptom, cause and fix.
 
-darkroom does not use it. `denoise` runs the same model through onnxruntime.
-If `doctor` says that the GPU check reverted to the CPU, the stage still
-works, but about 15× slower.
-
-### Plate solve fails with a catalogue error
-
-Siril's catalogue server (VizieR) is sometimes unreachable. `doctor` shows
-this as a WARN. `color` then downloads Gaia DR3 from ESA's archive
-automatically and retries. This takes about a minute longer, mostly because of
-Siril's timeout. The output of `color` says so. If both servers are down,
-wait. Do not skip colour calibration.
-
-### `siril-cli` starts in `~/Pictures`
-
-darkroom passes absolute paths. If you write a Siril script by hand, also
-pass absolute paths. Run the script with `-i` on a copy of Siril's
-`config.1.4.ini`. siril-cli saves its settings when a script ends, and
-darkroom never changes the user's settings.
-
-### A stage refuses to write NaN or infinite values
-
-`denoise`, `deconv` and `finish` check their result instead of passing garbage
-to the next stage. Look at the output of the previous stage first. darkroom
-handles empty areas (a mosaic with `mosaic_crop = "none"`, or
-`framing = "max"`), but they are a poor input. Crop the stack to the area with
-data. Then rerun. Do not bypass the check.
-
-### The stack reruns after subs were added or removed
-
-The stack record holds the count and a digest of the names of the selected
-subs. This behaviour is intended. If `WORK/process` still holds the frames of
-the last run, the stack stops and asks for `--force`. Ask the user before you
-pass it, because a restack takes a long time.
-
-### StarNet is not installed
-
-`darkroom get-starnet` downloads StarNet2 from its official site. It installs
-StarNet2 after the user accepts its licence. The acceptance must be the user's
-own. Tell the user that the licence will be printed and that they must type
-`accept`. Never pass `--accept-license` for the user. Until the user accepts,
-the `cluster` look and `darkroom star-reduce` work without StarNet.
-
-`get-starnet` can warn that darkroom has no pinned SHA-256 for the build. In
-that case, the user also decides whether to continue. Show the user the file,
-size and SHA-256 that it printed. Never pass `--allow-unpinned` for the user.
-On macOS, a StarNet2 that Gatekeeper does not accept stays quarantined.
-`doctor` prints how to allow it. Allowing it is the user's decision.
-
-### StarNet v2.0.2 is blocked by Gatekeeper
-
-The old macOS StarNet v2.0.2 is an unsigned binary. `doctor` reports the
-quarantine flag and the command that clears it
-(`xattr -dr com.apple.quarantine <folder>`). That is a security decision.
-Explain it to the user. Let the user run the command. Do not run it yourself.
-StarNet2 2.6 from `get-starnet` is signed and does not have this problem.
-
-### Running in Docker
-
-`docker/darkroom-docker` runs the Linux image with the user's folders at
-`/subs`, `/darks` and `/work`. Use those paths inside the container. Under
-emulation on Apple Silicon, Siril's colour calibration (SPCC) crashes. In that
-case, run the `color` stage natively, or use the image on an x86-64 machine.
-See `docs/docker.md`.
-
-### "Python quit unexpectedly" on every Siril run
-
-On macOS 27, a code-signing launch constraint kills the bundled Python of
-Siril 1.4.5 each time `siril-cli` starts (Siril bug #1957). macOS then shows a
-crash dialog. The crash does not affect darkroom's results. Do not stop the
-run. The workaround points Siril's venv at another Python 3.12, and it changes
-Siril's own files. Use `docs/troubleshooting.md` to explain it. Let the user
-decide.
-
-### Shell is often zsh
-
-zsh does not split unquoted variables into words. Quote paths, because the
-Seestar's folders contain spaces. Pass arguments explicitly.
+- GraXpert's own GPU denoise fails on recent macOS. darkroom does not use it.
+  If `doctor` says the GPU check fell back to the CPU, `denoise` still works,
+  about 15× slower.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#graxperts-gpu-denoise-fails-on-macos).
+- Plate solve fails with a catalogue error, or `doctor` shows VizieR as a
+  WARN. `color` fetches Gaia DR3 from ESA and retries by itself. If both
+  servers are down, wait. Do not skip colour calibration.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down).
+- `color` stops because Siril "could not download the star spectra". The SPCC
+  servers are down or rate-limiting (HTTP 429). Wait, then rerun the stage. Do
+  not skip colour calibration. `darkroom catalog fetch --work DIR` fetches a
+  field in advance.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#colour-calibration-stops-with-siril-could-not-download-the-star-spectra).
+- `siril-cli` starts in `~/Pictures`. In a Siril script that you write by
+  hand, pass absolute paths. Run it with `-i` on a copy of Siril's
+  `config.1.4.ini`. darkroom never changes the user's Siril settings.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#siril-cli-cannot-find-the-script).
+- `denoise`, `deconv` or `finish` refuses to write NaN or infinite values.
+  Look at the output of the previous stage first. Crop the stack to the area
+  with data. Then rerun. Do not bypass the check.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#a-stage-stops-with-nan-or-infinite-values).
+- The stack reruns after subs were added or removed. This is intended. If
+  the stack stops and asks for `--force`, ask the user before you pass it,
+  because a restack takes a long time.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-stack-runs-again-after-subs-were-added-or-removed).
+- StarNet is not installed. Run `darkroom get-starnet`. Tell the user that the
+  licence will be printed and that they must type `accept`. The acceptance
+  must be the user's own. Never pass `--accept-license` for the user. If
+  `get-starnet` warns that darkroom has no pinned SHA-256, show the user the
+  file, size and SHA-256 that it printed. The user decides whether to
+  continue. Never pass `--allow-unpinned` for the user. On macOS, a StarNet2
+  that Gatekeeper does not accept stays quarantined, and `doctor` prints how
+  to allow it. Allowing it is the user's decision. Until then, the `cluster`
+  look and `darkroom star-reduce` work without StarNet.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#starnet-is-not-installed).
+- StarNet v2.0.2 is blocked by Gatekeeper. `doctor` reports the quarantine
+  flag and the command that clears it
+  (`xattr -dr com.apple.quarantine <folder>`). That is a security decision.
+  Explain it to the user. Let the user run the command. Do not run it
+  yourself. StarNet2 2.6 from `get-starnet` is signed and does not have this
+  problem. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#starnet-v202-is-blocked-by-gatekeeper).
+- In Docker, `docker/darkroom-docker` mounts the user's folders at `/subs`,
+  `/darks` and `/work`. Use those paths inside the container. Under emulation
+  on Apple Silicon, SPCC crashes. Run the `color` stage natively, or use the
+  image on an x86-64 machine.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#colour-calibration-crashes-in-docker-on-apple-silicon).
+  See also [Docker](https://github.com/tks98/darkroom/blob/main/docs/docker.md).
+- "Python quit unexpectedly" on every Siril run (macOS 27, Siril 1.4.5, Siril
+  bug #1957). The crash does not affect darkroom's results. Do not stop the
+  run. The workaround changes Siril's own files. Explain it to the user and
+  let the user decide.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#python-quit-unexpectedly-every-time-siril-runs).
+- The shell is often zsh, which does not split unquoted variables into words.
+  Quote paths, because the Seestar's folders contain spaces. Pass arguments
+  explicitly. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-shell-splits-paths-with-spaces).
 
 ## Housekeeping
 

@@ -14,7 +14,7 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 
 ![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (430 frames)": a faint nebula with a white, blown-out centre and little outer gas. Right, labelled "darkroom (262 frames)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
 
-The Seestar app stacks one session at a time. darkroom can combine nights. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Configuration](docs/configuration.md#colour-and-sharpening) explains it.
+The Seestar app stacks one session at a time. darkroom can combine nights. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
 
 ## How it works
 

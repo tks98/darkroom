@@ -6,7 +6,7 @@ StarNet is not in the image, because its licence does not allow redistribution. 
 
 On a Mac, do not use the image. Install natively with `darkroom setup` instead (see [Installing](install.md)). That command downloads the Mac builds of Siril and GraXpert.
 
-The image is x86-64 only, because StarNet2 and GraXpert publish Linux builds for x86-64 only. On Apple Silicon, Docker must emulate it. There the image is about five times slower, cannot use the Apple GPU, and Siril's colour calibration crashes (see below). The image also works on an Intel Mac, but the native install is still faster there.
+The image is x86-64 only, because StarNet2 and GraXpert publish Linux builds for x86-64 only. On Apple Silicon, Docker must emulate it. There the image is about five times slower, cannot use the Apple GPU, and Siril's colour calibration crashes (see [below](#colour-calibration-crashes-under-emulation)). The image also works on an Intel Mac, but the native install is still faster there.
 
 ## Build the image
 
@@ -110,14 +110,7 @@ The container made its finished image with StarNet2 2.6.2 and CPU denoising. The
 
 ## Colour calibration crashes under emulation
 
-On an Apple Silicon Mac, Siril's colour calibration (SPCC) crashes inside the container with a segmentation fault at the photometry step. It crashes every time, also with a single thread. Plate solving, the step just before it, works. The same step works natively on the Mac, so this looks like a problem with Siril under Docker's x86-64 emulation. But it has not yet been tested on a real x86-64 Linux machine, so a Siril problem on Linux is not ruled out.
-
-This is one more reason to install natively on a Mac. If you do run the image there anyway, run the `color` stage with a native darkroom against the same work folder. Then continue in the container:
-
-```sh
-darkroom color --work ~/astro/m31
-docker/darkroom-docker --work ~/astro/m31 -- run --work /work --from denoise
-```
+On an Apple Silicon Mac, Siril's colour calibration (SPCC) crashes inside the container. This is one more reason to install natively on a Mac. [Troubleshooting](troubleshooting.md#colour-calibration-crashes-in-docker-on-apple-silicon) gives the details and the workaround: run the `color` stage natively.
 
 ## What is in the image
 

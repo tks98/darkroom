@@ -6,7 +6,7 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 GraXpert 3.1.0rc2 cannot run its denoise model on the Apple GPU under macOS 27, because CoreML fails to compile the model. If you force GPU use, it gets no further. Also, GraXpert's bundled onnxruntime is slower on the GPU than on the CPU. This is because it splits the network into over a hundred pieces that move back and forth.
 
-As a workaround, `setup.sh` (or the first denoise) makes a copy of the same model with a fixed batch size. darkroom runs this copy with onnxruntime 1.32, which runs the whole network on the GPU. This takes 23 seconds for M31 instead of about 5 minutes. `doctor` checks that the copy really runs on the GPU. If it uses the CPU instead, the stage still works, but more slowly. `--cpu` forces the CPU.
+As a workaround, `setup.sh` (or the first denoise) makes a copy of the same model with a fixed batch size. darkroom runs this copy with onnxruntime 1.32, which runs the whole network on the GPU. This takes 23 seconds for M31 instead of about 5 minutes. darkroom does not use GraXpert's own GPU path. `doctor` checks that the copy really runs on the GPU. If `doctor` reports that the check fell back to the CPU, the stage still works, but about 15 times slower. `--cpu` forces the CPU.
 
 ## Plate solving fails because the catalogue server is down
 
@@ -42,9 +42,9 @@ Nothing is wrong with the image. Run the stage again later. darkroom does not sk
 
 ## The master dark does not match the subs
 
-The Seestar's sensor is not cooled, so its temperature changes during the night. During the M31 session it fell from 21.4 °C to 8.6 °C (median 10.9 °C). The only master dark was taken at 21.5 °C, before the session started. darkroom warns when the dark is more than 5 °C from the subs.
+The Seestar's sensor is not cooled, so its temperature changes during the night. During the M31 session it fell from 21.4 °C to 8.6 °C (median 10.9 °C). The only master dark was taken at 21.5 °C, before the session started. That is 10.6 °C from the median of the subs. `init` and `stack` warn when the dark is more than 5 °C from the subs.
 
-For that data the difference was small. A stack without the dark was 2% noisier in the background and kept some isolated hot pixels. On M13, the dark (6.8 °C off) still gave about 4% less noise than no dark at all. When `init` warns, also make a `dark = "none"` stack and compare the two stacks. Darks taken at the end of a session, when the sensor has cooled, would match better.
+For that data the difference was small. A stack without the dark was 2% noisier in the background and kept some isolated hot pixels. On M13, the dark (6.8 °C off) still gave about 4% less noise than no dark at all. When `init` or `stack` warns, also make a `dark = "none"` stack. Compare the noise and the hot pixels of the two stacks before you choose. Darks taken at the end of a session, when the sensor has cooled, would match better.
 
 ## StarNet v2.0.2 is blocked by Gatekeeper
 
@@ -59,6 +59,18 @@ xattr -dr com.apple.quarantine path/to/StarNetv2CLI_MacOS
 ```
 
 `doctor` reports the flag and never clears it. It never runs a quarantined StarNet that Gatekeeper would block, or a StarNet whose quarantine flag it cannot read. Running one of these would show the macOS warning. Until StarNet is allowed, the `cluster` look and `darkroom star-reduce` work without it. You can also install StarNet2 with `darkroom get-starnet`.
+
+## StarNet is not installed
+
+`doctor` reports that it finds no StarNet. The `starnet` stage needs StarNet to separate the stars from the target.
+
+`darkroom get-starnet` downloads StarNet2 from its official site. It prints the licence and installs StarNet2 only after you type `accept`. Accepting the licence is your decision. darkroom never accepts it for you. [Installing StarNet](install.md#starnet) describes every step of the command.
+
+If darkroom has no pinned SHA-256 for the build, `get-starnet` warns you. It prints the file name, size and SHA-256 and continues only if you type `yes`. That decision is also yours.
+
+On macOS, a StarNet2 that Gatekeeper does not accept stays quarantined. darkroom does not run it, and `doctor` prints how to allow it. Allowing it is your decision.
+
+Until StarNet is installed, the `cluster` look and `darkroom star-reduce` work without it.
 
 ## The subs folder is read-only
 
@@ -88,7 +100,9 @@ If you prefer not to change Siril's files, `defaults write com.apple.CrashReport
 
 ## `siril-cli` cannot find the script
 
-Because `siril-cli` starts in `~/Pictures`, it does not find a script that you pass by a relative path. It also does not find relative paths inside the script. darkroom passes everything as absolute paths. This only matters if you run the scripts in `siril/` by hand.
+Because `siril-cli` starts in `~/Pictures`, it does not find a script that you pass by a relative path. It also does not find relative paths inside the script. darkroom passes everything as absolute paths. This only matters if you run the scripts in `siril/` by hand, or write your own.
+
+When you run a Siril script by hand, pass absolute paths. Also run it with `-i` on a copy of Siril's `config.1.4.ini`. siril-cli saves its settings when a script ends, so this keeps your own settings unchanged (see [Siril settings changed after a run](#siril-settings-changed-after-a-run)).
 
 ## Siril settings changed after a run
 
@@ -98,7 +112,7 @@ siril-cli saves its settings when a script ends. So the `set16bits`, `set32bits`
 
 `denoise`, `deconv` and `finish` check their result. They refuse to write an image with NaN or infinite pixels ("the result has N NaN or infinite value(s); nothing was written"), so they do not pass garbage to the next stage. Look at the output of the previous stage first.
 
-darkroom handles the cases it knows of without an error. But an image with large empty areas is still a poor input, for example a mosaic stacked with `mosaic_crop = "none"` or a stack framed with `max`. Crop the stack to the area with data (`mosaic_crop = "rotate"` or `"rect"`, or `framing = "min"`). Then run again. The known cases are:
+darkroom handles the cases it knows of without an error. But an image with large empty areas is still a poor input, for example a mosaic stacked with `mosaic_crop = "none"` or a stack framed with `max`. Crop the stack to the area with data (`mosaic_crop = "rotate"` or `"rect"`, or `framing = "min"`). Then run again. Do not try to bypass the check. The known cases are:
 
 - `deconv` leaves tiles of one level as they are.
 - `denoise` logs a warning for a channel that is mostly one level.
@@ -108,6 +122,27 @@ darkroom handles the cases it knows of without an error. But an image with large
 ## The shell splits paths with spaces
 
 The Seestar names its folders with spaces (`M 31_sub`). Quote paths in the shell. In zsh, an unquoted variable that holds several arguments is passed as one argument. So write the arguments out.
+
+## The stack runs again after subs were added or removed
+
+The stack's record holds the number of selected subs and a digest of their names. So if you add or remove a sub, the stack runs again. This also happens when the new sub is dated before the last stack. darkroom does this on purpose.
+
+If `<work>/process` still holds the frames of the last run, the stack stops and asks for `--force`. That flag deletes those frames first. A restack takes a long time, so decide before you pass it. [Re-running](usage.md#re-running) explains how `run` decides what to redo.
+
+## Colour calibration crashes in Docker on Apple Silicon
+
+On an Apple Silicon Mac, Siril's colour calibration (SPCC) crashes inside the container with a segmentation fault at the photometry step. It crashes every time, also with a single thread. Plate solving, the step just before it, works.
+
+The same step works natively on the Mac. So this looks like a problem with Siril under Docker's x86-64 emulation. Nobody has tested it on a real x86-64 Linux machine yet, so a Siril problem on Linux is still possible.
+
+To work around it, run the `color` stage with a native darkroom against the same work folder. Then continue in the container:
+
+```sh
+darkroom color --work ~/astro/m31
+docker/darkroom-docker --work ~/astro/m31 -- run --work /work --from denoise
+```
+
+You can also run the image on an x86-64 machine instead. Better still, install darkroom natively on a Mac (see [Installing](install.md)).
 
 ## An unexpected error with a one-line message
 
