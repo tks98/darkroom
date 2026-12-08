@@ -4,32 +4,70 @@ This file is for coding agents that read `AGENTS.md`. People should start with t
 
 ## Processing images
 
-To stack, process, tune or debug an image with darkroom, follow [skill/SKILL.md](skill/SKILL.md). It is written for any agent that can run shell commands, and it covers what to check after each stage, how to compare variants before choosing a setting, and the known failures. If your agent loads skills from a folder, link `skill/` into it with `bash setup.sh --skill-dir <your agent's skills folder>`.
+To stack, process, tune or debug an image with darkroom, follow [skill/SKILL.md](skill/SKILL.md). The skill is for any agent that can run shell commands. It covers these topics:
+
+- what to check after each stage
+- how to compare variants before you choose a setting
+- the known failures
+
+If your agent loads skills from a folder, link `skill/` into that folder. Use `bash setup.sh --skill-dir <your agent's skills folder>`.
 
 ## Working on the code
 
-- Set up with `bash setup.sh --no-skill` (or build the Docker image, see [docs/docker.md](docs/docker.md)), then run the tests with `.venv/bin/pytest -q`. They use synthetic arrays and fakes, need no image data, external tools or network, and take about a second.
-- `darkroom doctor` shows whether Siril, GraXpert, StarNet and the GPU are usable on this machine. The full pipeline needs real subs and takes minutes, so do not run it to check a code change unless the change is to a stage.
-- Layout: `darkroom/` is the package (`cli.py` and `stages.py` run the stages, `config.py` resolves settings, `siril.py` renders and runs the Siril scripts, `tools.py` finds the external tools, `finish.py`, `denoise.py`, `deconv.py`, `star_reduce.py`, `catalog.py`, `gaia_xp.py` (the local copy of SPCC's star spectra), `darks.py`, `calib.py` (bias, flats and masters from raw frames) and `doctor.py` do what their names say), `siril/` holds the Siril script templates, `presets/` the camera and look presets, and `docs/` the user documentation.
-- Settings have five sources, highest first: flag, `darkroom.toml`, look preset, camera preset, built-in default. A new setting needs an entry in `config.SCHEMA`, a flag in `cli.py`, and a line in [docs/configuration.md](docs/configuration.md). The built-in defaults must stay equal to the shipped presets; a test checks this.
-- The skip logic records each stage's settings. Record a new setting only when it differs from its default, so existing work directories stay up to date. A key that every new record has (such as the stack's `subs_digest`) goes in `stages._OPTIONAL_KEYS`, so it is compared only when the old record has it too.
-- Each stage has an algorithm version in `stages.ALGORITHM`, stored in its record and compared by the skip logic (a record without one counts as version 1). A change that changes a stage's output for the same inputs and settings must bump that stage's number, so work directories made before it rerun the stage. Changes that only add a setting, fix a crash or keep the output identical do not.
-- Every Siril script runs on a throwaway copy of the user's Siril settings (`siril.run_script` does this), because siril-cli saves its settings when a script ends. Keep it that way: never run siril-cli without `-i`.
-- Changes to the image maths should keep the M31 result unless the change is a deliberate fix. Say in the commit and in [docs/history.md](docs/history.md) how much a fix moves the output.
+- To prepare the environment, run `bash setup.sh --no-skill`. You can also build the Docker image instead (see [docs/docker.md](docs/docker.md)). Then run the tests with `.venv/bin/pytest -q`. The tests use synthetic arrays and fakes. They need no image data, external tools or network, and take about a second.
+- `darkroom doctor` shows whether Siril, GraXpert, StarNet and the GPU are usable on this machine. The full pipeline needs real subs and takes minutes. Do not run it to check a code change, unless the change is to a stage.
+- Layout:
+  - `darkroom/` is the package:
+    - `cli.py` and `stages.py` run the stages.
+    - `config.py` resolves settings.
+    - `siril.py` renders and runs the Siril scripts.
+    - `tools.py` finds the external tools.
+    - `gaia_xp.py` handles the local copy of SPCC's star spectra.
+    - `calib.py` handles bias, flats and masters from raw frames.
+    - `finish.py`, `denoise.py`, `deconv.py`, `star_reduce.py`, `catalog.py`, `darks.py` and `doctor.py` do what their names say.
+  - `siril/` holds the Siril script templates.
+  - `presets/` holds the camera and look presets.
+  - `docs/` holds the user documentation.
+- Settings have five sources. In order of priority, highest first, they are: flag, `darkroom.toml`, look preset, camera preset, built-in default. A new setting needs three things:
+  - an entry in `config.SCHEMA`
+  - a flag in `cli.py`
+  - a line in [docs/configuration.md](docs/configuration.md)
+
+  The built-in defaults must stay equal to the shipped presets. A test checks this.
+- The skip logic records the settings of each stage. Record a new setting only when it differs from its default. This way, existing work directories stay up to date. Some keys are in every new record, for example the stack's `subs_digest`. Add each such key to `stages._OPTIONAL_KEYS`. The skip logic then compares the key only when the old record also has it.
+- Each stage has an algorithm version in `stages.ALGORITHM`. The record of the stage stores this version, and the skip logic compares it. A record without an algorithm version counts as version 1. Some changes alter the output of a stage for the same inputs and settings. Such a change must increase the algorithm version of that stage. Work directories made before the change then rerun the stage. A change does not need a new algorithm version if it only adds a setting, fixes a crash or keeps the output identical.
+- Every Siril script runs on a temporary copy of the user's Siril settings. `siril.run_script` makes this copy. The copy is necessary because siril-cli saves its settings when a script ends. Keep this behaviour. Never run siril-cli without `-i`.
+- Changes to the image maths should keep the M31 result, unless the change is a deliberate fix. For a fix, state how much it moves the output. State this in the commit and in [docs/history.md](docs/history.md).
 
 ## Privacy
 
-FITS and TIFF headers from these cameras contain the observing site's latitude and longitude and the telescope's device ID, and logs and `darkroom.toml` contain local paths. Never commit FITS, TIFF, logs or work-directory configs; `.gitignore` blocks them. Images for the docs must be JPG or PNG rebuilt from pixel data, with no EXIF, XMP or ICC metadata. Keep home-directory paths, usernames and coordinates out of every committed file.
+FITS and TIFF headers from these cameras contain the latitude and longitude of the observing site and the device ID of the telescope. Logs and `darkroom.toml` contain local paths.
+
+- Never commit FITS, TIFF, logs or work-directory configs. `.gitignore` blocks them.
+- Images for the docs must be JPG or PNG rebuilt from pixel data. They must have no EXIF, XMP or ICC metadata.
+- Do not put home-directory paths, usernames or coordinates in any committed file.
 
 ## StarNet
 
-StarNet's licence allows darkroom to run the StarNet command line, but only when the user has downloaded it from the official site and accepted its terms. So:
+StarNet's licence allows darkroom to run the StarNet command line. The licence allows this only after the user downloads StarNet from the official site and accepts its terms. Therefore, obey these rules:
 
-- Never put StarNet, its weights or its output images in the repository, the Docker image, a test fixture or a reference result. Its licence forbids using its output to test or validate other software.
-- Never accept its licence on the user's behalf (for example by passing `--accept-license` to `darkroom get-starnet`). Show the user the terms and let them accept.
-- Never pass `--allow-unpinned` to `darkroom get-starnet` on the user's behalf; it skips the check that the download is the file StarNet's authors released.
-- The old StarNet v2.0.2 for macOS is unsigned. Whether to clear its quarantine flag is the user's decision: explain it, and never run `xattr` on it yourself.
+- Never put StarNet, its weights or its output images in any of these:
+  - the repository
+  - the Docker image
+  - a test fixture
+  - a reference result
+
+  Its licence forbids the use of its output to test or validate other software.
+- Never accept its licence on the user's behalf. For example, never pass `--accept-license` to `darkroom get-starnet`. Show the terms to the user. Let the user accept them.
+- Never pass `--allow-unpinned` to `darkroom get-starnet` on the user's behalf. This option skips the check that the download is the file that StarNet's authors released.
+- The old StarNet v2.0.2 for macOS is unsigned. Whether to clear its quarantine flag is the user's decision. Explain the decision to the user. Never run `xattr` on it yourself.
 
 ## macOS security checks
 
-`darkroom setup` and `darkroom get-starnet` mark what they download as quarantined, as a browser would, so Gatekeeper judges them. Keep it that way: never remove a quarantine flag, never change Gatekeeper settings, and never run a quarantined binary that is not notarized (that pops a system dialog). GraXpert's Mac build is not notarized; installing it (`--allow-unnotarized` or typing `yes`) and allowing it to run are the user's decisions, not yours.
+`darkroom setup` and `darkroom get-starnet` mark their downloads as quarantined, as a browser does, so that Gatekeeper judges them. Keep this behaviour:
+
+- Never remove a quarantine flag.
+- Never change Gatekeeper settings.
+- Never run a quarantined binary that is not notarized. Such a run shows a system dialog.
+
+GraXpert's Mac build is not notarized. The user decides whether to install it (`--allow-unnotarized` or typing `yes`). The user also decides whether to allow it to run. These are the user's decisions, not yours.
