@@ -100,7 +100,7 @@ With the `cluster` look, darkroom keeps the stars and skips `starnet`.
 
 The optional [`deconv`](pipeline.md#deconv) stage runs between `denoise` and `stretch`. It is off by default. To try it, set `[deconv] strength = 0.5`. Then run `--to deconv`. It writes `deconvolved.fits`, and `stretch` then reads that file. The first time, it downloads GraXpert's deconvolution model. Too much strength shows as dark rings around bright stars and a grainy sky.
 
-If a stage fails, read its log first. Then see [Troubleshooting](troubleshooting.md). [Using darkroom](usage.md#look-at-every-stage) has a longer list of checks for each stage.
+If a stage fails, read its log first. Then see [Troubleshooting](troubleshooting.md). [How it works](pipeline.md) has a longer list of checks for each stage.
 
 ## Make later changes
 

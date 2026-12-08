@@ -55,16 +55,7 @@ Windows support has not been tested yet.
 
 ## StarNet
 
-`darkroom get-starnet` does these steps:
-
-1. It finds the current StarNet2 command-line build for Linux on the official StarNet site.
-2. It downloads the build.
-3. It prints the full licence and asks you to type `accept`.
-4. Only after you accept, it unpacks and installs StarNet2 into the cache volume.
-
-darkroom checks the 2.6.2 build against a pinned size and SHA-256. For a newer build darkroom has no pinned hash. It then shows you the size and SHA-256 of the file and asks you to type `yes` first (or pass `--allow-unpinned`). It records the version, the download address and when you accepted in an `accepted.json` file next to StarNet2. If you do not accept, it deletes the download and installs nothing.
-
-StarNet2's licence lets you use it free of charge for astrophotography processing. The licence does not allow redistributing StarNet2 or using its output to train or test other software. Read the full licence when `get-starnet` shows it.
+In the image, `darkroom get-starnet` installs the Linux command-line build of StarNet2 into the cache volume. [StarNet](install.md#starnet) describes the steps, the hash checks and the licence.
 
 On a machine without internet access, do these steps:
 

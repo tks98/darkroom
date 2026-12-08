@@ -53,14 +53,6 @@ darkroom never lifts that block for you. `doctor` reports the block until you al
 
 An earlier darkroom installed StarNet2 without this mark. darkroom runs such a StarNet2 only if Gatekeeper accepts it as it is. If Gatekeeper does not accept it, `doctor` asks you to reinstall it with `darkroom get-starnet --force`.
 
-### Where darkroom finds the tools
-
-For Siril and GraXpert, darkroom looks in this order:
-
-1. the environment variable (`DARKROOM_SIRIL`, `DARKROOM_GRAXPERT`), if it is set
-2. a copy installed by `darkroom setup`
-3. the standard location (`/Applications` on a Mac)
-
 ## StarNet
 
 ```sh
@@ -117,7 +109,13 @@ Useful flags:
 
 ## Where darkroom looks for things
 
-darkroom finds the external tools through environment variables. The defaults are the standard macOS install locations.
+For Siril and GraXpert, darkroom looks in this order:
+
+1. the environment variable (`DARKROOM_SIRIL`, `DARKROOM_GRAXPERT`), if it is set
+2. a copy installed by `darkroom setup`
+3. the standard location (`/Applications` on a Mac)
+
+These environment variables point darkroom to the tools and files. The defaults are the standard macOS install locations.
 
 | Variable | Points to |
 |---|---|
@@ -131,9 +129,4 @@ darkroom finds the external tools through environment variables. The defaults ar
 
 ## Running the tests
 
-```sh
-.venv/bin/pip install -e '.[dev]'
-pytest
-```
-
-The tests use synthetic arrays and fakes. They need no image data, no external tools and no network. GitHub runs them on every pull request and every push to `main`. It runs them on Linux with Python 3.11 and 3.13, and on macOS with Python 3.12 (`.github/workflows/tests.yml`).
+[Working on the code](../AGENTS.md#working-on-the-code) in `AGENTS.md` describes how to install the test dependencies and run the tests.

@@ -41,7 +41,7 @@ The Seestar's sensor is not cooled, so this matters more than it would with a co
 
 ### Bias, flats and folders of raw frames
 
-When `dark`, `bias` or `flats` is a folder, darkroom stacks it into `<work>/masters/master_dark.fit`, `master_bias.fit` or `master_flat.fit` before it calibrates the lights. It rebuilds a master only when the frames in its folder change. darkroom calibrates the flats with the bias. The lights get the dark and the flat. darkroom subtracts the bias from the lights only when there is no dark. See [calibration frames](usage.md#calibration-frames) for the recipe and the checks against the lights.
+When `dark`, `bias` or `flats` is a folder, darkroom stacks it into `<work>/masters/master_dark.fit`, `master_bias.fit` or `master_flat.fit` before it calibrates the lights. [Calibration frames](usage.md#calibration-frames) gives the recipe, the rebuild rules and the checks against the lights.
 
 darkroom records these settings only when they are set, so work directories made before the settings existed stay up to date.
 

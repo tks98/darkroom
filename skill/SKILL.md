@@ -79,18 +79,12 @@ temperature range, and any warning.
 
 `--dark`, `--bias` and `--flats` each take a master file or a folder of raw
 frames. At stack time, darkroom stacks each folder into
-`WORK/masters/master_*.fit`. It calibrates the flats with the bias. It rebuilds
-a master only when its frames change.
+`WORK/masters/master_*.fit`. `init` lists each set and checks it against the
+lights. Tell the user every error and every warning.
+[Calibration frames](https://github.com/tks98/darkroom/blob/main/docs/usage.md#calibration-frames)
+gives the recipe, the rebuild rules and each check.
 
-`init` lists each set (count, exposure, gain, offset, filter, temperature,
-dates). It checks each set against the lights:
-
-- A different size or Bayer pattern is an error.
-- A different gain, offset, dark exposure, dark temperature (> 5 °C) or flat
-  filter is a warning.
-- Flats taken days from the lights are also a warning.
-
-Tell the user every warning. For a dual-band filter that SPCC does not list
+For a dual-band filter that SPCC does not list
 (FITS filter such as "HaO3"), set `[color] narrowband`. For example, use
 `"656.28/12,500.7/12,500.7/12"` (H-alpha on red, OIII on green and blue).
 
@@ -181,9 +175,9 @@ the end.
   stop. Tell the user.
 - Look at the crop that `stack` printed. `stack.fit` is the largest rectangle
   with data everywhere. With the default `[stack] mosaic_crop = "rotate"`,
-  `stack` may turn it ("turned the ... canvas N deg"). On the diagonal Alnilam
-  mosaic, a turn of 27.5 deg kept 71% of the pixels with data, instead of 52%
-  upright. North is then no longer up. If the user wants north up, set
+  `stack` may turn it ("turned the ... canvas N deg"). On the diagonal
+  Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae), a
+  turn of 27.5 deg kept 71% of the pixels with data, instead of 52% upright. North is then no longer up. If the user wants north up, set
   `mosaic_crop = "rect"`. Then restack with `--reuse-registration`. If the
   crop cuts the target, tell the user. Offer to crop `stack_full.fit` by hand
   instead.
@@ -392,6 +386,8 @@ Each item says what to recognise and what to do. The linked section in
   to allow it. Allowing it is the user's decision. Until then, the `cluster`
   look and `darkroom star-reduce` work without StarNet.
   [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#starnet-is-not-installed).
+  How `get-starnet` works and what the licence allows:
+  [StarNet](https://github.com/tks98/darkroom/blob/main/docs/install.md#starnet).
 - StarNet v2.0.2 is blocked by Gatekeeper. `doctor` reports the quarantine
   flag and the command that clears it
   (`xattr -dr com.apple.quarantine <folder>`). That is a security decision.
@@ -416,12 +412,13 @@ Each item says what to recognise and what to do. The linked section in
 ## Housekeeping
 
 - `WORK/process/` holds the calibrated and registered frames, which use most
-  of the disk space. You need them only to restack. Ask the user before you
-  delete the folder. If the user wants that every time, set
-  `[stack] clean = true`.
-- Keep the linear files (`stack.fit` … `denoised.fits`). Reprocessing from
-  them is fast. Keep `darkroom.toml` with the result. It is the record of how
-  the image was made.
+  of the disk space. Ask the user before you delete the folder. If the user
+  wants that every time, set `[stack] clean = true`.
+- Keep the linear files (`stack.fit` … `denoised.fits`) and `darkroom.toml`
+  with the result.
+
+Sizes and details:
+[disk space and cleanup](https://github.com/tks98/darkroom/blob/main/docs/usage.md#disk-space-and-cleanup).
 
 ## Privacy
 
@@ -431,6 +428,9 @@ committed, follow these rules:
 - Share JPG or PNG rebuilt from pixels, with no EXIF, XMP or ICC data.
 - Never put FITS or TIFF files, logs or `darkroom.toml` into a repository or a
   public post. `darkroom.toml` holds local paths.
+
+The same rules for people:
+[sharing results](https://github.com/tks98/darkroom/blob/main/docs/usage.md#sharing-results).
 
 ## Reporting to the user
 

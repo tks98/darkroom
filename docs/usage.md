@@ -61,7 +61,7 @@ Short flats (milliseconds) need no flat darks, because the bias replaces them. W
 
 - A different frame size or Bayer pattern is an error, because the frames cannot come from the same camera and settings.
 - A different gain or offset is a warning. So is a dark of a different exposure, or a dark more than 5 °C from the lights.
-- Flats taken through a different filter than the lights are a warning.
+- Flats taken through a different filter than the lights are a warning. So are flats taken more than one day before or after the lights.
 
 The same checks run again before every stack. Temperature matters for darks only. Bias frames and flats are fine at any temperature.
 
@@ -72,7 +72,35 @@ Flats correct vignetting and dust shadows only when they match the optical train
 - the camera not rotated
 - no dust moved in between
 
-Ideally, take the flats right after the session. Look at `masters/master_flat.fit` once (see [look at every stage](#look-at-every-stage)), and at the corners of the stack.
+Ideally, take the flats right after the session. Check `masters/master_flat.fit` once, and the corners of the stack (see [what to check after stack](pipeline.md#what-to-check-after-stack)).
+
+## Mosaics
+
+The Seestar's mosaic mode moves the mount between frames. It takes a couple of frames at each pointing, at dozens of pointings, and covers a field bigger than the sensor. Normal registration matches every frame against one reference frame and drops the frames that do not overlap it. On a 151-frame Rosette mosaic that lost 58 frames, and `framing = max` left visible rectangles of different depth.
+
+`init` detects a mosaic from the pointings in the FITS headers, when they spread over more than a quarter of the field of view. It then writes `[stack] mosaic = true`. `stack` warns when a mosaic is stacked without it. Use `--mosaic` or `--no-mosaic` to override it for one run. In mosaic mode `stack`:
+
+1. calibrates the frames as usual.
+2. fetches the Gaia stars for the whole field from the ESA archive, in one query. It splits them into the per-frame catalogue files that Siril's plate solver reads, so solving needs no further downloads. Siril keeps these files in `~/Library/Application Support/org.siril.Siril/siril/download_cache` on a Mac and in `~/.config/siril/download_cache` on Linux. That is `$XDG_CONFIG_HOME/siril/download_cache` when that variable is set, and the cache volume in the Docker image. If Siril still asks for a file that darkroom did not predict, the [catalogue fallback](troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down) fetches it. Then the frames that missed it are solved again.
+3. plate-solves every frame, with `[color] focal` and `pixel`. The solutions replace registration.
+4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap, and feathers their edges.
+5. crops the canvas to the largest rectangle that has data in every pixel, at the angle that keeps the most (see below). It keeps the plate solution and moves it with the crop. It keeps the uncropped canvas as `stack_full.fit`.
+
+`stack` prints how many frames were solved and stacked, and the crop. On the Rosette mosaic, 139 of 151 frames were solved, and most of the others had too few stars. Of the solved frames, 127 were stacked, and the 2452×4140 canvas was cropped to 2416×3905. The 215-frame Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae) had pointings in a diagonal band. Of its frames, 185 were solved and 173 stacked onto a 5017×4582 canvas.
+
+The later stages need an image with data everywhere, so the canvas has to be cropped. On a diagonal mosaic an upright rectangle wastes most of the canvas. On the Orion's Belt mosaic the largest upright rectangle was 3737×2373, 52% of the pixels with data. So `stack` tries every angle. When the best angle keeps at least 10% more, `stack` turns the image before it crops.
+
+On the Orion's Belt mosaic `stack` turned the canvas 27.5° clockwise and kept 4096×2951, 71% of the pixels with data. The crop holds all three belt stars, the Horsehead and the Flame Nebula. The Rosette mosaic is upright already, and its crop is the same as before.
+
+`stack` resamples a turned image once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
+
+`--reuse-registration` restacks an already solved mosaic, for example with other `keep_*` settings. A mosaic needs more disk space than a normal stack, since the registered frames are 32-bit and as big as the whole canvas.
+
+## Several nights
+
+darkroom stacks one folder of subs, so to combine nights, put their subs in one folder. On the same disk, hard links (`ln`) take no extra space. Links into each night's own folder also work, since darkroom links the subs into `<work>/process/subs` itself. Keep the exposure, gain and filter the same on every night. darkroom calibrates the stack with one master dark, and that dark has to match the exposure and gain. With `framing = "min"` (the default) the result is cropped to the area that every night covers.
+
+Look at each night's frames before you add them. A night with a bright Moon, or frames taken low in the sky or in twilight, add noise as well as signal. `[stack] keep_fwhm` and `keep_round` drop the blurriest frames of the whole set, but not frames that are merely noisy. Do not put those frames in the folder. The [gallery](gallery.md#two-nights) shows how M31 was combined from a dark night and a moonlit one.
 
 ## Re-running
 
@@ -88,7 +116,7 @@ The stack's record also holds the number of subs and a digest of their names. So
 
 Each record also holds the version of the stage's algorithm in darkroom. When a new version of darkroom changes how a stage computes its output, that stage and the stages after it run again. darkroom writes the versions of Siril, GraXpert, onnxruntime and StarNet to the records in `<work>/logs/*.params.json` for reference. These versions do not cause a rerun.
 
-If a stack has to run while `<work>/process` still holds the frames of the last stack, it stops and asks for `--force`. That flag deletes those frames first.
+`stack` refuses to run while `<work>/process` still holds the frames of an earlier stack, so frames from two runs never mix. It stops and asks for `--force`, which deletes those frames first. `--reuse-registration` re-frames and re-stacks the frames that are already there.
 
 | Flag | Effect |
 |---|---|
@@ -125,56 +153,22 @@ darkroom catalog status --work m31                         # what is stored; whe
 
 ## Look at every stage
 
-The first time you process a new target, run one stage at a time: `--to stack`, then `--to bge`, and so on. Look at each result before you continue. Most problems are visible right away and are cheaper to fix at the stage that caused them:
-
-- With calibration frames, before or after the first `stack`: open `masters/master_flat.fit` with a strong stretch. It should show the vignetting (darker towards the corners) and perhaps dark rings from dust ("dust donuts"). If it shows stars or gradients from a light source, or is brightest at an edge, the flats are bad. `logs/masters.log` gives the number of frames in each master.
-- After `stack`, check in `logs/stack.log` how many frames were kept. Also check that stars are round all the way into the corners. With flats, the corners should be about as bright as the middle, and the dust donuts should be gone. Over-corrected flats leave bright rings and bright corners.
-- After `bge`, the sky should be even, and `bge_background.fits` should be a smooth gradient with no trace of the target.
-- After `color`, read the SPCC lines in `logs/color.log`. Siril says how many stars it used and warns when the fit is imprecise. Through the Seestar's dual-band LP filter the warning is expected. It appeared every time on the Rosette and Orion-belt mosaics, and Siril's narrowband mode gave the same result (see [history](history.md#colour-through-the-lp-filter)).
-- After `starnet`, open `starless.tif`. Look for blotches where bright stars were, or for detail that was removed with the stars.
-- After `finish`, look at the core, the corners and the edge of the target at full size. The sky should be neutral, nothing should be clipped, and faint stars should still be there.
+The first time you process a new target, run one stage at a time: `--to stack`, then `--to bge`, and so on. Examine each result before you continue. Most problems are visible right away and are cheaper to fix at the stage that caused them. [How it works](pipeline.md) lists what to check after each stage.
 
 To compare versions of the look before you choose, see [comparing variants](tuning.md#comparing-variants).
 
-## Mosaics
-
-The Seestar's mosaic mode moves the mount between frames. It takes a couple of frames at each pointing, at dozens of pointings, and covers a field bigger than the sensor. Normal registration matches every frame against one reference frame and drops the frames that do not overlap it. On a 151-frame Rosette mosaic that lost 58 frames, and `framing = max` left visible rectangles of different depth.
-
-`init` detects a mosaic from the pointings in the FITS headers, when they spread over more than a quarter of the field of view. It then writes `[stack] mosaic = true`. `stack` warns when a mosaic is stacked without it. Use `--mosaic` or `--no-mosaic` to override it for one run. In mosaic mode `stack`:
-
-1. calibrates the frames as usual.
-2. fetches the Gaia stars for the whole field from the ESA archive, in one query. It splits them into the per-frame catalogue files that Siril's plate solver reads, so solving needs no further downloads. Siril keeps these files in `~/Library/Application Support/org.siril.Siril/siril/download_cache` on a Mac and in `~/.config/siril/download_cache` on Linux. That is `$XDG_CONFIG_HOME/siril/download_cache` when that variable is set, and the cache volume in the Docker image. If Siril still asks for a file that darkroom did not predict, the [catalogue fallback](troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down) fetches it. Then the frames that missed it are solved again.
-3. plate-solves every frame, with `[color] focal` and `pixel`. The solutions replace registration.
-4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap, and feathers their edges.
-5. crops the canvas to the largest rectangle that has data in every pixel, at the angle that keeps the most (see below). It keeps the plate solution and moves it with the crop. It keeps the uncropped canvas as `stack_full.fit`.
-
-`stack` prints how many frames were solved and stacked, and the crop. On the Rosette mosaic, 139 of 151 frames were solved, and most of the others had too few stars. Of the solved frames, 127 were stacked, and the 2452×4140 canvas was cropped to 2416×3905. On a 215-frame mosaic around Alnilam, whose pointings formed a diagonal band, 185 were solved and 173 stacked onto a 5017×4582 canvas.
-
-The later stages need an image with data everywhere, so the canvas has to be cropped. On a diagonal mosaic an upright rectangle wastes most of the canvas. On Alnilam the largest upright rectangle was 3737×2373, 52% of the pixels with data. So `stack` tries every angle. When the best angle keeps at least 10% more, `stack` turns the image before it crops.
-
-On Alnilam `stack` turned the canvas 27.5° clockwise and kept 4096×2951, 71% of the pixels with data. The crop holds all three belt stars, the Horsehead and the Flame Nebula. The Rosette mosaic is upright already, and its crop is the same as before.
-
-`stack` resamples a turned image once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
-
-`--reuse-registration` restacks an already solved mosaic, for example with other `keep_*` settings. A mosaic needs more disk space than a normal stack, since the registered frames are 32-bit and as big as the whole canvas.
-
-## Several nights
-
-darkroom stacks one folder of subs, so to combine nights, put their subs in one folder. On the same disk, hard links (`ln`) take no extra space. Links into each night's own folder also work, since darkroom links the subs into `<work>/process/subs` itself. Keep the exposure, gain and filter the same on every night. darkroom calibrates the stack with one master dark, and that dark has to match the exposure and gain. With `framing = "min"` (the default) the result is cropped to the area that every night covers.
-
-Look at each night's frames before you add them. A night with a bright Moon, or frames taken low in the sky or in twilight, add noise as well as signal. `[stack] keep_fwhm` and `keep_round` drop the blurriest frames of the whole set, but not frames that are merely noisy. Do not put those frames in the folder. The [gallery](gallery.md#two-nights) shows how M31 was combined from a dark night and a moonlit one.
-
 ## Disk space and cleanup
 
-The `stack` stage writes calibrated and registered frames to `<work>/process`: about 80 MB per sub, so 31 GB for the 404 M31 subs. You need them only to restack. Delete the folder when you are happy with the stack, or set `[stack] clean = true` and darkroom removes it after every successful stack.
-
-`stack` refuses to run when `process/` already holds frames from an earlier run, so frames from two runs never mix. `--force` empties it first, and `--reuse-registration` re-frames and re-stacks the frames that are already there.
+The `stack` stage writes calibrated and registered frames to `<work>/process`: about 80 MB per sub, so 31 GB for the 404 M31 subs. You need them only to restack. Delete the folder when you are happy with the stack, or set `[stack] clean = true` and darkroom removes it after every successful stack. [Re-running](#re-running) explains what `stack` does while the folder still holds frames.
 
 Keep the linear files (`stack.fit` through `denoised.fits`) and `darkroom.toml`. Reprocessing from them is fast.
 
 ## Sharing results
 
-FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Share JPG or PNG files rebuilt from the pixels. Do not put FITS files, TIFF files, logs or `darkroom.toml` (it holds your local paths) in public places.
+FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Logs and `darkroom.toml` hold your local paths. Before you share or publish anything, obey these rules:
+
+- Share JPG or PNG files rebuilt from the pixels, with no EXIF, XMP or ICC metadata.
+- Do not put FITS files, TIFF files, logs or `darkroom.toml` in public places or in a repository.
 
 ## What has not been tested
 

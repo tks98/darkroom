@@ -155,7 +155,7 @@ A look is a preset for `[stretch]` and `[finish]` (and the SPCC white reference)
 
 - `galaxy`, the default, comes from M31. StarNet removes the stars, the galaxy is enhanced, and the stars go back smaller.
 - `cluster` comes from M13 and is for targets made of stars. StarNet would remove the target itself and star reduction would dim it, so this look keeps the stars and skips StarNet. It stretches harder (`asinh = 100`) to keep the core resolved, and uses `sat = 1.3` and `black = 0.04`.
-- `nebula` comes from two Seestar S30 mosaics of emission nebulae, taken through the Seestar's dual-band LP filter: the Rosette, and the Flame and Horsehead area. It disables the yellow/blue push (`yb = 1`), because on the Rosette it turned the hydrogen-alpha red to orange. It stretches to a brighter background (`target_bg = 0.15`, `shadows = -2.8`) so that the faint outer gas shows. It also uses:
+- `nebula` comes from two Seestar S30 mosaics of emission nebulae, taken through the Seestar's dual-band LP filter. They are the Rosette and the Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae). It disables the yellow/blue push (`yb = 1`), because on the Rosette it turned the hydrogen-alpha red to orange. It stretches to a brighter background (`target_bg = 0.15`, `shadows = -2.8`) so that the faint outer gas shows. It also uses:
   - more saturation (`sat = 1.5`, where 1.6 added colour noise to the sky)
   - stronger star shrinking (`gamma = 1.8`) for star-rich Milky Way fields
   - a darker sky (`black = 0.04`)

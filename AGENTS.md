@@ -14,7 +14,9 @@ If your agent loads skills from a folder, link `skill/` into that folder. Use `b
 
 ## Working on the code
 
-- To prepare the environment, run `bash setup.sh --no-skill`. You can also build the Docker image instead (see [docs/docker.md](docs/docker.md)). Then run the tests with `.venv/bin/pytest -q`. The tests use synthetic arrays and fakes. They need no image data, external tools or network, and take about a second.
+- To prepare the environment, run `bash setup.sh --no-skill`. It installs the package and its test dependencies into `.venv`. To install only these, run `.venv/bin/pip install -e '.[dev]'` in a `.venv` with Python 3.11 or later. You can also build the Docker image instead (see [docs/docker.md](docs/docker.md)).
+- Run the tests with `.venv/bin/pytest -q`. The tests use synthetic arrays and fakes. They need no image data, external tools or network, and take about a second.
+- GitHub runs the tests on every pull request and every push to `main`. It runs them on Linux with Python 3.11 and 3.13, and on macOS with Python 3.12 (`.github/workflows/tests.yml`).
 - `darkroom doctor` shows whether Siril, GraXpert, StarNet and the GPU are usable on this machine. The full pipeline needs real subs and takes minutes. Do not run it to check a code change, unless the change is to a stage.
 - Layout:
   - `darkroom/` is the package:
@@ -47,6 +49,8 @@ FITS and TIFF headers from these cameras contain the latitude and longitude of t
 - Images for the docs must be JPG or PNG rebuilt from pixel data. They must have no EXIF, XMP or ICC metadata.
 - Do not put home-directory paths, usernames or coordinates in any committed file.
 
+[Sharing results](docs/usage.md#sharing-results) gives the privacy rules for people who share images.
+
 ## StarNet
 
 StarNet's licence allows darkroom to run the StarNet command line. The licence allows this only after the user downloads StarNet from the official site and accepts its terms. Therefore, obey these rules:
@@ -61,6 +65,8 @@ StarNet's licence allows darkroom to run the StarNet command line. The licence a
 - Never accept its licence on the user's behalf. For example, never pass `--accept-license` to `darkroom get-starnet`. Show the terms to the user. Let the user accept them.
 - Never pass `--allow-unpinned` to `darkroom get-starnet` on the user's behalf. This option skips the check that the download is the file that StarNet's authors released.
 - The old StarNet v2.0.2 for macOS is unsigned. Whether to clear its quarantine flag is the user's decision. Explain the decision to the user. Never run `xattr` on it yourself.
+
+[StarNet](docs/install.md#starnet) describes how `get-starnet` installs StarNet2 and what the licence allows.
 
 ## macOS security checks
 
