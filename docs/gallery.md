@@ -6,7 +6,7 @@ Targets processed with darkroom, with the settings that differ from the defaults
 
 ![M31, the Andromeda Galaxy, with M32 below the core and M110 at upper right, running diagonally across a dense star field.](images/m31_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200: two nights, 734 subs of 30 s, 6 h 7 min in total (see [two nights](#two-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
+ZWO Seestar S30 Pro at gain 200: three nights, 1,207 subs of 30 s, 10 h 4 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
 
 ```toml
 [stretch]
