@@ -2,11 +2,13 @@
 
 Targets processed with darkroom, with the settings that differ from the defaults. Every image here is a JPEG rebuilt from pixel data, with no metadata.
 
+M31 and M42 were taken from the same suburban site, Bortle 6, with a sky of about 19.3 mag/arcsec² (the estimate from a light-pollution atlas, not measured). The scope is a ZWO Seestar S30 Pro (160 mm focal length, Sony IMX585 one-shot-colour sensor) in equatorial mode, calibrated with its own 5-frame master dark and no flats or bias.
+
 ## M31, the Andromeda Galaxy
 
 ![M31, the Andromeda Galaxy, with M32 below the core and M110 at upper right, running diagonally across a dense star field.](images/m31_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200: three nights, 1,207 subs of 30 s, 10 h 4 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
+ZWO Seestar S30 Pro at gain 200, Bortle 6: three nights, 1,207 subs of 30 s, 10 h 4 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
 
 ```toml
 [denoise]
@@ -51,7 +53,7 @@ Against the two-night stack, the signal-to-noise ratio rose by 26 to 40% along t
 
 ![The Orion Nebula: a pink and white cloud with dark lanes, the four Trapezium stars visible in its bright centre, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200, one night (8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae (the Running Man, NGC 1977, at the top), and broadband data lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so the 301 of 432 subs taken above 25° went into the folder. Below that the sky grew up to 1.7 times brighter. Siril kept 262, 2 h 11 min in total.
+ZWO Seestar S30 Pro at gain 200, Bortle 6, one night (8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae (the Running Man, NGC 1977, at the top), and broadband data lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so the 301 of 432 subs taken above 25° went into the folder. Below that the sky grew up to 1.7 times brighter. Siril kept 262, 2 h 11 min in total.
 
 Nebula look, plus:
 
