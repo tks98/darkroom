@@ -19,8 +19,8 @@ file from a work directory and writes its own:
 | `starnet` | StarNet2 star removal | `starless.tif` |
 | `finish` | Python: enhance, shrink stars, recombine, crop | `final.tif/.jpg` |
 
-The tool does the numbers. Your part is looking at the images and deciding
-whether each step improved them, which the tool cannot do.
+The tool does the numbers. Your part is to look at the images and decide
+whether each step improved them.
 
 This skill works with any agent that can run shell commands. It also assumes
 you can look at images. If you cannot, report the measurements this skill asks
@@ -275,9 +275,9 @@ will not fix it (it goes green first). Try `[finish] blue_shift` and
 | `blue_shift` | turns purple hues (Oklab 290 to 360) toward blue, leaves yellow and brown alone; 1 turned M31's purple disk blue | not seen at 1 on M31; check the sky stays neutral and star halos have no blue fringe |
 | `core_white` | takes colour out where the image is bright (Oklab lightness above 0.5, fully above 0.8); 0.75 made M31's yellow core cream-white | not tried above 0.75; expect a grey core with no warm centre |
 
-`yb`, `balance`, `blue_shift` and `core_white` are cosmetic. They make
-regions easier to tell apart or shift the overall tint; they are not measured colour. Say so when you
-describe the result.
+`yb`, `balance`, `blue_shift` and `core_white` are cosmetic: they make
+regions easier to tell apart or shift the overall tint, and the result is no
+longer measured colour. Say so when you describe the result.
 
 ## Choosing a look
 

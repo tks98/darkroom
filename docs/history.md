@@ -14,7 +14,7 @@ Most of the first night's time went to environment problems rather than image pr
 
 ## Phase 3: any target
 
-`darkroom.toml`, `darkroom init`, camera and look presets, automatic dark selection, the catalogue fallback, stack framing, cropping by shape, and skipping stages that are up to date.
+This phase added `darkroom.toml`, `darkroom init`, camera and look presets, automatic dark selection, the catalogue fallback, stack framing, cropping by shape, and skipping stages that are up to date.
 
 The M31 run was repeated from a config written by `init`, with automatic dark selection among decoy darks and `crop = "2:3"`. Again every stage matched the original pixel for pixel and the final files were byte-identical. The catalogue fallback was tested against the real outage: VizieR was down, the plate solve failed, the fallback fetched the list from ESA, and the retry succeeded.
 
@@ -138,3 +138,7 @@ The README image now comes from two nights: the first night's 404 subs and 487 o
 ## Purple to blue, and a white core
 
 On the GHS version of M31 the disk still came out purple and the core yellow, where the popular processed versions show a blue disk and a white core. Measured in Oklab, the disk was at hue 320 against about 282, and the core's chroma was about 0.085 against 0.03. Changing the balance moved every colour together and went green before the purple went blue, so `[finish] blue_shift` and `core_white` were added: a hue-selective turn of purple toward blue, and a lightness-weighted desaturation of the brightest areas, both in Oklab after the recombine. With `blue_shift = 1` and `core_white = 0.75` the result matched the hand-made prototype to within rounding. Both are off by default.
+
+## Three nights of M31
+
+The README image now comes from three nights. A third, moonless night (7 December) added 576 subs, all taken with M31 above 35°. Siril kept 1,207 of the 1,467, 10 h 4 min in total. Against the two-night stack the signal-to-noise ratio rose by 26 to 40% along the disk (bright disk about 26 to 35, outer disk about 10 to 13.5), a little more than the 28% that integration time alone predicts, because the new frames had no Moon. The settings were the same as for the two-night image. The area all three nights cover is about 7% smaller in each direction, so the 2:3 crop is too. No code changed. See the [gallery](gallery.md#three-nights).
