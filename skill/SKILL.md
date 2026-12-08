@@ -5,8 +5,8 @@ description: Process deep-sky astrophotography sub-frames into a finished image 
 
 # darkroom: sub-frames to finished deep-sky image
 
-darkroom is a command-line pipeline. Each stage reads the previous stage's
-file from a work directory and writes its own:
+darkroom is a command-line pipeline. Each stage reads the file of the previous
+stage from a work directory and writes its own file:
 
 | Stage | Tool | Output |
 |---|---|---|
@@ -19,35 +19,41 @@ file from a work directory and writes its own:
 | `starnet` | StarNet2 star removal | `starless.tif` |
 | `finish` | Python: enhance, shrink stars, recombine, crop | `final.tif/.jpg` |
 
-The tool does the numbers. Your part is to look at the images and decide
-whether each step improved them.
+The tool calculates the numbers. Your task is to look at the images. Decide
+whether each stage improved them.
 
 This skill works with any agent that can run shell commands. It also assumes
-you can look at images. If you cannot, report the measurements this skill asks
-for (frames kept, sky levels, clipped pixels, noise), make the preview JPGs
-anyway, and ask the user to look at them before you move on.
+that you can look at images. If you cannot look at images, do these steps:
+
+1. Tell the user the measurements that this skill asks for (frames kept, sky
+   levels, clipped pixels, noise).
+2. Make the preview JPGs anyway.
+3. Ask the user to look at them before you continue.
 
 ## Before you start
 
-0. If Siril, GraXpert or the denoise model are missing, `darkroom setup`
-   installs them (on Linux or Windows, use the Docker image instead). It asks
-   before installing GraXpert, whose Mac build Apple has not notarized; that
-   answer, and allowing it to run afterwards, are the user's to give, so never
-   pass `--allow-unnotarized` for them.
-1. Find the repo: this skill's folder is `<repo>/skill`, often reached through
-   a symlink in the agent's skills folder, so resolve the link. Use
+0. If Siril, GraXpert or the denoise model is missing, `darkroom setup`
+   installs them. On Linux or Windows, use the Docker image instead.
+   `darkroom setup` asks before it installs GraXpert. Apple has not notarized
+   the Mac build of GraXpert. That answer is the user's to give. Permission
+   for GraXpert to run afterwards is also the user's to give. Never pass
+   `--allow-unnotarized` for the user.
+1. Find the repo. This skill's folder is `<repo>/skill`. Often a symlink in
+   the agent's skills folder points to it, so resolve the link. Use
    `<repo>/.venv/bin/darkroom`.
    If there is no `.venv`, run `bash <repo>/setup.sh` first.
 2. Run `darkroom doctor --work WORK --subs SUBS`. Fix every FAIL before
-   processing; a WARN is information, not a blocker. See "Known failures".
-3. Survey the data before promising anything: count the FITS subs (`.fit`,
-   `.fits` or `.fts`; the stack takes the ones matching the camera's
-   `sub_glob`, else all of them), read one FITS header (exposure, gain,
-   temperature, filter, Bayer pattern, target), and look at a few of the
-   camera's preview JPGs spread across the session.
-4. Never write inside the folder that holds the user's raw subs, and never
-   delete or move them. Work in a separate work directory on a disk with room:
-   stacking needs about 80 MB per sub (roughly 31 GB for 400 subs).
+   processing. A WARN is information only. It does not block processing. See
+   "Known failures".
+3. Survey the data before you promise anything:
+   - Count the FITS subs (`.fit`, `.fits` or `.fts`). The stack takes the subs
+     that match the camera's `sub_glob`, or else all of them.
+   - Read one FITS header (exposure, gain, temperature, filter, Bayer pattern,
+     target).
+   - Look at a few of the camera's preview JPGs, spread across the session.
+4. Never write inside the folder that holds the user's raw subs. Never delete
+   or move the raw subs. Work in a separate work directory on a disk with
+   space. Stacking needs about 80 MB per sub (roughly 31 GB for 400 subs).
 
 ## Running it
 
@@ -55,364 +61,380 @@ anyway, and ask the user to look at them before you move on.
 darkroom init --work WORK --subs SUBS --dark-library DARKLIB   # or --dark FILE, or --no-dark
 # a cooled camera with folders (or master files) of calibration frames:
 darkroom init --work WORK --subs SUBS --dark DARKS --bias BIASES --flats FLATS
-# look over WORK/darkroom.toml: [starnet] dir, [finish] crop
+# look over WORK/darkroom.toml: [finish] crop, and [starnet] dir if StarNet is not from get-starnet
 darkroom run --work WORK --to stack        # first time: one stage at a time
 darkroom run --work WORK                   # later: everything that is out of date
 ```
 
-`init` reads the FITS headers, detects the camera preset, picks the master
-dark (same exposure and gain, nearest temperature) and writes a commented
-`WORK/darkroom.toml` listing every setting and where its value comes from.
-Read its summary: frame count, total integration, sensor temperature range,
-and any warning.
+`init` does these steps:
+
+- It reads the FITS headers.
+- It detects the camera preset.
+- It picks the master dark (same exposure and gain, nearest temperature).
+- It writes a commented `WORK/darkroom.toml`. This file lists every setting
+  and the source of its value.
+
+Read the summary from `init`: frame count, total integration, sensor
+temperature range, and any warning.
 
 `--dark`, `--bias` and `--flats` each take a master file or a folder of raw
-frames. Folders are stacked into `WORK/masters/master_*.fit` at stack time
-(flats calibrated with the bias) and rebuilt only when their frames change.
-`init` lists each set (count, exposure, gain, offset, filter, temperature,
-dates) and checks it against the lights: a different size or Bayer pattern
-is an error; a different gain, offset, dark exposure, dark temperature
-(> 5 °C), flat filter, or flats taken days from the lights is a warning.
-Report every warning to the user. For a dual-band filter that SPCC does not
-list (FITS filter such as "HaO3"), set `[color] narrowband`, e.g.
+frames. At stack time, darkroom stacks each folder into
+`WORK/masters/master_*.fit`. `init` lists each set and checks it against the
+lights. Tell the user every error and every warning.
+[Calibration frames](https://github.com/tks98/darkroom/blob/main/docs/usage.md#calibration-frames)
+gives the recipe, the rebuild rules and each check.
+
+For a dual-band filter that SPCC does not list
+(FITS filter such as "HaO3"), set `[color] narrowband`. For example, use
 `"656.28/12,500.7/12,500.7/12"` (H-alpha on red, OIII on green and blue).
 
-`run` executes the stages in order and skips any stage whose output is up to
-date, so after changing a setting just run it again; only the affected stages
-rerun. `--from STAGE` forces that stage and everything after it; `--force`
-forces all. Every stage is also a command of its own (`darkroom finish --work
-WORK --gamma 1.4`). Precedence: flag > `darkroom.toml` > look preset > camera
-preset > built-in default.
+`run` executes the stages in order. It skips any stage with an up-to-date
+output. After you change a setting, run it again. Only the affected stages
+rerun. `--from STAGE` forces that stage and every stage after it. `--force`
+forces all stages. Every stage is also a separate command, for example
+`darkroom finish --work WORK --gamma 1.4`.
+Precedence: flag > `darkroom.toml` > look preset > camera preset > built-in
+default.
 
 `stack` refuses to run when `WORK/process` already holds frames from an
-earlier run. `--force` clears that folder first; `--reuse-registration`
+earlier run. `--force` clears that folder first. `--reuse-registration`
 re-frames and re-stacks the frames already there.
 
-Logs are in `WORK/logs/`. When a stage fails, read its log before changing
+Logs are in `WORK/logs/`. When a stage fails, read its log before you change
 anything.
 
 ## Checkpoints: look before moving on
 
-Run stage by stage the first time on a new target (`--to STAGE`), and check
-each result. Make a JPG preview, view it, and say what you see. Problems are
-cheap to fix at the stage that caused them and expensive to notice at the end.
+The first time on a new target, run one stage at a time (`--to STAGE`). Check
+each result. Make a JPG preview. Look at it. Tell the user what you see. A
+problem is cheap to fix at the stage that caused it, and expensive to find at
+the end.
 
 ### Calibration masters (cooled cameras, first `stack`)
-- Read `logs/masters.log`: every frame of each folder should be stacked.
-- Make a strongly stretched preview of `WORK/masters/master_flat.fit` (it is
-  a raw CFA image: bin 2x2 and divide by its median, then show about 0.85 to
-  1.05). It should be brightest near the middle and fall off smoothly to the
-  corners (vignetting), with perhaps a few dark rings (dust donuts). Stars,
-  a bright edge or a lopsided gradient mean bad flats: report it.
+- Read `logs/masters.log`. darkroom should stack every frame of each folder.
+- Make a strongly stretched preview of `WORK/masters/master_flat.fit`. It is
+  a raw CFA image. Bin it 2x2 and divide it by its median. Then show about
+  0.85 to 1.05. The preview should be brightest near the middle and become
+  darker smoothly toward the corners (vignetting). It may also show a few dark
+  rings (dust donuts). Stars, a bright edge or a lopsided gradient mean bad
+  flats. Tell the user.
 
 ### After `stack`
-- How many frames were registered and kept? (`logs/stack.log`.) Losing more
-  than about 20% deserves a look at why: cloud, wind, trailing.
-- Quick-stretch the stack and view it at full frame and at 1:1 in the centre
-  and one corner. Stars should be round to the corners.
-- If the camera made its own stack of the same session, put the two side by
-  side. darkroom should be at least as good; if it is not, stop and find out
-  why before going on.
+- Read `logs/stack.log` for the number of frames registered and kept. If the
+  stack lost more than about 20% of frames, find the cause (for example
+  cloud, wind or trailing).
+- Quick-stretch the stack. Look at it at full frame, and at 1:1 in the centre
+  and in one corner. Stars should be round to the corners.
+- If the camera made its own stack of the same session, put the two stacks
+  side by side. darkroom should be at least as good. If it is not, stop. Find
+  the cause before you continue.
 - Cloud: the default filters rank frames by star sharpness and roundness
-  only. Fully clouded frames fail registration by themselves; frames with
-  thin cloud can get through. Before reaching for `[stack] keep_bkg` /
-  `keep_stars`, compare a filtered restack
-  (`darkroom stack --work WORK --reuse-registration --keep-bkg 70 --keep-stars 70 --out stack_clean`)
-  against the default for noise and gradient. On M13, dropping the 3 frames with
-  the brightest sky and fewest stars (15 down to 12) left the gradient
-  unchanged and made the stack 6% noisier.
+  only. Frames with full cloud fail registration automatically. Frames with
+  thin cloud can pass. Before you use `[stack] keep_bkg` / `keep_stars`,
+  compare a filtered restack against the default for noise and gradient:
+  (`darkroom stack --work WORK --reuse-registration --keep-bkg 70 --keep-stars 70 --out stack_clean`).
+  On M13, a test dropped the 3 frames with the brightest sky and fewest stars
+  (15 down to 12). The gradient did not change, and the stack became 6%
+  noisier.
 - With flats: compare the corners of a quick-stretched stack with its middle.
-  They should be about equally bright, and dust donuts should be gone. If
-  you are unsure, stack once with `--flats none` into a second work dir and
-  compare the corner/centre background (on NGC 2264 the flats lifted the
-  corners from 0.64 to 0.70 of the centre's level). Bright rings or bright
-  corners mean over-correction: flats from another session or filter.
-- Dark temperature: if `init` or `stack` warns that the master dark is more
-  than 5 °C from the subs, also make a no-dark stack and compare noise and
-  hot pixels before choosing. (On the M31 data the dark was 10.6 °C off; the
-  no-dark stack was only 2% noisier but left isolated hot pixels.)
+  They should be about equally bright, and the dust donuts should be gone. If
+  you are not sure, stack once with `--flats none` into a second work
+  directory. Compare the corner/centre background of the two stacks. (On
+  NGC 2264 the flats lifted the corners from 0.64 to 0.70 of the centre's
+  level.) Bright rings or bright corners mean over-correction. The cause is
+  flats from another session or filter.
+- Dark temperature: `init` or `stack` can warn that the master dark is more
+  than 5 °C from the subs. In that case, also make a no-dark stack. Compare
+  noise and hot pixels before you choose. (On the M31 data the dark was
+  10.6 °C off. The no-dark stack was only 2% noisier, but it left isolated hot
+  pixels.) Full write-up:
+  [master dark](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-master-dark-does-not-match-the-subs).
 - Framing: the default (`min`) keeps only the area common to all frames. If
   the mount drifted and that crop cuts into the target, compare
   `darkroom stack --work WORK --reuse-registration --framing cog --out stack_cog`.
-  `cog` gives the full sensor frame with edges about 20% noisier. `max` gives
-  the bounding box of all frames, with ragged, much noisier edges and empty
-  corners: it must be cropped, and its brightness scale differs from the
-  others. To adopt a framing, set `[stack] framing` and restack.
+  `cog` gives the full sensor frame, with edges about 20% noisier. `max` gives
+  the bounding box of all frames. Its edges are ragged and much noisier, and
+  its corners are empty. A `max` stack must be cropped, and its brightness
+  scale differs from the other framings. To use a framing, set
+  `[stack] framing`. Then restack.
 
 ### After `stack` on a mosaic
 - `init` sets `[stack] mosaic = true` when the pointings in the headers
-  spread over more than a quarter of the field; `stack` warns when it looks
-  like a mosaic but the setting is off. Do not stack a mosaic without it.
+  spread over more than a quarter of the field. `stack` warns when the data
+  looks like a mosaic but the setting is off. Do not stack a mosaic without
+  this setting.
 - Check "N of M frames plate-solved" and "frames stacked". On the Rosette
-  mosaic 139 of 151 solved and 127 were stacked; the unsolved ones were mostly
-  frames with few stars. Far fewer solved means a wrong `[color] focal` or
-  `pixel`, or catalogues that could not be fetched (`logs/stack_solve.log`).
-- Look at a quick stretch of `stack_full.fit` (the whole canvas) for seams:
-  tiles of different brightness or colour, or steps along frame edges. The
-  stack is 32-bit to avoid exactly that; if it shows anyway, stop and report.
-- Look at the crop it printed. `stack.fit` is the largest rectangle with data
-  everywhere. With the default `[stack] mosaic_crop = "rotate"` it may be
-  turned ("turned the ... canvas N deg"): on the diagonal Alnilam mosaic,
-  27.5 deg kept 71% of the pixels with data instead of 52% upright. North is
-  then no longer up; if the user wants it up, set `mosaic_crop = "rect"` and
-  restack with `--reuse-registration`. If the crop cuts the target, tell the
-  user and offer to crop `stack_full.fit` by hand instead.
+  mosaic, 139 of 151 frames solved and darkroom stacked 127. The unsolved
+  frames were mostly frames with few stars. Far fewer solved frames mean one
+  of these causes:
+  - a wrong `[color] focal` or `pixel`
+  - catalogues that darkroom could not download (`logs/stack_solve.log`)
+- Look at a quick stretch of `stack_full.fit` (the whole canvas) for seams.
+  Seams are tiles of different brightness or colour, or steps along frame
+  edges. The stack is 32-bit to prevent exactly that. If seams show anyway,
+  stop. Tell the user.
+- Look at the crop that `stack` printed. `stack.fit` is the largest rectangle
+  with data everywhere. With the default `[stack] mosaic_crop = "rotate"`,
+  `stack` may turn it ("turned the ... canvas N deg"). On the diagonal
+  Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae), a
+  turn of 27.5 deg kept 71% of the pixels with data, instead of 52% upright. North is then no longer up. If the user wants north up, set
+  `mosaic_crop = "rect"`. Then restack with `--reuse-registration`. If the
+  crop cuts the target, tell the user. Offer to crop `stack_full.fit` by hand
+  instead.
 
 ### After `bge`
 - The background should be even. Measure the sky in a coarse grid away from
-  the target; the blocks should agree within a few percent.
-- Look at `bge_background.fits`: it should be a smooth gradient. If it shows
-  the shape of the target, the model has eaten real signal; raise
+  the target. The blocks should agree within a few percent.
+- Look at `bge_background.fits`. It should be a smooth gradient. If it shows
+  the shape of the target, the model removed real signal. In that case, raise
   `[bge] smoothing`.
 
 ### After `color`
-- Read the SPCC lines in `logs/color.log`: how many stars were used, and
-  whether Siril warned that the fit was imprecise. Report the warning; do not
-  hide it. Through the Seestar's dual-band LP filter it is expected; Siril's
-  narrowband mode did not change the result.
+- Read the SPCC lines in `logs/color.log`. Find how many stars Siril used,
+  and whether Siril warned that the fit was imprecise. Tell the user about the
+  warning. Do not hide it. Through the dual-band LP filter of the Seestar, the
+  warning is expected. Siril's narrowband mode did not change the result.
 - `color` keeps a local copy of SPCC's star spectra (`[color] spcc_local`,
-  on by default) and fetches what a new field needs before running Siril; its
-  output says how much it fetched, or that the copy already covered the field.
-  If it stops because Siril "could not download the star spectra", darkroom's
-  own fetch failed on every server as well: Siril's SPCC servers are down or
-  rate-limiting (HTTP 429). Wait and rerun the stage; do not skip colour
-  calibration. `darkroom catalog fetch --work DIR` fetches a field ahead of
-  time, for working offline.
+  on by default). Before it runs Siril, it downloads what a new field needs.
+  Its output says how much it downloaded, or that the copy already covered the
+  field.
+- If `color` stops because Siril "could not download the star spectra",
+  see "Known failures". Do not skip colour calibration.
 - The plate-solve result (pixel scale, field centre) should match the camera.
 
 ### After `denoise`
-- Compare a 1:1 crop before and after. Noise should drop by roughly half at
-  the default strength without the faint structure turning to plastic. Lower
-  `[denoise] strength` if detail is being smoothed away.
-- A grainy sky that a stronger denoise cleans up, but with the target coming
-  out paler at that strength: keep `strength` for the target and set
-  `[denoise] sky_strength` (0.9 on M42) for the sky. The two are blended after
-  the stretch; check `stretched_mask.jpg` (white should cover the target and
-  bright stars) and look for a seam at 1:1.
+- Compare a 1:1 crop before and after. At the default strength, noise should
+  drop by roughly half. The faint structure should not turn to plastic. If
+  denoise removes detail, lower `[denoise] strength`.
+- A stronger denoise can clean a grainy sky but make the target paler. In
+  that case, keep `strength` for the target. Set `[denoise] sky_strength` for
+  the sky (0.9 on M42). darkroom blends the two after the stretch. Check
+  `stretched_mask.jpg`: white should cover the target and bright stars. Look
+  for a seam at 1:1.
 
 ### After `deconv` (only when `[deconv] strength` > 0)
-- The stage is off by default and needs GraXpert's deconvolution model, which
-  it fetches the first time. Read the measured star FWHM in `logs/deconv.log`
-  (`psf auto: ...`); 2 to 4 pixels is normal for a Seestar.
+- The stage is off by default. It needs GraXpert's deconvolution model, which
+  it downloads the first time. Read the measured star FWHM in
+  `logs/deconv.log` (`psf auto: ...`). For a Seestar, 2 to 4 pixels is normal.
 - Compare 1:1 crops of `denoised.fits` and `deconvolved.fits` at the same
-  quick stretch: a bright star, the brightest part of the target, and a patch
-  of sky. Fine structure should get slightly crisper and stars slightly
-  tighter.
-- Look for dark rings around bright stars and for a crunchy, grainy sky or
-  noise turned into worms. If you see either, lower `[deconv] strength` (or
-  set it to 0 to turn the stage off) and compare again.
+  quick stretch. Use a bright star, the brightest part of the target, and a
+  patch of sky. Fine structure should become slightly crisper and stars
+  slightly tighter.
+- Look for dark rings around bright stars. Also look for a crunchy, grainy sky
+  or noise that became worms. If you see either, lower `[deconv] strength`. To
+  disable the stage, set it to 0. Then compare again.
 
 ### After `stretch`
-- The sky should be dark grey, not black, and the brightest core should not
-  be pure white. A flat, washed-out target means the arcsinh factor is too
-  high; a blown core means the autostretch is too aggressive.
-- A galaxy core that is white with no dust lanes inside it: try
-  `[stretch] method = "ghs"` as a variant (Siril's generalised hyperbolic
-  stretch). On M31 with SPCC colour it kept the core from blowing out and
-  showed the dust lanes to the centre. With `ghs_sp = "auto"` the stage
-  prints the sky level it used as SP; it should be a small number near the
-  sky's linear level (0.0023 on M31), not 0.
-- With a `[stretch] balance` other than 1,1,1, look at the sky and the outer
-  disk for a colour cast (teal, purple) before going on.
+- The sky should be dark grey, not black. The brightest core should not be
+  pure white. A flat, washed-out target means the arcsinh factor is too high.
+  A blown core means the autostretch is too aggressive.
+- If a galaxy core is white with no dust lanes inside it, try
+  `[stretch] method = "ghs"` as a variant. This is Siril's generalised
+  hyperbolic stretch. On M31 with SPCC colour, it prevented a blown core and
+  showed the dust lanes to the centre. With `ghs_sp = "auto"`, the stage
+  prints the sky level that it used as SP. This value should be a small number
+  near the linear level of the sky (0.0023 on M31), not 0.
+- If `[stretch] balance` is not 1,1,1, look for a colour cast (teal, purple)
+  in the sky and the outer disk. Do this before you continue.
 
 ### After `starnet`
-- View `starless.tif`. Look for blotches or holes where bright stars were, and
-  for real detail (star clouds, small galaxies) that went with the stars.
+- Look at `starless.tif`. Look for blotches or holes where bright stars were.
+  Also look for real detail (star clouds, small galaxies) that StarNet removed
+  with the stars.
 
 ### After `finish`
-Check, at 1:1, the core, each corner, any companion objects, and an outer
-part of the target:
+Check these points at 1:1 in the core, each corner, any companion objects, and
+an outer part of the target:
 - Background neutral and even. Measure R, G and B as the median of all the
-  pixels in a patch of sky. Do not measure only the darkest pixels: that is
-  biased toward the noisiest channel and shows a cast that is not there.
+  pixels in a patch of sky. Do not measure only the darkest pixels. That
+  method is biased toward the noisiest channel and shows a cast that is not
+  there.
 - No clipped highlights.
-- Stars smaller but all still present. If faint stars vanished, the star
+- Stars smaller, but all still present. If faint stars vanished, the star
   reduction is too strong.
-- Colour plausible for the object, and no colour fringe where the galaxy mask
+- Colour plausible for the object. No colour fringe where the galaxy mask
   ends.
 
 ## Tuning: always compare variants
 
 Never tune a look by changing one number and declaring it better. For every
-aesthetic setting, render two or three variants, put them side by side with
-the current result (full frame, plus 1:1 crops of the regions that matter),
-view the sheet, and choose. Then say which you chose and what was wrong with
-the others. `finish` takes about a second, so variants are cheap:
+aesthetic setting, do these steps:
+
+1. Render two or three variants.
+2. Put them side by side with the current result (full frame, plus 1:1 crops
+   of the regions that matter).
+3. Look at the sheet.
+4. Choose one variant.
+5. Tell the user which variant you chose and what was wrong with the others.
+
+`finish` takes about a second, so variants are cheap:
 
 ```sh
 darkroom finish --work WORK --gamma 1.4 --out try_g14
 darkroom finish --work WORK --gamma 2.0 --out try_g20
 ```
 
-What the main `finish` settings do, and what going too far looks like:
+The tables below are the short form. The full explanations, images and M31
+results are in
+[tuning](https://github.com/tks98/darkroom/blob/main/docs/tuning.md#how-far-is-too-far).
+
+The main `finish` settings, their effect, and what too far looks like:
 
 | Setting | Effect | Too far |
 |---|---|---|
 | `gamma` (star layer) | >1 shrinks stars by dimming halos more than cores | around 2.0 the field looks thinned out |
-| `erode` | morphological star shrink | any value deletes the faint 1 to 2 px stars; leave at 0 |
+| `erode` | morphological star shrink | any value deletes the faint 1 to 2 px stars. Leave at 0 |
 | `mid` | <0.5 brightens the starless layer | core blows out, background lifts |
 | `sat` | overall saturation of the starless layer | noise turns into colour blotches |
 | `yb` | stretches yellow/blue differences inside the target only | core goes green-yellow, arms purple (seen at 2.6 on M31) |
 | `core` | lowers a near-white core, keeps its detail | flat, greyish core (0.4 on M31) |
 | `sharpen` | masked unsharp mask on the target | halos along dust lanes, grain |
-| `sharpen_radius` | 2 sharpens fine detail; around 25 acts as local contrast and clears a hazy look (M31 with GHS: `sharpen` 0.8, radius 25) | `sharpen` 1.2 at radius 25 looked crunchy and grainy at 1:1 |
-| `black` | black point on the starless layer; raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk |
-| `crop` | `"W:H"` (largest box of that shape centred on the brightest part of the target), or `"x,y,w,h"` | target touching the edge; use `crop_center` if the centre is wrong |
+| `sharpen_radius` | 2 sharpens fine detail. Around 25 acts as local contrast and clears a hazy look (M31 with GHS: `sharpen` 0.8, radius 25) | `sharpen` 1.2 at radius 25 looked crunchy and grainy at 1:1 |
+| `black` | black point on the starless layer. Raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk |
+| `crop` | `"W:H"` (largest box of that shape centred on the brightest part of the target), or `"x,y,w,h"` | target touching the edge. Use `crop_center` if the centre is wrong |
 
-The `[stretch]` settings worth varying for a galaxy. `stretch` overwrites
-`stretched.*`, so keep the current finish with `finish --out NAME`, then run
-`stretch`, `starnet` and `finish` again for each variant:
+These `[stretch]` settings are worth varying for a galaxy. `stretch`
+overwrites `stretched.*`. Keep the current finish with `finish --out NAME`.
+Then run `stretch`, `starnet` and `finish` again for each variant:
 
 | Setting | Effect | Too far |
 |---|---|---|
-| `method = "ghs"` | generalised hyperbolic stretch around the sky level instead of arcsinh; keeps a bright core from blowing out (`ghs_d` 4, `ghs_b` 12, `ghs_hp` 0.9, `ghs_sp` auto on M31) | not seen on M31; compare against the asinh result before keeping it |
-| `balance = "R,G,B"` | multiplies the linear channels before the stretch; `"0.92,0.90,1.18"` gave M31 a blue-lavender outer disk | `"0.78,1,1.32"` gave a teal cast; `"0.88,0.86,1.26"` with higher `[finish] sat` and `yb` gave a hard purple edge at the galaxy mask |
+| `method = "ghs"` | generalised hyperbolic stretch around the sky level instead of arcsinh. Keeps a bright core from blowing out (`ghs_d` 4, `ghs_b` 12, `ghs_hp` 0.9, `ghs_sp` auto on M31) | not seen on M31. Compare against the asinh result before keeping it |
+| `balance = "R,G,B"` | multiplies the linear channels before the stretch. `"0.92,0.90,1.18"` gave M31 a blue-lavender outer disk | `"0.78,1,1.32"` gave a teal cast. `"0.88,0.86,1.26"` with higher `[finish] sat` and `yb` gave a hard purple edge at the galaxy mask |
 
 The `galaxy` look stays on `asinh` with `balance = "1,1,1"`. GHS with
 `balance = "0.92,0.90,1.18"` is the suggested variant to try on a galaxy.
 
-For a galaxy whose disk comes out purple and core yellow, a balance change
-will not fix it (it goes green first). Try `[finish] blue_shift` and
-`core_white` instead:
+If a galaxy has a purple disk and a yellow core, a balance change will not fix
+it. The image goes green first. Try `[finish] blue_shift` and `core_white`
+instead:
 
 | Setting | Effect | Too far |
 |---|---|---|
-| `blue_shift` | turns purple hues (Oklab 290 to 360) toward blue, leaves yellow and brown alone; 1 turned M31's purple disk blue | not seen at 1 on M31; check the sky stays neutral and star halos have no blue fringe |
-| `core_white` | takes colour out where the image is bright (Oklab lightness above 0.5, fully above 0.8); 0.75 made M31's yellow core cream-white | not tried above 0.75; expect a grey core with no warm centre |
+| `blue_shift` | turns purple hues (Oklab 290 to 360) toward blue, leaves yellow and brown alone. 1 turned M31's purple disk blue | not seen at 1 on M31. Check the sky stays neutral and star halos have no blue fringe |
+| `core_white` | takes colour out where the image is bright (Oklab lightness above 0.5, fully above 0.8). 0.75 made M31's yellow core cream-white | not tried above 0.75. Expect a grey core with no warm centre |
 
-`yb`, `balance`, `blue_shift` and `core_white` are cosmetic: they make
-regions easier to tell apart or shift the overall tint, and the result is no
-longer measured colour. Say so when you describe the result.
+`yb`, `balance`, `blue_shift` and `core_white` are cosmetic. They make
+regions easier to tell apart or shift the overall tint. The result is then no
+longer measured colour. Tell the user this when you describe the result.
 
 ## Choosing a look
 
-Three looks are shipped. Pass `--look` to `init`, or set `[target] look`.
+darkroom ships three looks. Pass `--look` to `init`, or set `[target] look`.
+[Tuning](https://github.com/tks98/darkroom/blob/main/docs/tuning.md#looks)
+describes each preset and its settings.
 
-- `galaxy` (the default): StarNet removes the stars, the galaxy is
-  enhanced, the stars go back smaller. Made on M31.
-- `cluster`: for targets that are made of stars. StarNet would remove the
-  target itself and star reduction would dim it, so the look sets
-  `[finish] stars = "keep"`: StarNet is not run, and `gamma`,
-  `star_strength`, `yb`, `core`, `sharpen` and `erode` do nothing. It uses a stronger
-  arcsinh stretch (100) so the core stays resolved. Made on M13 from 7.5
-  minutes of data.
-- `nebula`: for emission nebulae. No yellow/blue push (`yb = 1`; it turns
-  hydrogen-alpha orange), a brighter stretch background (0.15) for the faint
-  gas, `sat = 1.5`, `gamma = 1.8`, `black = 0.04`. Made on two Seestar S30
-  mosaics (the Rosette and the Horsehead area) through the dual-band LP filter.
+- `galaxy` (the default): StarNet removes the stars, darkroom enhances the
+  galaxy, and the stars return at a smaller size.
+- `cluster`: for targets that are made of stars. The look sets
+  `[finish] stars = "keep"`. With this setting, StarNet does not run, and
+  `gamma`, `star_strength`, `yb`, `core`, `sharpen` and `erode` have no
+  effect.
+- `nebula`: for emission nebulae. It has no yellow/blue push (`yb = 1`),
+  because the push turns hydrogen-alpha orange.
 
-If you are unsure which applies, run the galaxy look once and view
-`starless.tif`: if the target is gone from it, use `stars = "keep"`.
+If you are not sure which look applies, run the galaxy look once. Then look at
+`starless.tif`. If the target is not in it, use `stars = "keep"`.
 
-For a cluster, tune `[stretch] asinh` first (too low washes the core to
-white, too high mottles the sky with colour noise), then `[finish] sat` and
-`black`. A small target needs `crop = "1:1"` (or another shape) with
-`crop_scale` below 1.
+For a cluster, tune `[stretch] asinh` first. A value too low washes the core
+to white. A value too high mottles the sky with colour noise. Then tune
+`[finish] sat` and `black`. A small target needs `crop = "1:1"` (or another
+shape) with `crop_scale` below 1.
 
 For a nebula, check at 1:1 that the sky has not turned into coloured
-speckles (lower `[finish] sat`) and that the faint outer gas is visible
-(raise `[stretch] target_bg` a little). Tell the user that each look was made
-from one or two images.
+speckles. If it has, lower `[finish] sat`. Also check that the faint outer gas
+is visible. If it is not, raise `[stretch] target_bg` a little. Tell the user
+that each look comes from one or two images.
 
 ## Known failures
 
-### GraXpert's own GPU denoise fails on recent macOS
+Each item says what to recognise and what to do. The linked section in
+`docs/troubleshooting.md` has the full symptom, cause and fix.
 
-darkroom does not use it; `denoise` runs the same model through onnxruntime.
-If `doctor` says the GPU check fell back to CPU, the stage still works, about
-15× slower.
-
-### Plate solve fails with a catalogue error
-
-Siril's catalogue server (VizieR) is sometimes unreachable; `doctor` shows it
-as a WARN. `color` then fetches Gaia DR3 from ESA's archive by itself and
-retries (about a minute longer, mostly Siril's timeout) and says so in its
-output. If both servers are down, wait: do not skip colour calibration.
-
-### `siril-cli` starts in `~/Pictures`
-
-darkroom passes absolute paths. If you write a Siril script by hand, do the
-same, and run it with `-i` on a copy of Siril's `config.1.4.ini`: siril-cli
-saves its settings when a script ends, and darkroom never changes the user's.
-
-### A stage refuses to write NaN or infinite values
-
-`denoise`, `deconv` and `finish` check their result instead of passing
-garbage on. Look at the previous stage's output first. Empty areas (a mosaic
-with `mosaic_crop = "none"`, or `framing = "max"`) are handled, but they are a
-poor input: crop the stack to the area with data and rerun. Do not work
-around the check.
-
-### The stack reruns after subs were added or removed
-
-The stack record holds the count and a digest of the selected subs' names.
-That is intended. If `WORK/process` still holds the last run's frames, the
-stack stops and asks for `--force`; ask the user before passing it, since a
-restack takes a long time.
-
-### StarNet is not installed
-
-`darkroom get-starnet` downloads StarNet2 from its official site and installs
-it after the user accepts its licence. The acceptance must be the user's own:
-show them that the licence will be printed and that they must type `accept`,
-and never pass `--accept-license` for them. Until then, the `cluster` look and
-`darkroom star-reduce` work without StarNet.
-
-If `get-starnet` warns that darkroom has no pinned SHA-256 for the build,
-whether to continue is also the user's decision: show them the file, size and
-SHA-256 it printed, and never pass `--allow-unpinned` for them. On macOS, a
-StarNet2 that Gatekeeper does not accept stays quarantined; `doctor` prints how
-to allow it, which is the user's decision.
-
-### StarNet v2.0.2 is blocked by Gatekeeper
-
-The old macOS StarNet v2.0.2 is an unsigned binary. `doctor` reports the
-quarantine flag and the command that clears it (`xattr -dr
-com.apple.quarantine <folder>`). That is a security decision: explain it and
-let the user run the command. Do not run it yourself. StarNet2 2.6 from
-`get-starnet` is signed and avoids this.
-
-### Running in Docker
-
-`docker/darkroom-docker` runs the Linux image with the user's folders at
-`/subs`, `/darks` and `/work`; use those paths inside the container. Under
-emulation on Apple Silicon, Siril's colour calibration (SPCC) crashes; run
-the `color` stage natively there, or use the image on an x86-64 machine. See
-`docs/docker.md`.
-
-### "Python quit unexpectedly" on every Siril run
-
-On macOS 27, Siril 1.4.5's bundled Python is killed by a code-signing launch
-constraint each time `siril-cli` starts (Siril bug #1957), and macOS shows a
-crash dialog. darkroom's results are not affected; do not stop the run. The
-workaround, pointing Siril's venv at another Python 3.12, changes Siril's own
-files: explain it from `docs/troubleshooting.md` and let the user decide.
-
-### Shell is often zsh
-
-Unquoted variables are not split into words; quote paths (the Seestar's
-folders contain spaces) and pass arguments explicitly.
+- GraXpert's own GPU denoise fails on recent macOS. darkroom does not use it.
+  If `doctor` says the GPU check fell back to the CPU, `denoise` still works,
+  about 15× slower.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#graxperts-gpu-denoise-fails-on-macos).
+- Plate solve fails with a catalogue error, or `doctor` shows VizieR as a
+  WARN. `color` fetches Gaia DR3 from ESA and retries by itself. If both
+  servers are down, wait. Do not skip colour calibration.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down).
+- `color` stops because Siril "could not download the star spectra". The SPCC
+  servers are down or rate-limiting (HTTP 429). Wait, then rerun the stage. Do
+  not skip colour calibration. `darkroom catalog fetch --work DIR` fetches a
+  field in advance.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#colour-calibration-stops-with-siril-could-not-download-the-star-spectra).
+- `siril-cli` starts in `~/Pictures`. In a Siril script that you write by
+  hand, pass absolute paths. Run it with `-i` on a copy of Siril's
+  `config.1.4.ini`. darkroom never changes the user's Siril settings.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#siril-cli-cannot-find-the-script).
+- `denoise`, `deconv` or `finish` refuses to write NaN or infinite values.
+  Look at the output of the previous stage first. Crop the stack to the area
+  with data. Then rerun. Do not bypass the check.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#a-stage-stops-with-nan-or-infinite-values).
+- The stack reruns after subs were added or removed. This is intended. If
+  the stack stops and asks for `--force`, ask the user before you pass it,
+  because a restack takes a long time.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-stack-runs-again-after-subs-were-added-or-removed).
+- StarNet is not installed. Run `darkroom get-starnet`. Tell the user that the
+  licence will be printed and that they must type `accept`. The acceptance
+  must be the user's own. Never pass `--accept-license` for the user. If
+  `get-starnet` warns that darkroom has no pinned SHA-256, show the user the
+  file, size and SHA-256 that it printed. The user decides whether to
+  continue. Never pass `--allow-unpinned` for the user. On macOS, a StarNet2
+  that Gatekeeper does not accept stays quarantined, and `doctor` prints how
+  to allow it. Allowing it is the user's decision. Until then, the `cluster`
+  look and `darkroom star-reduce` work without StarNet.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#starnet-is-not-installed).
+  How `get-starnet` works and what the licence allows:
+  [StarNet](https://github.com/tks98/darkroom/blob/main/docs/install.md#starnet).
+- StarNet v2.0.2 is blocked by Gatekeeper. `doctor` reports the quarantine
+  flag and the command that clears it
+  (`xattr -dr com.apple.quarantine <folder>`). That is a security decision.
+  Explain it to the user. Let the user run the command. Do not run it
+  yourself. StarNet2 2.6 from `get-starnet` is signed and does not have this
+  problem. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#starnet-v202-is-blocked-by-gatekeeper).
+- In Docker, `docker/darkroom-docker` mounts the user's folders at `/subs`,
+  `/darks` and `/work`. Use those paths inside the container. Under emulation
+  on Apple Silicon, SPCC crashes. Run the `color` stage natively, or use the
+  image on an x86-64 machine.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#colour-calibration-crashes-in-docker-on-apple-silicon).
+  See also [Docker](https://github.com/tks98/darkroom/blob/main/docs/docker.md).
+- "Python quit unexpectedly" on every Siril run (macOS 27, Siril 1.4.5, Siril
+  bug #1957). The crash does not affect darkroom's results. Do not stop the
+  run. The workaround changes Siril's own files. Explain it to the user and
+  let the user decide.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#python-quit-unexpectedly-every-time-siril-runs).
+- The shell is often zsh, which does not split unquoted variables into words.
+  Quote paths, because the Seestar's folders contain spaces. Pass arguments
+  explicitly. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-shell-splits-paths-with-spaces).
 
 ## Housekeeping
 
-- `WORK/process/` holds the calibrated and registered frames, the bulk of the
-  disk use. It is only needed to restack. Ask before deleting it, or set
-  `[stack] clean = true` if the user wants that every time.
-- Keep the linear files (`stack.fit` … `denoised.fits`): reprocessing from
-  them is fast. Keep `darkroom.toml` with the result; it is the record of how
-  the image was made.
+- `WORK/process/` holds the calibrated and registered frames, which use most
+  of the disk space. Ask the user before you delete the folder. If the user
+  wants that every time, set `[stack] clean = true`.
+- Keep the linear files (`stack.fit` … `denoised.fits`) and `darkroom.toml`
+  with the result.
+
+Sizes and details:
+[disk space and cleanup](https://github.com/tks98/darkroom/blob/main/docs/usage.md#disk-space-and-cleanup).
 
 ## Privacy
 
-FITS and TIFF headers from these cameras contain the observing site's
-latitude and longitude and a device ID. Before anything is shared, published
-or committed:
-- share JPG or PNG rebuilt from pixels, with no EXIF, XMP or ICC data;
-- never put FITS or TIFF files, logs or `darkroom.toml` (it holds local
-  paths) into a repository or a public post.
+FITS and TIFF headers from these cameras contain the latitude and longitude of
+the observing site and a device ID. Before anything is shared, published or
+committed, follow these rules:
+- Share JPG or PNG rebuilt from pixels, with no EXIF, XMP or ICC data.
+- Never put FITS or TIFF files, logs or `darkroom.toml` into a repository or a
+  public post. `darkroom.toml` holds local paths.
+
+The same rules for people:
+[sharing results](https://github.com/tks98/darkroom/blob/main/docs/usage.md#sharing-results).
 
 ## Reporting to the user
 
-Lead with the result and how it compares with what they had. State how many
-frames went in and the total integration time. Say plainly what was not
-fixed (a bright core, a noisy edge) and what is cosmetic. Show the image.
+Start with the result and how it compares with what the user had. State how
+many frames the stack used and the total integration time. State plainly what
+was not fixed (a bright core, a noisy edge) and what is cosmetic. Show the
+image.

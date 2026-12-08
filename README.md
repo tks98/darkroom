@@ -6,7 +6,7 @@ Point it at a folder of sub-frames from a night of imaging. [Siril](https://siri
 
 ![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-white core, blue outer arms and brown dust lanes. Right: M42, the Orion Nebula, a pink and white cloud with dark lanes and the four Trapezium stars in its centre, with the blue Running Man Nebula above it.](docs/images/m31_m42.jpg)
 
-I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 10 h 4 min of 30 s subs. Right, M42: one night, 2 h 11 min. The [gallery](docs/gallery.md) has the settings, full-size crops and more targets.
+I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 10 h 4 min of 30 s subs. Right, M42: one night, 2 h 11 min. The [gallery](docs/gallery.md) has the settings, full-size crops and M13.
 
 ## Compared with the Seestar's own stack
 
@@ -14,7 +14,7 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 
 ![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (430 frames)": a faint nebula with a white, blown-out centre and little outer gas. Right, labelled "darkroom (262 frames)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
 
-The Seestar app stacks one session at a time. darkroom can combine nights. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Configuration](docs/configuration.md#colour-and-sharpening) explains it.
+The Seestar app stacks one session at a time. darkroom can combine nights. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
 
 ## How it works
 
@@ -48,18 +48,22 @@ darkroom run  --work m31
 
 ## Documentation
 
-- [Installing](docs/install.md) and [Docker](docs/docker.md)
-- [Using darkroom](docs/usage.md): `init`, `run`, single stages, what to check after each
-- [Configuration](docs/configuration.md): every setting, darks, bias and flats, the galaxy, cluster and nebula looks
-- [How it works](docs/pipeline.md)
+- [Getting started](docs/getting-started.md): from install to a first finished image
+- [Installing](docs/install.md)
+- [Running darkroom in Docker](docs/docker.md): for Linux and Windows
+- [Using darkroom](docs/usage.md): `init`, `run`, single stages, calibration frames, several nights
+- [Configuration](docs/configuration.md): every setting and its default
+- [Tuning the look](docs/tuning.md): framing, stars, colour, cropping, the looks, comparing variants
+- [How it works](docs/pipeline.md): each stage, and what to check after it
 - [Troubleshooting](docs/troubleshooting.md)
-- [Using darkroom with an AI agent](docs/agents.md)
+- [Glossary](docs/glossary.md)
 - [Gallery](docs/gallery.md): M31, M42 and M13
-- [History](docs/history.md): how darkroom was built and checked
+- [Using darkroom with an AI agent](docs/agents.md)
+- [History](docs/history.md) and [design notes](docs/design-notes.md): how darkroom was built and checked
 
 ## Limitations
 
-darkroom has only run on macOS on Apple Silicon, with one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. I tuned each look on one or two images. darkroom does not support mono or LRGB data. [Using darkroom](docs/usage.md#what-has-not-been-tested) lists what is not tried yet.
+darkroom has only run on macOS on Apple Silicon. It has processed one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. I tuned each look on one or two images. darkroom does not support mono or LRGB data. [Using darkroom](docs/usage.md#what-has-not-been-tested) lists what is not tried yet.
 
 ## Licence
 
