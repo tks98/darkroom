@@ -2,7 +2,7 @@
 
 Targets processed with darkroom, with the settings that differ from the defaults. Every image here is a JPEG rebuilt from pixel data, with no metadata.
 
-M31 and M42 were taken from the same suburban site, Bortle 6, with a sky of about 19.3 mag/arcsec² (the estimate from a light-pollution atlas, not measured). The scope is a ZWO Seestar S30 Pro (160 mm focal length, Sony IMX585 one-shot-colour sensor) in equatorial mode, calibrated with its own 5-frame master dark and no flats or bias.
+I took M31 and M42 from the same suburban site, under a Bortle 6 sky. A light-pollution atlas puts its brightness at about 19.3 mag/arcsec². I did not measure it. The scope is a ZWO Seestar S30 Pro in equatorial mode: 160 mm focal length and a Sony IMX585 one-shot-colour sensor. Calibration used its own 5-frame master dark, with no flats or bias.
 
 ## M31, the Andromeda Galaxy
 

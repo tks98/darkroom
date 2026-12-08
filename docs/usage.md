@@ -169,6 +169,18 @@ FITS and TIFF headers from the Seestar contain the observing site's latitude and
 
 ## What has not been tested
 
-darkroom has been run end to end on macOS on Apple Silicon only. The Seestar S30 Pro data covers three targets (M31, M42, M13), the original S30 two mosaics, and the ZWO ASI294MC Pro two targets calibrated with raw darks, bias frames and flats. Each look was made from one or two images, and the cluster look from only 7.5 minutes of data.
+darkroom has run end to end only on macOS on Apple Silicon, with this data:
 
-Not yet tried: the CPU denoise path, `setup.sh` on a fresh machine, and frame-selection percentages other than 90. Automatic dark selection has only been tested against a library built from copies of one real master dark. Mono and LRGB data are not supported.
+- Seestar S30 Pro: three targets (M31, M42 and M13).
+- Original Seestar S30: two mosaics.
+- ZWO ASI294MC Pro: two targets, calibrated with raw darks, bias frames and flats.
+
+I tuned each look on one or two images. The cluster look had only 7.5 minutes of data.
+
+Not tried yet:
+
+- the CPU denoise path
+- `setup.sh` on a fresh machine
+- frame-selection percentages other than 90
+
+The only test of automatic dark selection used a library of copies of one real master dark. darkroom does not support mono or LRGB data.
