@@ -106,7 +106,8 @@ def fake(monkeypatch, tmp_path):
     def make(stage):
         def run(w, *args, **kw):
             ran.append((stage, args, kw))
-            for p in stages.outputs(w, stage):
+            sky = {"sky_strength": 1} if kw.get("sky_strength") or kw.get("sky") else None
+            for p in stages.outputs(w, stage, sky):
                 p.write_bytes(stage.encode())
                 clock[0] += 10                       # strictly increasing mtimes, no sleeping
                 os.utime(p, (clock[0], clock[0]))

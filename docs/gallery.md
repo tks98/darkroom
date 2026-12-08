@@ -9,6 +9,10 @@ Targets processed with darkroom, with the settings that differ from the defaults
 ZWO Seestar S30 Pro at gain 200: three nights, 1,207 subs of 30 s, 10 h 4 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
 
 ```toml
+[denoise]
+strength = 0.6                 # the galaxy
+sky_strength = 0.9             # the sky, blended in after the stretch
+
 [stretch]
 method = "ghs"                 # keeps the core from blowing out to white
 balance = "0.92,0.90,1.18"     # cooler tint before the stretch
@@ -23,7 +27,7 @@ core_white = 0.75              # yellow core -> cream-white
 
 The balance, `blue_shift` and `core_white` are cosmetic: they were chosen to look like the popular processed versions of M31, not measured. With the galaxy look's defaults the core is yellow and the disk purple-grey; see [configuration](configuration.md#colour-and-sharpening).
 
-The image is also a blend of two denoise strengths, made by hand as described under [M42](#m42-the-orion-nebula): the galaxy and M110 come from a run at 0.6 and the sky from a run at 0.9, joined after the stretch through a brightness mask. On M31 the gain is small, because ten hours left the sky almost free of noise already. Against the 0.6 run alone, the disk has about 11% more colour (29.8 against 26.8, max minus min of R, G and B) and the faint outer disk about 12% less noise, at the same brightness.
+The image also uses two denoise strengths, `[denoise] strength = 0.6` and `sky_strength = 0.9`, as described under [M42](#m42-the-orion-nebula): the galaxy and M110 come from the 0.6 version and the sky from the 0.9 version, joined after the stretch through a brightness mask. (These images were first made by hand, before the setting existed.) On M31 the gain is small, because ten hours left the sky almost free of noise already. Against the 0.6 run alone, the disk has about 11% more colour (29.8 against 26.8, max minus min of R, G and B) and the faint outer disk about 12% less noise, at the same brightness.
 
 ![Three pairs of 1:1 crops from M31. Left of each pair, "before": the core is a bright white disc and the dust lanes are soft. Right, "core 0.3 + deconv 0.5": the core fades smoothly with no white disc, and the dust lanes and stars are slightly crisper. The bottom pair shows M110, whose core is also less washed out.](images/m31_core_deconv.jpg)
 
@@ -52,6 +56,10 @@ ZWO Seestar S30 Pro at gain 200, one night (8 December) through the IR-cut filte
 Nebula look, plus:
 
 ```toml
+[denoise]
+strength = 0.6                 # the nebula
+sky_strength = 0.9             # the sky, blended in after the stretch (see below)
+
 [stretch]
 method = "ghs"                 # asinh blew the Trapezium region out to white
 
@@ -69,7 +77,7 @@ The nebula look was tuned on dual-band mosaics. On broadband M42 its asinh stret
 
 The look's brighter background (`target_bg = 0.15`, against 0.10 for galaxies) is there to show faint outer gas, and much of the dark area around M42 is in fact dust. Even so, at the default denoise strength of 0.6 the sky was grainy: 2 h 11 min with M42 at 25 to 42°, through far more air than M31 at the zenith. A strength of 0.9 cut the noise in a patch of empty sky by 40% (from 10.9 to 6.4 levels out of 255) and showed dust that had been lost in the grain, but the nebula came out paler: its average colour fell from 44.9 to 37.1 (max minus min of R, G and B, out of 255). The cause was the stretch, not the smoothing. With less noise in the sky the autostretch stretched harder, which lifted the bright nebula toward white. Blending the two denoised images through a brightness mask before the stretch therefore changed nothing, since the stretch is set by the sky.
 
-The image above was made by hand from two runs, one at strength 0.6 and one at 0.9, each stretched on its own. Their stretched images were blended through a soft mask made from the 0.9 image's brightness: 0 on the sky, 1 on the nebula, the Running Man and the bright stars, blurred over 6 pixels. StarNet and `finish` then ran on the blend. The nebula keeps the 0.6 version's colour and contrast (44.9 and 51 before, 45.0 and 49 after) and the sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. darkroom has no setting for this yet.
+So the image above uses `[denoise] sky_strength = 0.9` next to `strength = 0.6`. darkroom denoises at both strengths, stretches each version on its own, and blends the stretched images through a soft mask made from the 0.9 image's brightness: 0 on the sky, 1 on the nebula, the Running Man and the bright stars, blurred over 6 pixels. StarNet and `finish` then run on the blend. The nebula keeps the 0.6 version's colour and contrast (44.9 and 51 before, 45.0 and 49 after) and the sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. The image was first made by hand this way; the setting gives the same `stretched.tif`, pixel for pixel.
 
 ![The same field of M42 side by side. Left, "Seestar in-app stack (430 frames)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (262 frames)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
 

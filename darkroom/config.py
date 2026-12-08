@@ -65,6 +65,8 @@ SCHEMA: dict[str, dict[str, tuple[str, object, str]]] = {
     },
     "denoise": {
         "strength": ("float", 0.6, "denoise strength 0..1"),
+        "sky_strength": ("float", 0, "denoise strength 0..1 for the sky, blended in after the stretch "
+                         "(strength then sets the target); 0 = off"),
         "cpu": ("bool", False, "run on the CPU instead of the GPU (CoreML on macOS, CUDA if available)"),
     },
     "deconv": {
@@ -298,6 +300,7 @@ _RANGES = (
     ("color", "focal", lambda v: v > 0, "a focal length in mm (> 0)"),
     ("color", "pixel", lambda v: v > 0, "a pixel size in um (> 0)"),
     ("denoise", "strength", lambda v: 0 <= v <= 1, "0 to 1"),
+    ("denoise", "sky_strength", lambda v: 0 <= v <= 1, "0 (off) to 1"),
     ("stretch", "asinh", lambda v: v > 0, "a stretch factor > 0 (the looks use 25 to 100)"),
     ("stretch", "shadows", lambda v: -10 <= v <= 0, "a clipping point in sigma, -10 to 0 (usually about -2.5)"),
     ("stretch", "target_bg", lambda v: 0 < v < 1, "a background level between 0 and 1 (e.g. 0.10)"),

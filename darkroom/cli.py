@@ -224,8 +224,15 @@ def _color_args(o):
           help="let Siril download SPCC's star spectra itself instead of using darkroom's local copy")
 
 
+def _sky_strength_arg(o):
+    o.add("--sky-strength", type=float, default=0.0, metavar="S", key=("denoise", "sky_strength"),
+          help="[denoise] sky_strength: denoise the sky at this strength (0..1) and blend it in after the "
+               "stretch, the target keeping [denoise] strength; 0 = off")
+
+
 def _denoise_args(o):
     o.add("--strength", type=float, default=0.6, key=("denoise", "strength"), help="denoise strength 0..1")
+    _sky_strength_arg(o)
     o.add("--cpu", action="store_true", key=("denoise", "cpu"), help="run on the CPU instead of the GPU (CoreML on macOS, CUDA if onnxruntime has it)")
 
 
@@ -248,6 +255,7 @@ def _deconv_args(o):
     o.add("--psf", type=_psf, default="auto", metavar="FWHM", key=("deconv", "psf"),
           help='star FWHM in pixels, or "auto" to measure it from denoised.fits')
     o.add("--cpu", action="store_true", key=("deconv", "cpu"), help="run on the CPU instead of the GPU (CoreML on macOS, CUDA if onnxruntime has it)")
+    _sky_strength_arg(o)
 
 
 def _stretch_args(o):
@@ -397,7 +405,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p, o = _sub(sp, "stretch", "Siril asinh (or GHS) + autostretch + saturation: denoised.fits (deconvolved.fits when "
                 "[deconv] is on) -> stretched.fit, stretched.tif")
-    _work(o); _stretch_args(o)
+    _work(o); _stretch_args(o); _sky_strength_arg(o)
 
     p, o = _sub(sp, "starnet", "StarNet star removal (StarNet2 2.6 or StarNet v2.0.2): stretched.tif -> starless.tif")
     _work(o); _starnet_args(o)
@@ -417,6 +425,7 @@ def build_parser() -> argparse.ArgumentParser:
                 help="denoise (and deconvolve, when [deconv] is on) on the CPU instead of the GPU "
                      "(CoreML on macOS, CUDA if onnxruntime has it)")
     o.keys[act.dest].append(("deconv", "cpu"))
+    _sky_strength_arg(o)
     _crop_arg(o)
 
     p, o = _sub(sp, "star-reduce", "morphological star reduction on a stretched RGB FITS (non-StarNet fallback)")
@@ -611,15 +620,17 @@ def _call(stage: str, work: Path, s: config.Settings, table: dict | None = None,
         stages.color(work, c["sensor"], c["filter"], c["focal"], c["pixel"], c["catalog"], c["whiteref"],
                      c["catalog_fallback"], c["narrowband"], c["spcc_local"])
     elif stage == "denoise":
-        stages.denoise(work, s["denoise"]["strength"], s["denoise"]["cpu"])
+        dn = s["denoise"]
+        stages.denoise(work, dn["strength"], dn["cpu"], sky_strength=dn["sky_strength"])
     elif stage == "deconv":
         d = s["deconv"]
-        stages.deconv(work, d["strength"], d["psf"], d["cpu"])
+        stages.deconv(work, d["strength"], d["psf"], d["cpu"], sky=stages.sky_on(s["denoise"]))
     elif stage == "stretch":
         t = s["stretch"]
         stages.stretch(work, t["asinh"], t["shadows"], t["target_bg"], t["sat"],
                        src=stages.stretch_source(s["deconv"]), method=t["method"], ghs_d=t["ghs_d"],
-                       ghs_b=t["ghs_b"], ghs_hp=t["ghs_hp"], ghs_sp=t["ghs_sp"], balance=t["balance"])
+                       ghs_b=t["ghs_b"], ghs_hp=t["ghs_hp"], ghs_sp=t["ghs_sp"], balance=t["balance"],
+                       sky_src=stages.stretch_sky_source(s["deconv"], s["denoise"]))
     elif stage == "starnet":
         stages.starnet(work, _starnet_dir(s))
     elif stage == "finish":
@@ -630,7 +641,9 @@ def _params(stage: str, s: config.Settings, table: dict | None = None) -> dict:
     if stage == "starnet":
         return stages.result_params(stage, s[stage]) | stages.starnet_params(_starnet_dir(s))
     if stage == "stretch":
-        return stages.stretch_params(s["stretch"], s["deconv"])
+        return stages.stretch_params(s["stretch"], s["deconv"], s["denoise"])
+    if stage == "deconv":
+        return stages.deconv_params(s["deconv"], s["denoise"])
     return stages.result_params(stage, table if stage == "stack" else s[stage])
 
 

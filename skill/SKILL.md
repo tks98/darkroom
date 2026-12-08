@@ -184,6 +184,11 @@ cheap to fix at the stage that caused them and expensive to notice at the end.
 - Compare a 1:1 crop before and after. Noise should drop by roughly half at
   the default strength without the faint structure turning to plastic. Lower
   `[denoise] strength` if detail is being smoothed away.
+- A grainy sky that a stronger denoise cleans up, but with the target coming
+  out paler at that strength: keep `strength` for the target and set
+  `[denoise] sky_strength` (0.9 on M42) for the sky. The two are blended after
+  the stretch; check `stretched_mask.jpg` (white should cover the target and
+  bright stars) and look for a seam at 1:1.
 
 ### After `deconv` (only when `[deconv] strength` > 0)
 - The stage is off by default and needs GraXpert's deconvolution model, which
