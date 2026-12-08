@@ -166,3 +166,21 @@ Keep the linear files (`stack.fit` through `denoised.fits`) and `darkroom.toml`.
 ## Sharing results
 
 FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Share JPG or PNG files rebuilt from the pixels, and keep FITS, TIFF, logs and `darkroom.toml` (it holds your local paths) out of public places.
+
+## What has not been tested
+
+darkroom has run end to end only on macOS on Apple Silicon, with this data:
+
+- Seestar S30 Pro: three targets (M31, M42 and M13).
+- Original Seestar S30: two mosaics.
+- ZWO ASI294MC Pro: two targets, calibrated with raw darks, bias frames and flats.
+
+I tuned each look on one or two images. The cluster look had only 7.5 minutes of data.
+
+Not tried yet:
+
+- the CPU denoise path
+- `setup.sh` on a fresh machine
+- frame-selection percentages other than 90
+
+The only test of automatic dark selection used a library of copies of one real master dark. darkroom does not support mono or LRGB data.
