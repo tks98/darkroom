@@ -35,6 +35,7 @@ The Seestar's sensor is not cooled, so this matters more than it would with a co
 
 A folder given as `dark`, `bias` or `flats` is stacked into `<work>/masters/master_dark.fit`, `master_bias.fit` or `master_flat.fit` before the lights are calibrated, and rebuilt only when its frames change. The flats are calibrated with the bias. The lights get the dark and the flat; the bias is subtracted from the lights only when there is no dark. See [calibration frames](usage.md#calibration-frames) for the recipe and the checks against the lights. Work directories made before these settings existed stay up to date: they are recorded only when set.
 
+## [stack]
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -196,7 +197,7 @@ The star layer is dimmed with a gamma curve, which takes more off a star's faint
 
 ![The same patch of star field at full size with three star settings. "gamma 1.0" leaves the stars as stacked. "gamma 1.6", the default, makes them visibly smaller and dimmer. "gamma 2.4" thins the field out noticeably.](images/m31_gamma.jpg)
 
-Past about 2.0 the field starts to look thinned out. `erode` shrinks stars with a minimum filter instead; any value above 0 deletes the faint 1 to 2 pixel stars entirely, which looks fake, so leave it at 0. It is there for completeness.
+Past about 2.0 the field starts to look thinned out. `erode`, kept for completeness, shrinks stars with a minimum filter instead; any value above 0 deletes the faint 1 to 2 pixel stars entirely, which looks fake, so leave it at 0.
 
 ### Colour and sharpening
 

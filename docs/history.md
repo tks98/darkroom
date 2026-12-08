@@ -14,7 +14,7 @@ Most of the first night's time went to environment problems rather than image pr
 
 ## Phase 3: any target
 
-`darkroom.toml`, `darkroom init`, camera and look presets, automatic dark selection, the catalogue fallback, stack framing, cropping by shape, and skipping stages that are up to date.
+This phase added `darkroom.toml`, `darkroom init`, camera and look presets, automatic dark selection, the catalogue fallback, stack framing, cropping by shape, and skipping stages that are up to date.
 
 The M31 run was repeated from a config written by `init`, with automatic dark selection among decoy darks and `crop = "2:3"`. Again every stage matched the original pixel for pixel and the final files were byte-identical. The catalogue fallback was tested against the real outage: VizieR was down, the plate solve failed, the fallback fetched the list from ESA, and the retry succeeded.
 

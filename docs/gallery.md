@@ -57,18 +57,27 @@ method = "ghs"                 # asinh blew the Trapezium region out to white
 crop = "2:3"
 core = 0.35
 mid = 0.38
-black = 0.07
+black = 0.12                   # darker sky (median about 22/255)
+sat = 1.8
 sharpen = 0.8
 sharpen_radius = 25            # local contrast on the gas structure
 ```
 
-The nebula look was tuned on dual-band mosaics. On broadband M42 its asinh stretch turned the centre into a white disc, even with `core = 0.5`. GHS kept the gas around the Trapezium and the four stars themselves, and the large-radius sharpen restored the contrast GHS takes out. A saturation of 1.7 instead of the look's 1.5 made little difference and was not kept.
+The nebula look was tuned on dual-band mosaics. On broadband M42 its asinh stretch turned the centre into a white disc, even with `core = 0.5`. GHS kept the gas around the Trapezium and the four stars themselves, and the large-radius sharpen restored the contrast GHS takes out.
+
+The look's brighter background (`target_bg = 0.15`, against 0.10 for galaxies) is there to show faint outer gas, and much of the dark area around M42 is in fact dust. Even so, at the default denoise strength of 0.6 the sky was grainy: 2 h 11 min with M42 at 25 to 42°, through far more air than M31 at the zenith. A strength of 0.9 cut the noise in a patch of empty sky by 40% (from 10.9 to 6.4 levels out of 255) and showed dust that had been lost in the grain, but the nebula came out paler: its average colour fell from 44.9 to 37.1 (max minus min of R, G and B, out of 255). The cause was the stretch, not the smoothing. With less noise in the sky the autostretch stretched harder, which lifted the bright nebula toward white. Blending the two denoised images through a brightness mask before the stretch therefore changed nothing, since the stretch is set by the sky.
+
+The image above was made by hand from two runs, one at strength 0.6 and one at 0.9, each stretched on its own. Their stretched images were blended through a soft mask made from the 0.9 image's brightness: 0 on the sky, 1 on the nebula, the Running Man and the bright stars, blurred over 6 pixels. StarNet and `finish` then ran on the blend. The nebula keeps the 0.6 version's colour and contrast (44.9 and 51 before, 45.0 and 49 after) and the sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. darkroom has no setting for this yet.
+
+![The same field of M42 side by side. Left, "Seestar in-app stack (430 frames)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (262 frames)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
+
+On the left is the stack the Seestar app built the same night from all 430 frames, the low ones included, resampled onto darkroom's field through its plate solution.
 
 What was not fixed:
 
 - The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). The core detail above is what survives that. A proper HDR image would need a set of short exposures.
 - SPCC reported its usual "imprecise solution" warning, with 932 stars and factors 0.658 / 0.972 / 1.000.
-- The bottom of the frame's sky is about 5/255 brighter than the top.
+- The bottom corners of the frame are about 12/255 brighter than the top ones. Some of that is dust below the nebula and some is a leftover gradient.
 
 ## M13, the Hercules Cluster
 
