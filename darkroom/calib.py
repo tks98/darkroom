@@ -44,11 +44,9 @@ def master_path(work: Path, kind: str) -> Path:
 
 
 def frame_files(folder: Path) -> list[Path]:
-    """The FITS files directly inside ``folder`` (no hidden files, no subfolders)."""
-    out = set()
-    for g in FRAME_GLOBS:
-        out.update(p for p in Path(folder).glob(g) if p.is_file() and not p.name.startswith("."))
-    return sorted(out)
+    """The FITS files (.fit, .fits, .fts in any case) directly inside ``folder``; no hidden files."""
+    return sorted(p for p in Path(folder).iterdir()
+                  if p.is_file() and not p.name.startswith(".") and darks.is_fits(p.name))
 
 
 def _record_name(kind: str) -> str:
@@ -102,17 +100,17 @@ def check(kind: str, lights: darks.Survey, frames: darks.Survey) -> tuple[list[s
     elif lights.size and frames.size and lights.size != frames.size:
         errors.append(f"the {what} are {_size(frames)} pixels and the lights {_size(lights)}: calibration "
                       "frames must come from the same camera, with the same binning and region of interest")
-    if lights.bayer and frames.bayer and lights.bayer != frames.bayer:
+    if lights.bayer and frames.bayer and lights.bayer.upper() != frames.bayer.upper():
         errors.append(f"the {what} have Bayer pattern {frames.bayer} and the lights {lights.bayer}: they "
                       "do not come from the same camera, or one of them was flipped or cropped")
-    if lights.gain is not None and frames.gains and frames.gains != [lights.gain]:
+    if lights.gain is not None and frames.gains and any(abs(g - lights.gain) >= 0.01 for g in frames.gains):
         warnings.append(f"the {what} were taken at gain {', '.join(map(_fmt, frames.gains))} and the lights "
                         f"at gain {_fmt(lights.gain)}; the bias level and noise differ between gains")
-    if lights.offset is not None and frames.offsets and frames.offsets != [lights.offset]:
+    if lights.offset is not None and frames.offsets and any(abs(o - lights.offset) >= 0.01 for o in frames.offsets):
         warnings.append(f"the {what} were taken at offset {', '.join(map(_fmt, frames.offsets))} and the "
                         f"lights at offset {_fmt(lights.offset)}; the bias level will not match")
     if kind == "dark":
-        if lights.exposure is not None and frames.exposures and frames.exposures != [lights.exposure]:
+        if lights.exposure is not None and frames.exposures and any(abs(e - lights.exposure) >= 0.01 for e in frames.exposures):
             warnings.append(f"the darks are {', '.join(_fmt(e) + ' s' for e in frames.exposures)} and the "
                             f"lights {_fmt(lights.exposure)} s; dark current grows with exposure, so hot pixels "
                             "and amp glow will be over- or under-subtracted")
@@ -320,13 +318,15 @@ def build(work: Path, todo: dict, bias: Path | None, log=print) -> None:
             values["FLAT_BIAS"] = str(bias)
         stages.forget_params(work, _record_name(kind))
         master_path(work, kind).unlink(missing_ok=True)   # a failed run cannot leave an old one looking current
-    script = siril.render_file(SCRIPT, work, values)
-    logf = tools.logs_dir(work) / LOG
-    siril.run_script(script, logf)
-    tools.check_outputs([master_path(work, k) for k in todo], logf)
-    for kind, (_src, _files, params) in todo.items():
-        stages.record_params(work, _record_name(kind), params)
-    _cleanup(work)
+    try:
+        script = siril.render_file(SCRIPT, work, values)
+        logf = tools.logs_dir(work) / LOG
+        siril.run_script(script, logf)
+        tools.check_outputs([master_path(work, k) for k in todo], logf)
+        for kind, (_src, _files, params) in todo.items():
+            stages.record_params(work, _record_name(kind), params)
+    finally:
+        _cleanup(work)
     log("masters: built " + ", ".join(master_path(work, k).name for k in todo) + f" (log: {logf})")
 
 

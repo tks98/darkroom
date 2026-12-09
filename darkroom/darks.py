@@ -7,6 +7,7 @@ telescope/device name are deliberately not among them.
 from __future__ import annotations
 
 import fnmatch
+import math
 import os
 import re
 import statistics
@@ -32,9 +33,10 @@ def _header(path: Path) -> dict:
 
 def _num(v):
     try:
-        return float(v)
+        x = float(v)
     except (TypeError, ValueError):
         return None
+    return x if math.isfinite(x) else None
 
 
 def _text(v):
@@ -144,7 +146,7 @@ def survey(files: list[Path]) -> Survey:
     s.bayer = _text(heads[0]["BAYERPAT"])
     s.offsets = sorted({v for v in (_num(h["OFFSET"]) for h in heads) if v is not None})
     s.sizes = sorted({sz for sz in map(_size_of, heads) if sz is not None})
-    s.dates = sorted({d[:10] for d in (_text(h["DATE-OBS"]) for h in heads) if d})
+    s.dates = sorted({re.split(r"[T\s]", d, 1)[0] for d in (_text(h["DATE-OBS"]) for h in heads) if d})
     return s
 
 
@@ -157,7 +159,7 @@ def detect_camera(first_sub: Path, presets: dict[str, dict]) -> str | None:
     hits = []
     for name, cam in sorted(presets.items()):
         key, text = cam.get("match_keyword"), cam.get("match")
-        value = str(h.get(key, "")).strip().lower() if key else ""
+        value = str(h.get(key.upper(), "")).strip().lower() if key else ""
         if key and text and text.strip().lower() in value:
             hits.append((value == text.strip().lower(), len(text.strip()), name))
     if not hits:
@@ -177,6 +179,11 @@ class Dark:
     stamp: str                  # sortable; newest wins a tie
     size: tuple[int, int] | None = None
     bayer: str | None = None
+    readable: bool = True
+
+
+def _stamp_key(d: Dark) -> str:
+    return re.sub(r"[-:T\s]", "", d.stamp)
 
 
 def filename_pattern(filename_re: str) -> re.Pattern:
@@ -194,8 +201,10 @@ def read_dark(path: Path, filename_re: str) -> Dark:
     name = m.groupdict() if m else {}
     try:
         h = _header(path)
+        readable = True
     except tools.StageError:
         h = {}
+        readable = False
     exposure = exposure_of(h)
     temp = _num(h.get("CCD-TEMP"))
     if exposure is None:
@@ -206,7 +215,8 @@ def read_dark(path: Path, filename_re: str) -> Dark:
     if not stamp:
         date = _text(h.get("DATE-OBS"))
         stamp = re.sub(r"[-:T]", "", date)[:14] if date else ""
-    return Dark(path, exposure, temp, _num(h.get("GAIN")), stamp, _size_of(h), _text(h.get("BAYERPAT")))
+    return Dark(path, exposure, temp, _num(h.get("GAIN")), stamp, _size_of(h), _text(h.get("BAYERPAT")),
+                readable=readable)
 
 
 def scan_library(library: Path, meta: dict) -> list[Dark]:
@@ -215,7 +225,8 @@ def scan_library(library: Path, meta: dict) -> list[Dark]:
         raise tools.StageError(f"dark library not found: {library} (is the drive connected?)")
     filename_pattern(meta["filename"])
     files = sorted(p for p in library.rglob("*")
-                   if not p.name.startswith(".") and matches(p.name, meta["glob"]) and p.is_file())
+                   if not any(part.startswith(".") for part in p.relative_to(library).parts)
+                   and matches(p.name, meta["glob"]) and p.is_file())
     return [read_dark(p, meta["filename"]) for p in files]
 
 
@@ -243,6 +254,12 @@ def select_dark(library: Path, meta: dict, exposure: float | None, gain: float |
     darks = scan_library(library, meta)
     if not darks:
         raise tools.StageError(f"no master darks matching {meta['glob']} in {library}")
+    bad = [d for d in darks if not d.readable]
+    if bad:
+        darks = [d for d in darks if d.readable]
+        log(f"dark: skipped {len(bad)} unreadable FITS file(s) in {library} (e.g. {bad[0].path.name})")
+        if not darks:
+            raise tools.StageError(f"no readable master darks matching {meta['glob']} in {library}")
     same = [d for d in darks if d.exposure is not None and abs(d.exposure - exposure) < 0.01]
     if not same:
         have = sorted({d.exposure for d in darks if d.exposure is not None})
@@ -270,16 +287,16 @@ def select_dark(library: Path, meta: dict, exposure: float | None, gain: float |
                if lights is not None and len(lights.gains) > 1 else "the subs do not record their GAIN")
         log(f"dark: gain not matched: {why}")
     if temp is None:
-        best = max(same, key=lambda d: d.stamp)
+        best = max(same, key=_stamp_key)
         log(f"dark: {best.path} (newest of {len(same)}; the subs have no CCD-TEMP to match)")
         return best.path
     with_temp = [d for d in same if d.temp is not None]
     if not with_temp:
-        best = max(same, key=lambda d: d.stamp)
+        best = max(same, key=_stamp_key)
         log(f"dark: {best.path} (newest of {len(same)}; none of the darks records a temperature)")
         return best.path
     closest = min(abs(d.temp - temp) for d in with_temp)
-    best = max((d for d in with_temp if abs(d.temp - temp) <= closest + 1e-9), key=lambda d: d.stamp)
+    best = max((d for d in with_temp if abs(d.temp - temp) <= closest + 1e-9), key=_stamp_key)
     diff = best.temp - temp
     log(f"dark: {best.path}")
     log(f"dark: {_fmt(best.exposure)} s, {best.temp:.1f} C"

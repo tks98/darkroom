@@ -48,9 +48,14 @@ def read_frames(files: list[Path], limit: int | None = None) -> list[Frame]:
     ``limit`` reads only that many, evenly spaced."""
     from astropy.io import fits
     files = list(files)
+    if limit is not None and limit < 1:
+        return []
     if limit and len(files) > limit:
-        step = (len(files) - 1) / (limit - 1)
-        files = [files[round(i * step)] for i in range(limit)]
+        if limit == 1:
+            files = [files[0]]
+        else:
+            step = (len(files) - 1) / (limit - 1)
+            files = [files[round(i * step)] for i in range(limit)]
     out = []
     for f in files:
         try:
@@ -59,7 +64,7 @@ def read_frames(files: list[Path], limit: int | None = None) -> list[Frame]:
             w, hh = int(h["NAXIS1"]), int(h["NAXIS2"])
         except Exception:       # unreadable file, missing or non-numeric keyword
             continue
-        if math.isfinite(ra) and math.isfinite(dec):
+        if math.isfinite(ra) and math.isfinite(dec) and -90 <= dec <= 90 and w > 0 and hh > 0:
             out.append(Frame(ra, dec, w, hh))
     return out
 
@@ -86,7 +91,10 @@ def mean_pointing(ras, decs) -> tuple[float, float]:
     """Centre of a set of pointings (vector mean, so it works across RA 0/360)."""
     r, d = np.radians(np.asarray(ras, float)), np.radians(np.asarray(decs, float))
     x, y, z = (np.cos(d) * np.cos(r)).mean(), (np.cos(d) * np.sin(r)).mean(), np.sin(d).mean()
-    return float(np.degrees(np.arctan2(y, x)) % 360), float(np.degrees(np.arctan2(z, math.hypot(x, y))))
+    ra = float(np.degrees(np.arctan2(y, x)) % 360)
+    if ra >= 360.0:
+        ra = 0.0
+    return ra, float(np.degrees(np.arctan2(z, math.hypot(x, y))))
 
 
 @dataclass(frozen=True)
@@ -142,7 +150,11 @@ def requests(frames: list[Frame], focal_mm: float, pixel_um: float, mag: float) 
     """Cache file name -> (ra, dec, radius_arcmin) for every distinct pointing."""
     out = {}
     for f in frames:
-        ra, dec = round(f.ra, 4), round(f.dec, 4)
+        ra = round(f.ra % 360, 4) % 360
+        if ra >= 360.0:
+            ra = 0.0
+        ra += 0.0
+        dec = round(f.dec, 4) + 0.0
         radius = round(frame_radius_arcmin(f.width, f.height, focal_mm, pixel_um), 2)
         out.setdefault(cache_name(ra, dec, radius, mag), (ra, dec, radius))
     return out
@@ -228,7 +240,7 @@ def valid_box(valid: np.ndarray, coarse: int = 400) -> tuple[int, int, int, int]
     the largest one on a grid of blocks (at most ``coarse`` blocks on the long side), then
     grown pixel by pixel. None if nothing is valid."""
     H, W = valid.shape
-    f = max(1, math.ceil(max(H, W) / coarse))
+    f = min(max(1, math.ceil(max(H, W) / coarse)), H, W)
     hb, wb = H // f, W // f
     blocks = valid[:hb * f, :wb * f].reshape(hb, f, wb, f).all(axis=(1, 3))
     y, x, h, w = _largest_rectangle(blocks)
@@ -266,18 +278,19 @@ def valid_mask(data: np.ndarray, max_hole: int = MAX_HOLE) -> np.ndarray:
     all round it (at most ``max_hole`` pixels, not touching the edge of the canvas) counts as
     data: one such pixel would otherwise cut the crop in half."""
     d = data if data.ndim == 3 else data[None]
-    empty = ~np.isfinite(d).all(axis=0) | (d == 0).all(axis=0)
-    if max_hole > 0 and empty.any() and not empty.all():
+    nonfinite = ~np.isfinite(d).all(axis=0)
+    zeros = ~nonfinite & (d == 0).all(axis=0)
+    if max_hole > 0 and zeros.any() and not (zeros | nonfinite).all():
         from scipy import ndimage
-        labels, n = ndimage.label(empty)
+        labels, n = ndimage.label(zeros)
         if n:
             sizes = np.bincount(labels.ravel(), minlength=n + 1)
             edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
             fill = sizes <= max_hole
             fill[0] = False
             fill[edge] = False
-            empty &= ~fill[labels]
-    return ~empty
+            zeros &= ~fill[labels]
+    return ~(nonfinite | zeros)
 
 
 def shift_wcs(header, x0: int, y0: int) -> None:
@@ -326,7 +339,7 @@ def largest_rect(mask: np.ndarray) -> tuple[int, int, int, int]:
 def _blocks(mask: np.ndarray, n: int) -> np.ndarray:
     """``mask`` shrunk to at most ``n`` blocks on its long side (a block is True if all its pixels are)."""
     H, W = mask.shape
-    f = max(1, math.ceil(max(H, W) / n))
+    f = min(max(1, math.ceil(max(H, W) / n)), H, W)
     return mask[:H // f * f, :W // f * f].reshape(H // f, f, W // f, f).all(axis=(1, 3))
 
 
@@ -380,7 +393,8 @@ def _pc(header) -> np.ndarray:
         return np.array([[float(header.get(f"PC{i}_{j}", 1.0 if i == j else 0.0)) for j in (1, 2)]
                          for i in (1, 2)])
     t = math.radians(float(header["CROTA2"]))
-    r = float(header.get("CDELT2", 1.0)) / float(header.get("CDELT1", 1.0))
+    cd1, cd2 = float(header.get("CDELT1", 1.0)), float(header.get("CDELT2", 1.0))
+    r = (cd2 / cd1) if (cd1 != 0 and cd2 != 0) else 1.0
     return np.array([[math.cos(t), -math.sin(t) * r], [math.sin(t) / r, math.cos(t)]])
 
 
@@ -417,8 +431,12 @@ def resample(data: np.ndarray, valid: np.ndarray, M: np.ndarray, offset: np.ndar
     d = data if data.ndim == 3 else data[None]
     out = np.empty((d.shape[0],) + tuple(shape), np.float32)
     for i, ch in enumerate(d):
-        v = ch[valid]
-        filled = np.where(valid, ch, np.median(v)).astype(np.float64)
+        valid_ch = valid & np.isfinite(ch)
+        v = ch[valid_ch]
+        if v.size == 0:
+            out[i] = 0.0
+            continue
+        filled = np.where(valid_ch, ch, np.median(v)).astype(np.float64)
         ndimage.affine_transform(filled, M, offset, shape, output=out[i], order=order, mode="nearest")
         np.clip(out[i], v.min(), v.max(), out=out[i])
     return out if data.ndim == 3 else out[0]
@@ -484,9 +502,12 @@ def crop_to_data(path: Path, full: Path, mode: str = "rotate", log=print) -> Cro
             crop = Crop(x, y, w, h)
         cropped = fits.HDUList([fits.PrimaryHDU(pixels, header=header)] + list(hdul[1:]))
         tmp = path.with_name(path.stem + ".crop-tmp.fit")
-        cropped.writeto(tmp, overwrite=True)
-    os.replace(path, full)
-    os.replace(tmp, path)
+        try:
+            cropped.writeto(tmp, overwrite=True)
+            os.replace(path, full)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
     kept = f"{100 * w * h / n_valid:.0f}% of the pixels with data, {100 * w * h / (W * H):.0f}% of the canvas"
     if crop.angle:
         log(f"mosaic: turned the {W}x{H} canvas {abs(crop.angle):g} deg "

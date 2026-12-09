@@ -15,7 +15,9 @@ cached files. The only data sent is the ADQL query (sky coordinates).
 """
 from __future__ import annotations
 
+import functools
 import http.client
+import math
 import os
 import re
 import ssl
@@ -108,10 +110,14 @@ def spcc_server_failure(log_text: str) -> str | None:
 
 def adql(ra: float, dec: float, radius_deg: float, maglim: float) -> str:
     """The query Siril sends to VizieR, rewritten for the Gaia archive's own table. Like
-    Siril, the radius is given in degrees to two decimals."""
+    Siril, the radius is given in degrees to two decimals (at least 0.01 deg so small
+    fields never round down to 0)."""
+    if not all(math.isfinite(v) for v in (ra, dec, radius_deg, maglim)) or radius_deg <= 0:
+        raise ValueError(f"invalid catalogue query ({ra!r}, {dec!r}, {radius_deg!r}, {maglim!r})")
+    rad = max(radius_deg, 0.01)
     return ("SELECT ra,dec,pmra,pmdec,phot_g_mean_mag AS mag,phot_bp_mean_mag AS bmag,teff_gspphot AS teff "
             "FROM gaiadr3.gaia_source "
-            f"WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.4f},{dec:.4f},{radius_deg:.2f})) "
+            f"WHERE 1=CONTAINS(POINT('ICRS',ra,dec),CIRCLE('ICRS',{ra:.4f},{dec:.4f},{rad:.2f})) "
             f"AND phot_g_mean_mag<={maglim:g}")
 
 
@@ -143,6 +149,7 @@ def validate_csv(text: str, min_stars: int = 1) -> int:
     return n
 
 
+@functools.lru_cache(maxsize=1)
 def _ssl_context() -> ssl.SSLContext:
     """A verifying TLS context. Some Python installs (python.org builds on macOS before
     "Install Certificates" is run) have an empty trust store; fall back to certifi if it is
@@ -170,7 +177,7 @@ def _post(req, timeout: float) -> str:
 
 def fetch(ra: float, dec: float, radius_deg: float, maglim: float, url: str = TAP_URL,
           timeout: float = TIMEOUT, max_rows: int = MAX_ROWS, attempts: int = ATTEMPTS,
-          sleep=None) -> str:
+          sleep=None, log=print) -> str:
     """Query the ESA Gaia archive; return validated CSV text with Siril's header line.
 
     A dropped connection or a cut-off answer is tried again (``attempts`` in all). The
@@ -182,12 +189,20 @@ def fetch(ra: float, dec: float, radius_deg: float, maglim: float, url: str = TA
                                    "QUERY": adql(ra, dec, radius_deg, maglim)}).encode()
     req = urllib.request.Request(url, data=body, headers={"User-Agent": USER_AGENT}, method="POST")
     for i in range(attempts):
+        retry_after = None
         try:
-            text = _post(req, timeout)
+            text = _post(req, timeout).replace("\r\n", "\n")
+            n = validate_csv(text)
             break
+        except ValueError as e:
+            if i == attempts - 1:
+                raise tools.StageError(f"Gaia archive returned something unexpected: {e}") from None
+            err = e
         except urllib.error.HTTPError as e:
             if not (e.code == 429 or e.code >= 500) or i == attempts - 1:
                 raise tools.StageError(f"Gaia archive request failed ({url}): {e}") from None
+            if e.headers and e.headers.get("Retry-After", "").strip().isdigit():
+                retry_after = float(e.headers["Retry-After"])
             err = e
         except (urllib.error.URLError, OSError, http.client.HTTPException) as e:
             if i == attempts - 1:
@@ -195,14 +210,11 @@ def fetch(ra: float, dec: float, radius_deg: float, maglim: float, url: str = TA
                                        f"{getattr(e, 'reason', None) or e!r}") from None
             err = e
         wait = BACKOFF * 2 ** i
-        print(f"catalogue: Gaia archive request failed ({getattr(err, 'reason', None) or err!r}); "
-              f"trying again in {wait:g}s", flush=True)
+        if retry_after is not None:
+            wait = max(wait, min(retry_after, 30.0))
+        log(f"catalogue: Gaia archive request failed ({getattr(err, 'reason', None) or err!r}); "
+            f"trying again in {wait:g}s")
         (sleep or time.sleep)(wait)
-    text = text.replace("\r\n", "\n")
-    try:
-        n = validate_csv(text)
-    except ValueError as e:
-        raise tools.StageError(f"Gaia archive returned something unexpected: {e}") from None
     if n > max_rows or n == SERVER_ROW_LIMIT:
         raise tools.StageError(f"the Gaia archive's answer was cut off at {n} stars (the field of "
                                f"{radius_deg:.2f} deg at G <= {maglim:g} holds more); not using it")
@@ -213,7 +225,7 @@ def write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".darkroom-tmp")
     try:
-        with os.fdopen(fd, "w") as f:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             f.write(text)
         os.replace(tmp, path)
     finally:

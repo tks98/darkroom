@@ -150,7 +150,9 @@ def disc_pixels(ra: float, dec: float, radius_deg: float) -> set[int]:
     """Every level-8 pixel that has some part within ``radius_deg`` of (ra, dec), and a
     few just outside. Found by sampling a fine grid on the tangent plane out to one pixel
     beyond the radius, so a pixel that only touches the edge of the disc is still caught."""
-    if not (0 < radius_deg <= 30):
+    if not (math.isfinite(ra) and math.isfinite(dec) and -90 <= dec <= 90):
+        raise ValueError(f"field centre ({ra!r}, {dec!r}) is out of range")
+    if not (math.isfinite(radius_deg) and 0 < radius_deg <= 30):
         raise ValueError(f"field radius {radius_deg:g} deg is out of range (0..30)")
     step = math.radians(PIXEL_DEG / 8)
     outer = math.radians(radius_deg + PIXEL_DEG)
@@ -252,15 +254,26 @@ def check_records(data: bytes, pixel: int) -> None:
     rec = np.frombuffer(data, dtype=RECORD)
     ra = rec["ra"] * COORD_SCALE
     dec = rec["dec"] * COORD_SCALE
+    if (~np.isfinite(ra) | ~np.isfinite(dec) | (np.abs(dec) > 90)).any():
+        raise ValueError(f"records in pixel {pixel} have coordinates out of range")
     bad = ang2pix(ra, dec) != pixel
     if bad.any():
-        t = EDGE_TOLERANCE_DEG
-        ra_b, dec_b = ra[bad], dec[bad]
-        near = np.zeros(ra_b.shape, dtype=bool)
-        cosd = np.maximum(np.cos(np.radians(dec_b)), 1e-3)
-        for da in (-t, 0, t):
-            for dd in (-t, 0, t):
-                near |= ang2pix(ra_b + da / cosd, np.clip(dec_b + dd, -90, 90)) == pixel
+        # Perturb on the local tangent plane in 3D unit vectors so checks work at the poles too.
+        t = math.radians(EDGE_TOLERANCE_DEG)
+        a_rad, d_rad = np.radians(ra[bad]), np.radians(dec[bad])
+        u = np.stack([np.cos(d_rad) * np.cos(a_rad), np.cos(d_rad) * np.sin(a_rad), np.sin(d_rad)], axis=-1)
+        ref = np.where((np.abs(u[:, 2]) < 0.9)[:, None], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])
+        e1 = np.cross(ref, u)
+        e1 /= np.linalg.norm(e1, axis=-1, keepdims=True)
+        e2 = np.cross(u, e1)
+        near = np.zeros(len(u), dtype=bool)
+        for dx in (-t, 0.0, t):
+            for dy in (-t, 0.0, t):
+                v = u + dx * e1 + dy * e2
+                v /= np.linalg.norm(v, axis=-1, keepdims=True)
+                pa = np.degrees(np.arctan2(v[:, 1], v[:, 0])) % 360
+                pd = np.degrees(np.arcsin(np.clip(v[:, 2], -1.0, 1.0)))
+                near |= ang2pix(pa, pd) == pixel
         if not near.all():
             raise ValueError(f"{int((~near).sum())} of {len(rec)} records do not lie in pixel {pixel}")
 
@@ -337,7 +350,9 @@ class Store:
                 return set()
             have = set()
             for a, b in data.get("pixels", []):
-                have.update(range(int(a), int(b) + 1))
+                ia, ib = int(a), int(b)
+                if 0 <= ia <= ib < NPIX:
+                    have.update(range(ia, ib + 1))
             files = data.get("chunks")          # absent in records written before it existed
         except (OSError, ValueError, TypeError, AttributeError):
             return set()
@@ -356,7 +371,13 @@ class Store:
         return not self.missing(disc(ra, dec, radius_deg))
 
     def size(self) -> int:
-        return sum(p.stat().st_size for p in self.root.glob(chunk_name(0).replace("_0.dat", "_*.dat")))
+        total = 0
+        for p in self.root.glob(chunk_name(0).replace("_0.dat", "_*.dat")):
+            try:
+                total += p.stat().st_size
+            except OSError:
+                continue
+        return total
 
     @contextlib.contextmanager
     def locked(self):
@@ -534,16 +555,21 @@ class Fetcher:
                 parse_header(header, chunk)
                 index = parse_index(self._request(base, name, HEADER_SIZE, INDEX_SIZE))
                 spans = []
+                out: dict[int, bytes] = {}
                 for a, b in runs([p - first for p in pixels]):
                     s0, _ = pixel_span(index, a)
                     s1, n1 = pixel_span(index, b)
-                    spans.append((a, b, s0, s1 + n1 - s0))
-                need = sum(n for *_, n in spans) * RECORD_SIZE
+                    n = s1 + n1 - s0
+                    if n == 0:
+                        for local in range(a, b + 1):
+                            out[first + local] = b""
+                    else:
+                        spans.append((a, b, s0, n))
                 spans = merge_spans(spans)
+                need = sum(n for _, _, n in spans) * RECORD_SIZE
                 if need > budget:
                     raise TooBig(f"the field needs {need / 1e6:.0f} MB of star spectra from {name}, more "
                                  f"than the {budget / 1e6:.0f} MB darkroom allows for one field")
-                out: dict[int, bytes] = {}
                 for locals_, s, n in spans:
                     data = (self._request(base, name, HEADER_SIZE + INDEX_SIZE + s * RECORD_SIZE,
                                           n * RECORD_SIZE) if n else b"")
@@ -555,6 +581,7 @@ class Fetcher:
                 self.used.add(base)
                 return header, out
             except (FetchError, ValueError) as e:
+                self.used.discard(base)
                 errors.append(f"{_host(base)}: {e}")
                 self.log(f"spcc catalogue: {_host(base)} failed for {name} ({e}); trying the next mirror")
         raise FetchError("every mirror failed: " + "; ".join(errors), retry=False)
@@ -612,8 +639,12 @@ def ensure(ra: float, dec: float, radius_deg: float, store: Store | None = None,
 # ------------------------------------------------------------------ the field of an image
 
 def _sexagesimal(text: str, hours: bool) -> float:
-    parts = [float(x) for x in re.split(r"[\s:hdms]+", text.strip()) if x]
-    sign = -1.0 if text.strip().startswith("-") else 1.0
+    s = text.strip()
+    sign = -1.0 if s.startswith("-") else 1.0
+    s = re.sub(r"^[+-]\s*", "", s)
+    parts = [float(x) for x in re.split(r"[\s:hdms°'\"]+", s, flags=re.IGNORECASE) if x]
+    if not parts:
+        raise ValueError(f"cannot read coordinate {text!r}")
     v = abs(parts[0]) + (parts[1] if len(parts) > 1 else 0) / 60 + (parts[2] if len(parts) > 2 else 0) / 3600
     return sign * v * (15.0 if hours else 1.0)
 
@@ -644,37 +675,59 @@ def field_of(path: Path, focal_mm: float, pixel_um: float) -> Field | None:
     scale = None                # degrees per pixel
     try:
         if "CTYPE1" in h and "CRVAL1" in h and "CRVAL2" in h:
-            if "CDELT1" in h and "CDELT2" in h:
-                scale = math.sqrt(abs(float(h["CDELT1"]) * float(h["CDELT2"])))
-            elif "CD1_1" in h:
-                scale = math.sqrt(abs(float(h["CD1_1"]) * float(h.get("CD2_2", 0))
+            # Per FITS WCS Paper I, CD overrides CDELT; check CD first.
+            if any(k in h for k in ("CD1_1", "CD1_2", "CD2_1", "CD2_2")):
+                scale = math.sqrt(abs(float(h.get("CD1_1", 0)) * float(h.get("CD2_2", 0))
                                       - float(h.get("CD1_2", 0)) * float(h.get("CD2_1", 0))))
+            elif "CDELT1" in h and "CDELT2" in h:
+                cd1, cd2 = float(h["CDELT1"]), float(h["CDELT2"])
+                pc = (float(h.get("PC1_1", 1)) * float(h.get("PC2_2", 1))
+                      - float(h.get("PC1_2", 0)) * float(h.get("PC2_1", 0)))
+                scale = math.sqrt(abs(cd1 * cd2 * pc))
     except (TypeError, ValueError):
         scale = None
     if scale is not None and not (math.isfinite(scale) and MIN_SCALE <= scale <= MAX_SCALE):
         scale = None            # a placeholder WCS (e.g. CDELT = 1), not a plate solve
-    try:
-        if scale:
-            ra, dec, solved = float(h["CRVAL1"]), float(h["CRVAL2"]), True
+    ra = dec = None
+    solved = False
+    if scale:
+        try:
             # CRPIX is not always the centre; move to the centre along the WCS
             from astropy.wcs import WCS
             import warnings
             with warnings.catch_warnings():
                 warnings.simplefilter("ignore")
-                c = WCS(h, naxis=2).pixel_to_world_values((w - 1) / 2, (hgt - 1) / 2)
-            ra, dec = float(c[0]) % 360, float(c[1])
-        elif "RA" in h and "DEC" in h:
-            ra, dec, solved = float(h["RA"]), float(h["DEC"]), False
-        elif "OBJCTRA" in h and "OBJCTDEC" in h:
+                wcs = WCS(h, naxis=2)
+                if wcs.has_celestial:
+                    c = wcs.pixel_to_world_values((w - 1) / 2, (hgt - 1) / 2)
+                    ra, dec, solved = float(c[0]), float(c[1]), True
+        except Exception:
+            scale = None
+    if ra is None and "RA" in h and "DEC" in h:
+        try:
+            ra, dec = float(h["RA"]), float(h["DEC"])
+        except (TypeError, ValueError):
+            try:
+                ra = _sexagesimal(str(h["RA"]), True)
+                dec = _sexagesimal(str(h["DEC"]), False)
+            except Exception:
+                ra = dec = None
+    if ra is None and "OBJCTRA" in h and "OBJCTDEC" in h:
+        try:
             ra = _sexagesimal(str(h["OBJCTRA"]), True)
             dec = _sexagesimal(str(h["OBJCTDEC"]), False)
-            solved = False
-        elif "CTYPE1" in h and "CRVAL1" in h and "CRVAL2" in h:     # a WCS with no usable scale
-            ra, dec, solved = float(h["CRVAL1"]) % 360, float(h["CRVAL2"]), False
-        else:
-            return None
-    except Exception:           # a header astropy's WCS cannot use: no field, not a crash
+        except Exception:
+            ra = dec = None
+    if ra is None and "CTYPE1" in h and "CRVAL1" in h and "CRVAL2" in h:     # a WCS with no usable scale
+        try:
+            ra, dec = float(h["CRVAL1"]), float(h["CRVAL2"])
+        except (TypeError, ValueError):
+            ra = dec = None
+    if ra is None or dec is None or not (math.isfinite(ra) and math.isfinite(dec)):
         return None
+    ra = ra % 360
+    if ra >= 360.0:
+        ra = 0.0
     if not (0 <= ra < 360 and -90 <= dec <= 90):
         return None
     if not scale:
