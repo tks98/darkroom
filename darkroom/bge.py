@@ -105,6 +105,19 @@ def extract_background(image: np.ndarray, session, smoothing: float = 0.1,
     return corrected, bg.astype(np.float32)
 
 
+def bge_providers(cpu: bool, available: list[str]) -> tuple[list, str]:
+    """Select ONNX Runtime execution providers for single-pass 256x256 BGE.
+
+    CoreML spends ~1.8s compiling an MLProgram for one 256x256 inference, whereas
+    CPU loads in ~0.06s and finishes faster with 1-ULP identical output, so macOS
+    defaults to CPU while CUDA/DirectML still accelerate when available.
+    """
+    if cpu:
+        return ["CPUExecutionProvider"], "CPU"
+    filtered = [p for p in available if p != "CoreMLExecutionProvider"]
+    return providers(False, filtered)
+
+
 def run(src: Path, dst: Path, bg_dst: Path, smoothing: float = 0.1, cpu: bool = False,
         log_path: Path | None = None, log=print) -> None:
     """Direct AI BGE on ``src``, writing ``dst`` (``bge.fits``) and ``bg_dst``
@@ -133,7 +146,7 @@ def run(src: Path, dst: Path, bg_dst: Path, smoothing: float = 0.1, cpu: bool = 
     img = np.ascontiguousarray(np.moveaxis(data, 0, -1))
     del data
 
-    prov, backend = providers(cpu, ort.get_available_providers())
+    prov, backend = bge_providers(cpu, ort.get_available_providers())
     log(f"bge backend: {backend}" + (" (--cpu)" if cpu else ""))
     t = time.time()
     sess = ort.InferenceSession(str(model), providers=prov)

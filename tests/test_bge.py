@@ -97,3 +97,12 @@ def test_stages_bge_runs_direct_onnx_without_graxpert_cli(tmp_path, monkeypatch)
     assert (work / stages.BGE_BACKGROUND).is_file()
     assert stages.tool_versions(work, "bge")["graxpert_bge_model"] == models.BGE_VERSION
     assert cli.build_parser().parse_args(["bge", "--work", str(work), "--cpu"]).cpu is True
+
+
+def test_bge_providers_skips_coreml_but_keeps_cuda():
+    prov, backend = bge.bge_providers(False, ["CoreMLExecutionProvider", "CPUExecutionProvider"])
+    assert prov == ["CPUExecutionProvider"] and backend == "CPU"
+    prov, backend = bge.bge_providers(False, ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    assert backend == "CUDA" and prov[0] == "CUDAExecutionProvider"
+    prov, backend = bge.bge_providers(True, ["CUDAExecutionProvider", "CPUExecutionProvider"])
+    assert prov == ["CPUExecutionProvider"] and backend == "CPU"
