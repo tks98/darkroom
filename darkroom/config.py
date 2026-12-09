@@ -99,7 +99,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object, str]]] = {
         "core": ("float", _F.core, "compress the brightest part of the target, keeping its detail (0 = off)"),
         "sharpen": ("float", _F.sharpen, "unsharp-mask amount on the galaxy luminance"),
         "sharpen_radius": ("float", _F.sharpen_radius, "unsharp-mask Gaussian sigma (px)"),
-        "black": ("float", _F.black, "black point lift on the starless layer"),
+        "black": ("float", _F.black, "black point on the starless layer (higher darkens the sky)"),
         "erode": ("int", _F.erode, "3x3 erosion passes on the star layer"),
         "neutral": ("bool", _F.neutral, "neutralise the sky colour"),
         "crop": ("str", "none", '"none", pixels "x,y,w,h", or an aspect ratio like "2:3" around the target'),

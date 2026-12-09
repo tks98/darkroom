@@ -23,6 +23,6 @@ yb = 1.8                             # yellow/blue contrast inside the galaxy (1
 core = 0.3                           # compress the bright core, keeping its detail (0 = off)
 sharpen = 0.8                        # unsharp-mask amount on the galaxy luminance
 sharpen_radius = 2.0                 # unsharp-mask Gaussian sigma (px)
-black = 0.02                         # black point lift on the starless layer
+black = 0.02                         # black point on the starless layer (higher darkens the sky)
 erode = 0                            # 3x3 erosion passes on the star layer
 neutral = true                       # neutralise the sky colour

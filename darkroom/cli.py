@@ -312,7 +312,7 @@ def _finish_args(o):
           help="unsharp-mask amount on galaxy luminance")
     o.add("--sharpen-radius", type=float, default=d.sharpen_radius, key=("finish", "sharpen_radius"),
           help="unsharp-mask gaussian sigma (px)")
-    o.add("--black", type=float, default=d.black, key=("finish", "black"), help="black point lift on starless")
+    o.add("--black", type=float, default=d.black, key=("finish", "black"), help="black point on the starless layer: values below it become black, so a higher value darkens the sky")
     o.add("--erode", type=int, default=d.erode, key=("finish", "erode"), help="3x3 erosion passes on the star layer")
     o.add("--blue-shift", type=float, default=d.blue_shift, key=("finish", "blue_shift"),
           help="turn purple hues toward blue, 0 (off) to 1 (cosmetic)")
