@@ -34,7 +34,7 @@ Rules for the file:
 - A target can set its own `exposure` and `lp_filter`. Otherwise it uses the values at the top of the file.
 - The plan cannot set the gain. The app's own setting applies.
 
-To combine nights, give a target the same name and coordinates every night. The Seestar puts the target name in the file names of the subs, so the same name keeps the nights together. The same coordinates keep the framing the same. [Several nights](usage.md#several-nights) explains how to stack them.
+To combine nights, give a target the same name and coordinates every night. The Seestar puts the target name in the file names of the subs, so the same name keeps the nights together. It can replace the name with a catalogue name: a target named `"M 81"` was filed as `NGC 3031`. Use the name it filed the first night under. The same coordinates keep the framing the same. [Several nights](usage.md#several-nights) explains how to stack them.
 
 ## Commands
 

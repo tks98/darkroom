@@ -123,7 +123,7 @@ darkroom finish --work m31 --gamma 2.0 --out try_g20
 
 Each command writes a `.tif` and a `.jpg` with the name you give to `--out`. It does not change `final.tif` or `final.jpg`. Put two or three variants side by side before you choose. Then write the value you chose into `[finish]` in `darkroom.toml`. If you do not, the next `run` uses the value in the file again.
 
-`darkroom finish --help` lists every flag. A change to the stretch is slower, because `starnet` and `finish` must run again. [Comparing variants](tuning.md#comparing-variants) shows how to do it. The [gallery](gallery.md) lists the settings that I used for M31, M42 and M13.
+`darkroom finish --help` lists every flag. A change to the stretch is slower, because `starnet` and `finish` must run again. [Comparing variants](tuning.md#comparing-variants) shows how to do it. The [gallery](gallery.md) lists the settings that I used for M31, M42, M81/M82 and M13.
 
 ## Clean up and share
 

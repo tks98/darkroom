@@ -2,7 +2,7 @@
 
 Targets processed with darkroom, with the settings that differ from the defaults. Every image here is a JPEG rebuilt from pixel data, with no metadata.
 
-I took M31 and M42 from the same suburban site, under a Bortle 6 sky. A light-pollution atlas puts its brightness at about 19.3 mag/arcsec². I did not measure it. The scope is a ZWO Seestar S30 Pro in equatorial mode: 160 mm focal length and a Sony IMX585 one-shot-colour sensor. Calibration used its own 5-frame master dark, with no flats or bias.
+I took M31, M42 and M81/M82 from the same suburban site, under a Bortle 6 sky. A light-pollution atlas puts its brightness at about 19.3 mag/arcsec². I did not measure it. The scope is a ZWO Seestar S30 Pro in equatorial mode: 160 mm focal length and a Sony IMX585 one-shot-colour sensor. Calibration used its own 5-frame master dark, with no flats or bias.
 
 ## M31, the Andromeda Galaxy
 
@@ -125,6 +125,34 @@ What was not fixed:
 - The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). A second night does not change that. The core detail above is what survives it. A proper HDR image would need a set of short exposures.
 - SPCC reported its usual "imprecise solution" warning, with 934 stars and factors 0.653 / 0.959 / 1.000.
 - The bottom corners of the frame are about 12/255 brighter than the top ones. Some of that is dust below the nebula and some is a leftover gradient.
+
+## M81 and M82 (work in progress)
+
+![The galaxies M81 and M82 in a star field. M81, below centre, is a yellow-white spiral seen at an angle, with its arms faint around a bright core. M82, near the top, is a thin edge-on galaxy crossed by a dark dust lane.](images/m81_m82_final.jpg)
+
+This target is still in progress. It has one night so far, and I plan to add more.
+
+ZWO Seestar S30 Pro at gain 200, Bortle 6, through the IR-cut filter: one night (8 December) after M42 set, from 3:32 to 5:50 am. Siril kept 167 of 191 subs of 30 s, 1 h 24 min in total. The sky brightened by only about 7% toward dawn, so no subs were left out. The galaxy look's defaults are unchanged. The only setting is the crop around the two galaxies:
+
+```toml
+[finish]
+crop = "404,970,1200,1600"     # M81 and M82; the full frame also holds NGC 3077 and a fourth, smaller galaxy
+```
+
+The plan named the target `M 81`, but the Seestar filed the subs as `NGC 3031`, M81's catalogue name.
+
+What it shows so far:
+
+- The background is even across the frame (23 to 26 out of 255) and neutral.
+- M81's inner spiral arms and M82's dust lane are visible.
+- Stars are round to the corners.
+
+What one night does not yet show:
+
+- M81's faint outer arms.
+- The red hydrogen plumes above and below M82. Through the IR-cut filter from a Bortle 6 sky these need many hours.
+
+SPCC reported its usual "imprecise solution" warning, with 1468 stars and factors 0.732 / 1.000 / 0.959. The master dark was 14.8 °C warmer than the subs.
 
 ## M13, the Hercules Cluster
 
