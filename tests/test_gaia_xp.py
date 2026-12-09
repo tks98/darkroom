@@ -449,6 +449,7 @@ def test_scratch_config_copies_and_cleans_up(tmp_path):
 
 def test_run_script_passes_the_initfile(monkeypatch, tmp_path):
     calls = []
+    monkeypatch.setattr(siril, "config_dir", lambda: tmp_path / "siril-cfg")
     monkeypatch.setattr(siril.tools, "require_executable", lambda p, v: Path("/bin/siril-cli"))
     monkeypatch.setattr(siril.tools, "run_tool", lambda cmd, log: calls.append(cmd))
     s = tmp_path / "x.ssf"

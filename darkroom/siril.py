@@ -63,8 +63,8 @@ def render(template: str, values: dict[str, str]) -> str:
     if unused:
         raise KeyError(f"value(s) not used by template: {sorted(unused)}")
     for k, v in values.items():
-        if '"' in v:
-            raise ValueError(f"{k} contains a double quote, which Siril scripts cannot quote: {v!r}")
+        if '"' in v or "\n" in v or "\r" in v:
+            raise ValueError(f"{k} contains a double quote or newline, which Siril scripts cannot quote: {v!r}")
 
     def sub(m):
         name, default = m.group(1), m.group(2)

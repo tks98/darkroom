@@ -886,13 +886,18 @@ def _run(a) -> None:
         params = _params(stage, s, table)
         forced = force_all or ran_any
         if not forced:
-            ok, why = stages.up_to_date(a.work, stage, params)
+            sub_glob = table["sub_glob"] if stage == "stack" and table else "*.fit"
+            ok, why = stages.up_to_date(a.work, stage, params, sub_glob=sub_glob)
             if ok:
                 print(f"-- {stage}: up to date, skipped" + (f" ({why})" if why else ""), flush=True)
                 continue
             print(f"-- {stage}: has to run ({why})", flush=True)
         if use_starnet and "starnet" in todo[todo.index(stage):] and not starnet_checked:
-            tools.starnet_dir(_starnet_dir(s))       # fail before hours of work, not after
+            from . import starnet as sn
+            d = tools.starnet_dir(_starnet_dir(s))   # fail before hours of work, not after
+            backend = sn.detect(d)
+            if backend is not None:
+                sn.require_runnable(backend)
             starnet_checked = True
         stages.forget_params(a.work, stage)
         extra = {"force": force_all} if stage == "stack" else {}
@@ -914,6 +919,7 @@ def _dispatch(a) -> None:
     if a.cmd == "init":
         _init(a)
         return
+    a.work = a.work.expanduser()
     a.work.mkdir(parents=True, exist_ok=True)
     if a.cmd == "run":
         _run(a)
@@ -928,11 +934,14 @@ def _dispatch(a) -> None:
         if a.reuse:
             old = stages.recorded_params(a.work, "stack")
             new = _params(stage, s, table)
-            keys = ("subs", "dark", "bias", "flats")
-            if old is None or any(old.get(k) != new.get(k) for k in keys):
+            keys = ("subs", "dark", "bias", "flats", "mosaic")
+            opt_keys = ("subs_count", "subs_digest", "focal", "pixel")
+            if (old is None
+                    or any(old.get(k) != new.get(k) for k in keys)
+                    or any(k in old and k in new and old[k] != new[k] for k in opt_keys)):
                 raise tools.StageError("--reuse-registration needs the frames in <work>/process to come from "
-                                       "the same subs and calibration frames as now, and the record of the "
-                                       "last stack run says otherwise (or is missing)")
+                                       "the same subs, calibration frames and stack mode as now, and the "
+                                       "record of the last stack run says otherwise (or is missing)")
     elif stage == "finish":
         extra = {"out": a.out}
         record = a.out == stages.FINAL

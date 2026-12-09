@@ -212,7 +212,7 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `crop_center` | the target | `"x,y"` centre for a shape crop |
 | `crop_scale` | 1.0 | fraction of the largest box of that shape |
 
-With `stars = "keep"`, only `mid`, `sat`, `black`, `neutral` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
+With `stars = "keep"`, only `mid`, `sat`, `black`, `neutral`, `blue_shift`, `core_white` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
 
 `gamma` and `erode` shrink the stars in different ways. See [tuning](tuning.md#shrinking-stars).
 

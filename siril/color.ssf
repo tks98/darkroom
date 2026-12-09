@@ -9,6 +9,7 @@ requires 1.4.0
 # settings (siril-cli -i), so this setting never reaches the user's own config.
 {{if SPCC_CATALOGUE}}set "core.catalogue_gaia_photo={{SPCC_CATALOGUE=}}"
 setext fit
+set32bits
 cd "{{WORK}}"
 load bge.fits
 platesolve -focal={{FOCAL}} -pixelsize={{PIXEL}} -catalog={{CATALOG}}

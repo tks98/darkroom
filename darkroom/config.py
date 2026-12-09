@@ -285,7 +285,7 @@ def _coerce(section: str, key: str, value, where: str, base: Path | None):
         value = str(value)
     if not isinstance(value, str):
         raise bad
-    if typ == "path" or (section, key) in CALIBRATION_KEYS and value.lower() not in ("auto", "none"):
+    if typ == "path" or (section, key) in CALIBRATION_KEYS and value.strip().lower() not in ("auto", "none"):
         p = Path(value).expanduser()
         if not p.is_absolute() and base is not None:
             p = base / p
@@ -348,9 +348,10 @@ def _check(values: dict[str, dict[str, object]]) -> None:
         if not ok(v):
             raise ConfigError(f"[{section}] {key} should be {want}, got {v!r}")
     for key in ("sensor", "filter", "catalog", "whiteref"):
-        if '"' in values["color"][key]:
-            raise ConfigError(f"[color] {key} cannot contain a double quote (Siril scripts cannot quote it), "
-                              f"got {values['color'][key]!r}")
+        v = values["color"][key]
+        if '"' in v or "\n" in v or "\r" in v:
+            raise ConfigError(f"[color] {key} cannot contain double quotes or newlines (Siril scripts cannot "
+                              f"quote them), got {v!r}")
     dc = values["deconv"]
     if not 0 <= dc["strength"] <= 1:
         raise ConfigError(f"[deconv] strength is 0 (off) to 1, got {dc['strength']!r}")
@@ -369,8 +370,8 @@ def _check(values: dict[str, dict[str, object]]) -> None:
         raise ConfigError(f"[stretch] {e}") from None
     t = values["target"]
     for _section, key in CALIBRATION_KEYS:
-        if t[key] is not None and t[key].lower() in ("auto", "none"):
-            t[key] = t[key].lower()
+        if t[key] is not None and t[key].strip().lower() in ("auto", "none"):
+            t[key] = t[key].strip().lower()
     for key in ("bias", "flats"):
         if t[key] == "auto":
             raise ConfigError(f'[target] {key} should be "none", a master file or a folder of raw frames; '
@@ -447,15 +448,20 @@ def resolve(work: Path, config: Path | None = None,
     base = path.parent if path else None
     out.config_path = path
     target = cfg.get("target", {}) if isinstance(cfg.get("target", {}), dict) else {}
-    camera = (overrides or {}).get(("target", "camera"), target.get("camera"))
-    look = (overrides or {}).get(("target", "look"), target.get("look"))
+    overrides = overrides or {}
+    camera_from_override = ("target", "camera") in overrides
+    look_from_override = ("target", "look") in overrides
+    camera = overrides.get(("target", "camera"), target.get("camera"))
+    look = overrides.get(("target", "look"), target.get("look"))
 
     if camera:
-        settings, out.camera_meta, cpath = load_camera(str(camera), base)
+        cam_base = Path.cwd() if camera_from_override else base
+        settings, out.camera_meta, cpath = load_camera(str(camera), cam_base)
         _layer(values, sources, settings, f"camera preset {cpath.stem}", str(cpath), cpath.parent,
                _PRESET_SETTING_SECTIONS)
     if look:
-        lpath = preset_path("looks", str(look), base)
+        look_base = Path.cwd() if look_from_override else base
+        lpath = preset_path("looks", str(look), look_base)
         _layer(values, sources, _read_toml(lpath, "look preset"), f"look preset {lpath.stem}", str(lpath),
                lpath.parent, _PRESET_SETTING_SECTIONS)
     if cfg:

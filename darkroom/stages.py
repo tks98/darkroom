@@ -455,6 +455,9 @@ def color(work: Path, sensor="Sony IMX585", filt="UV/IR Block", focal=160.0, pix
             try:
                 attempt()
             except tools.StageError as second:
+                server = cat.spcc_server_failure(log_text())
+                if server:
+                    raise tools.StageError(f"color: {server}\n(log: {log})") from None
                 raise tools.StageError(
                     f"plate solve failed twice.\nFirst attempt (log kept as {first_log}):\n{first}\n"
                     f"Second attempt, after fetching the catalogue from the ESA Gaia archive:\n{second}") from None
@@ -938,11 +941,11 @@ def outputs(work: Path, stage: str, params: dict | None = None) -> list[Path]:
     return [work / n for n in names]
 
 
-def inputs(work: Path, stage: str, params: dict) -> list[Path]:
+def inputs(work: Path, stage: str, params: dict, sub_glob: str = "*.fit") -> list[Path]:
     work = _abs(work)
     if stage == "stack":
         subs = Path(params["subs"])
-        files = fits_files(subs) if subs.is_dir() else []
+        files = select_subs(subs, sub_glob)[0] if subs.is_dir() else []
         if params["dark"] != "none":
             files.append(Path(params["dark"]))
         files += [Path(params[k]) for k in ("bias", "flats") if params.get(k)]
@@ -1047,7 +1050,7 @@ def same_params(stage: str, old: dict | None, new: dict) -> bool:
     return old is not None and not changed_keys(stage, old, new)
 
 
-def up_to_date(work: Path, stage: str, params: dict) -> tuple[bool, str]:
+def up_to_date(work: Path, stage: str, params: dict, sub_glob: str = "*.fit") -> tuple[bool, str]:
     """(True, "") if ``stage`` can be skipped, else (False, reason it has to run)."""
     outs = outputs(work, stage, params)
     missing = [p.name for p in outs if not p.is_file()]
@@ -1062,7 +1065,7 @@ def up_to_date(work: Path, stage: str, params: dict) -> tuple[bool, str]:
     changed = changed_keys(stage, rec["params"], params)
     if changed:
         return False, "changed: " + ", ".join(changed)
-    ins = inputs(work, stage, params)
+    ins = inputs(work, stage, params, sub_glob=sub_glob)
     gone = [p for p in ins if not p.exists()]
     if gone:
         if stage == "stack":
