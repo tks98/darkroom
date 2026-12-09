@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from . import tools
-from .denoise import check_finite, pad_for_tiles, providers
+from .denoise import check_finite, pad_for_tiles, providers, write_fits_atomic
 
 WIN, STRIDE = 512, 448
 MIN_STD = 1e-6                 # below this a tile (in log space) counts as one level: left as it is
@@ -64,7 +64,8 @@ def deconvolve(image, session, strength: float, fwhm_px: float, log=print):
             log(f"  {idx + 1}/{n} tiles  {time.time() - t0:.1f}s")
     if flat:
         log(f"  {flat} of {n} tiles are of one level and were left as they are")
-    return np.clip(output[off:H + off, off:W + off], 0, 1).astype(np.float32)
+    res = output[off:H + off, off:W + off]
+    return np.where(np.isfinite(res), np.clip(res, 0, 1), res).astype(np.float32)
 
 
 # ------------------------------------------------------------------ psf auto
@@ -73,11 +74,13 @@ def _block_background(lum: np.ndarray, block: int = 64) -> np.ndarray:
     """A smooth background: medians of block x block cells, interpolated back to full size."""
     from scipy import ndimage
     H, W = lum.shape
-    nh, nw = max(1, H // block), max(1, W // block)
-    cells = lum[:nh * block, :nw * block].reshape(nh, block, nw, block)
+    nh, nw = max(1, (H + block - 1) // block), max(1, (W + block - 1) // block)
+    ph, pw = nh * block - H, nw * block - W
+    padded = np.pad(lum, ((0, ph), (0, pw)), mode="edge") if (ph or pw) else lum
+    cells = padded.reshape(nh, block, nw, block)
     med = np.median(cells.transpose(0, 2, 1, 3).reshape(nh, nw, -1), axis=-1)
     med = ndimage.median_filter(med, size=3, mode="nearest")    # a bright star or the core in one cell
-    return ndimage.zoom(med, (H / nh, W / nw), order=1, mode="nearest", grid_mode=True)[:H, :W]
+    return ndimage.zoom(med, (block, block), order=1, mode="nearest", grid_mode=True)[:H, :W]
 
 
 def _fit_star(box: np.ndarray, guess_sigma: float):
@@ -91,7 +94,7 @@ def _fit_star(box: np.ndarray, guess_sigma: float):
     z = box.astype(np.float64).ravel()
     edge = np.concatenate([box[0], box[-1], box[:, 0], box[:, -1]])
     b0 = float(np.median(edge))
-    p0 = [float(box[int(c), int(c)]) - b0, 0.0, 0.0, guess_sigma, guess_sigma, b0, 0.0, 0.0]
+    p0 = [max(float(box[int(c), int(c)]) - b0, 1e-6), 0.0, 0.0, guess_sigma, guess_sigma, b0, 0.0, 0.0]
 
     def resid(p):
         a, x0, y0, sx, sy, b, bx, by = p
@@ -156,7 +159,7 @@ def measure_fwhm(image: np.ndarray, log=None, max_stars: int = 300, min_stars: i
             return np.array([])
         if len(faint) > 1:
             tree = cKDTree(faint)
-            counts = np.array([len(c) for c in tree.query_ball_point(cand, r=1.5 * half)])
+            counts = tree.query_ball_point(cand, r=1.5 * half, return_length=True)
             cand = cand[counts <= 1]                            # only itself in the neighbourhood
         peaks = resid[cand[:, 0], cand[:, 1]]
         order = np.argsort(-peaks)
@@ -182,12 +185,20 @@ def measure_fwhm(image: np.ndarray, log=None, max_stars: int = 300, min_stars: i
         return np.array(fwhms)
 
     half = 8
+    best = None
     for _ in range(3):
         v = measure(half)
         if len(v) < min_stars:
+            if best is not None:
+                fwhm, keep, v, half = best
+                break
+            if half < 30:
+                half = min(30, half * 2)
+                continue
             raise tools.StageError(f"psf auto: only {len(v)} isolated, unsaturated stars could be measured "
                                    f"(need {min_stars}); set [deconv] psf to the star FWHM in pixels")
         fwhm, keep = _clipped_median(v)
+        best = (fwhm, keep, v, half)
         want = int(np.ceil(2.5 * fwhm))
         if want <= half or half >= 30:
             break
@@ -202,7 +213,13 @@ def measure_fwhm(image: np.ndarray, log=None, max_stars: int = 300, min_stars: i
 def _read_rgb(src: Path):
     from astropy.io import fits
     with fits.open(src) as hdul:
-        hdr, data = hdul[0].header, hdul[0].data.astype(np.float32)
+        hdr, data = hdul[0].header.copy(), hdul[0].data
+    if data is None:
+        raise tools.StageError(f"{src}: no image data")
+    if data.dtype.kind in "ui":
+        data = data.astype(np.float32) / 65535.0
+    else:
+        data = data.astype(np.float32)
     if not (data.ndim == 3 and data.shape[0] == 3):
         raise tools.StageError(f"{src}: expected a 3-channel Siril/GraXpert FITS, got shape {data.shape}")
     return hdr, np.ascontiguousarray(np.moveaxis(data, 0, -1))
@@ -250,14 +267,17 @@ def run(src: Path, dst: Path, strength: float, psf, cpu: bool, log_path: Path, l
     log(f"deconvolution done in {time.time() - t:.1f}s")
     check_finite(out, "deconv")
     hdr["HISTORY"] = history
-    fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr).writeto(dst, overwrite=True)
+    write_fits_atomic(fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr), dst)
     if sky:
         sky_src, sky_dst = sky
         hdr, img = _read_rgb(sky_src)
+        if min(img.shape[:2]) < WIN // 2:
+            raise tools.StageError(f"{sky_src}: the image is {img.shape[1]}x{img.shape[0]}; deconvolution needs "
+                                   f"at least {WIN // 2} pixels on each side")
         log(f"deconvolving {Path(sky_src).name} (the sky version) with the same strength and PSF")
         t = time.time()
         out = deconvolve(img, sess, strength, fwhm, log)
         log(f"deconvolution done in {time.time() - t:.1f}s")
         check_finite(out, "deconv")
         hdr["HISTORY"] = history
-        fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr).writeto(sky_dst, overwrite=True)
+        write_fits_atomic(fits.PrimaryHDU(np.moveaxis(out, -1, 0), header=hdr), sky_dst)

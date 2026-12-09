@@ -13,6 +13,7 @@ CC BY-NC-SA 4.0, and GraXpert downloads them from its own server.
 from __future__ import annotations
 
 import hashlib
+import os
 import shutil
 import tempfile
 import threading
@@ -78,7 +79,6 @@ def _fetch(kind: _Kind, model: Path, log_path: Path | None, log, run: Callable, 
     if log_path is None:
         tools.cache_dir().mkdir(parents=True, exist_ok=True)
         log_path = tools.cache_dir() / "fetch-models.log"
-        log_path.write_text("")
     tmp = Path(tempfile.mkdtemp(prefix="darkroom-fetch-models-"))
     failure = None
     try:
@@ -99,7 +99,7 @@ def _fetch(kind: _Kind, model: Path, log_path: Path | None, log, run: Callable, 
         return model
     where = kind.default()
     msg = f"GraXpert did not leave a {kind.what} model at {model}"
-    if str(model) != str(Path(where).expanduser()):
+    if Path(model).expanduser().resolve() != Path(where).expanduser().resolve():
         msg += f" (GraXpert keeps it at {where}; {kind.envvar} points elsewhere)"
     if failure:
         msg += f"\n{failure}"
@@ -110,8 +110,10 @@ def _fetch(kind: _Kind, model: Path, log_path: Path | None, log, run: Callable, 
 
 def fetch_denoise_model(log_path: Path | None = None, log=print, run: Callable = tools.run_tool,
                         exe: Path | None = None, model: Path | None = None) -> Path:
-    """Make sure the GraXpert denoise model exists; return its path."""
-    return _fetch(_DENOISE, model or tools.graxpert_model(), log_path, log, run, exe)
+    """Make sure the GraXpert denoise model exists and is the expected file; return its path."""
+    m = _fetch(_DENOISE, model or tools.graxpert_model(), log_path, log, run, exe)
+    verify_denoise_model(m, log=log)
+    return m
 
 
 def fetch_deconv_model(log_path: Path | None = None, log=print, run: Callable = tools.run_tool,
@@ -124,20 +126,31 @@ def fetch_deconv_model(log_path: Path | None = None, log=print, run: Callable = 
 
 _SHA_CACHE: dict[tuple[str, int, int], str] = {}
 _SHA_LOCK = threading.Lock()
+_SHA_PATH_LOCKS: dict[str, threading.Lock] = {}
 
 
 def sha256(path: Path) -> str:
     """SHA-256 of path; remembered for this process while its size and mtime stay the same."""
-    st = path.stat()
-    key = (str(Path(path).resolve()), st.st_size, st.st_mtime_ns)
-    with _SHA_LOCK:                     # doctor checks the model from two threads; hash it once
-        if key not in _SHA_CACHE:
-            h = hashlib.sha256()
-            with open(path, "rb") as f:
-                for block in iter(lambda: f.read(1 << 22), b""):
-                    h.update(block)
-            _SHA_CACHE[key] = h.hexdigest()
-        return _SHA_CACHE[key]
+    resolved = str(Path(path).resolve())
+    with _SHA_LOCK:
+        path_lock = _SHA_PATH_LOCKS.setdefault(resolved, threading.Lock())
+    with path_lock:                     # doctor checks the same model from two threads; hash it once
+        st = path.stat()
+        key = (resolved, st.st_size, st.st_mtime_ns)
+        with _SHA_LOCK:
+            cached = _SHA_CACHE.get(key)
+        if cached is not None:
+            return cached
+        h = hashlib.sha256()
+        with open(path, "rb") as f:
+            fst = os.fstat(f.fileno())
+            for block in iter(lambda: f.read(1 << 22), b""):
+                h.update(block)
+        digest = h.hexdigest()
+        key = (resolved, fst.st_size, fst.st_mtime_ns)
+        with _SHA_LOCK:
+            _SHA_CACHE[key] = digest
+        return digest
 
 
 def denoise_model_problem(path: Path, check_hash: bool = True) -> str | None:
@@ -182,9 +195,8 @@ def verify_denoise_model(path: Path | None = None, log=lambda m: None) -> Path:
     if built_from != DENOISE_SHA256:
         if dst.exists():
             log(f"the cached fixed-batch model {dst} was not built from this denoise model; rebuilding it")
-            dst.unlink()
-        dst.parent.mkdir(parents=True, exist_ok=True)
-        stamp.write_text(DENOISE_SHA256 + "\n")
+            dst.unlink(missing_ok=True)
+        stamp.unlink(missing_ok=True)
     return path
 
 

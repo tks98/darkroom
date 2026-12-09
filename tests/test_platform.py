@@ -114,8 +114,11 @@ def graxpert_exe(tmp_path):
     return p
 
 
-def test_fetch_models_runs_graxpert_denoise_once(tmp_path):
+def test_fetch_models_runs_graxpert_denoise_once(tmp_path, monkeypatch):
+    import hashlib
     model = tmp_path / "models" / "3.0.2" / "model.onnx"
+    monkeypatch.setattr(models, "DENOISE_BYTES", 4)
+    monkeypatch.setattr(models, "DENOISE_SHA256", hashlib.sha256(b"onnx").hexdigest())
     seen = []
 
     def runner(cmd, log_path):
@@ -137,8 +140,11 @@ def test_fetch_models_runs_graxpert_denoise_once(tmp_path):
     assert "already present" in msgs[-1]
 
 
-def test_fetch_models_failures(tmp_path):
+def test_fetch_models_failures(tmp_path, monkeypatch):
+    import hashlib
     exe, model = graxpert_exe(tmp_path), tmp_path / "model.onnx"
+    monkeypatch.setattr(models, "DENOISE_BYTES", 4)
+    monkeypatch.setattr(models, "DENOISE_SHA256", hashlib.sha256(b"onnx").hexdigest())
 
     def downloads_then_fails(cmd, log_path):
         model.write_bytes(b"onnx")

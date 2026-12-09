@@ -13,6 +13,8 @@ Port of the hand-run recombine.py; the maths is unchanged.
 """
 from __future__ import annotations
 
+import os
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -46,15 +48,29 @@ class FinishParams:
 
 def load(p):
     try:
-        x = tifffile.imread(p)
+        with tifffile.TiffFile(p) as t:
+            page = t.pages[0]
+            planar = getattr(page, "planarconfig", None) == 2
+            x = page.asarray()
     except ValueError as e:      # tifffile needs imagecodecs for the LZW TIFF that StarNet2 writes
         if "imagecodecs" in str(e).lower():
             raise ValueError(f"cannot read {p}: {e} (pip install imagecodecs)") from None
         raise
-    x = x.astype(np.float32)
-    if x.shape[0] == 3 and x.ndim == 3:
+    if x.size == 0:
+        raise ValueError(f"cannot read {p}: image is empty")
+    dtype = x.dtype
+    if x.ndim == 3 and (planar or (x.shape[0] == 3 and x.shape[-1] != 3)):
         x = np.moveaxis(x, 0, -1)
-    return x / (65535.0 if x.max() > 1.5 else 1.0)
+    if x.ndim != 3 or x.shape[2] != 3:
+        raise ValueError(f"{p}: expected an RGB image (H, W, 3), got shape {x.shape}")
+    x = x.astype(np.float32)
+    if dtype == np.uint16:
+        return x / 65535.0
+    if dtype == np.uint8:
+        return x / 255.0
+    if np.issubdtype(dtype, np.integer):
+        return x / float(np.iinfo(dtype).max)
+    return x
 
 
 def mtf(m, x):  # midtones transfer: maps m -> 0.5
@@ -97,7 +113,7 @@ def compress_core(g, k):
         return g
     L = g.mean(-1) + 1e-6
     base = ndi.gaussian_filter(L, CORE_SIGMA)
-    detail = L / np.maximum(ndi.gaussian_filter(L, CORE_SIGMA), 1e-6)
+    detail = L / np.maximum(base, 1e-6)
     over = np.clip((base - CORE_KNEE) / (1 - CORE_KNEE), 0, 1)
     newbase = np.where(base > CORE_KNEE, CORE_KNEE + (base - CORE_KNEE) * (1 - k * over ** 0.7), base)
     ratio = newbase * detail ** (1 + k) / L
@@ -107,10 +123,13 @@ def compress_core(g, k):
 
 
 def star_layer(stars, gamma, star_strength, erode=0):
-    s = stars.copy()
-    for c in range(3):
-        for _ in range(erode):
-            s[..., c] = ndi.grey_erosion(s[..., c], size=(3, 3))
+    if erode > 0:
+        s = stars.copy()
+        for c in range(3):
+            for _ in range(erode):
+                s[..., c] = ndi.grey_erosion(s[..., c], size=(3, 3))
+    else:
+        s = stars
     return s ** gamma * star_strength
 
 
@@ -204,13 +223,16 @@ def aspect_box(width: int, height: int, aspect: tuple[int, int], center: tuple[i
     clamped to the image. Integer maths: the limiting side is used in full, the other is
     floor(side * ratio); the origin is centre - size // 2. ``scale`` < 1 shrinks that box
     (for a target that is small in the frame)."""
+    if not (0 < scale <= 1.0):
+        raise ValueError(f"crop_scale should be between 0 and 1, got {scale!r}")
     aw, ah = aspect
     if width * ah <= height * aw:          # width is the limiting side
         w, h = width, width * ah // aw
     else:
         w, h = height * aw // ah, height
     if scale != 1.0:
-        w, h = max(1, int(w * scale)), max(1, int(h * scale))
+        w, h = int(w * scale), int(h * scale)
+    w, h = max(1, min(w, width)), max(1, min(h, height))
     cx, cy = center
     x0 = min(max(cx - w // 2, 0), width - w)
     y0 = min(max(cy - h // 2, 0), height - h)
@@ -237,11 +259,17 @@ def keep_stars(orig, p: FinishParams):
 
 
 def recombine(orig, sl, p: FinishParams, log=print):
+    if p.stars not in ("reduce", "keep"):
+        raise ValueError(f'stars should be "reduce" or "keep", got {p.stars!r}')
     if p.stars == "keep":
         out, gm = keep_stars(orig, p)
         if p.neutral:
             out = neutralize(out, gm, log)
         return _crop_out(out, orig, p, log, "stretched")
+    if sl is None:
+        raise ValueError('starless image is required when stars == "reduce"')
+    if orig.shape != sl.shape:
+        raise ValueError(f"stretched image ({orig.shape}) and starless image ({sl.shape}) must have the same shape")
     stars = unscreen(orig, sl)
 
     g = np.clip((sl - p.black) / (1 - p.black), 0, 1)
@@ -295,7 +323,7 @@ def _crop_out(out, ref, p: FinishParams, log, ref_name: str):
     if box:
         H, W = out.shape[:2]
         x, y, w, h = box
-        if x + w > W or y + h > H:
+        if x < 0 or y < 0 or w <= 0 or h <= 0 or x + w > W or y + h > H:
             raise ValueError(f"crop {x},{y},{w},{h} does not fit in the {W}x{H} image")
         out = crop(out, box)
     return out
@@ -316,12 +344,14 @@ _LMS = np.array([[0.4122214708, 0.5363325363, 0.0514459929],
 _LAB = np.array([[0.2104542553, 0.7936177850, -0.0040720468],
                  [1.9779984951, -2.4285922050, 0.4505937099],
                  [0.0259040371, 0.7827717662, -0.8086757660]])
+_LMS_INV = np.linalg.inv(_LMS)
+_LAB_INV = np.linalg.inv(_LAB)
 PURPLE_HUE, PURPLE_HALF_WIDTH, BLUE_HUE = 325.0, 35.0, 275.0     # Oklab hue angles, degrees
 CORE_L0, CORE_L1 = 0.5, 0.8                                       # Oklab lightness ramp for core_white
 
 
 def _srgb_to_linear(c):
-    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    return np.where(c <= 0.04045, c / 12.92, ((np.maximum(c, 0.0) + 0.055) / 1.055) ** 2.4)
 
 
 def _linear_to_srgb(c):
@@ -338,23 +368,45 @@ def recolour(img, blue_shift=0.0, core_white=0.0):
     Both 0 returns img unchanged."""
     if blue_shift == 0 and core_white == 0:
         return img
-    lab = np.cbrt(np.clip(_srgb_to_linear(img.astype(np.float64)), 0, None) @ _LMS.T) @ _LAB.T
-    L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
-    C = np.hypot(a, b)
-    h = np.degrees(np.arctan2(b, a)) % 360
-    w = np.clip(1 - np.abs(h - PURPLE_HUE) / PURPLE_HALF_WIDTH, 0, 1) * blue_shift
-    h = h + w * (((BLUE_HUE - h + 180) % 360) - 180)
-    t = np.clip((L - CORE_L0) / (CORE_L1 - CORE_L0), 0, 1)
-    C = C * (1 - core_white * t * t * (3 - 2 * t))
-    lab = np.stack([L, C * np.cos(np.radians(h)), C * np.sin(np.radians(h))], -1)
-    lin = (lab @ np.linalg.inv(_LAB).T) ** 3 @ np.linalg.inv(_LMS).T
-    return np.clip(_linear_to_srgb(np.clip(lin, 0, 1)), 0, 1).astype(np.float32)
+    # Process in row chunks to keep float64 precision without holding multi-GB full-frame intermediates.
+    out = np.empty(img.shape, dtype=np.float32)
+    step = 512
+    for y0 in range(0, img.shape[0], step):
+        chunk = img[y0:y0 + step]
+        lab = np.cbrt(np.clip(_srgb_to_linear(chunk.astype(np.float64)), 0, None) @ _LMS.T) @ _LAB.T
+        L, a, b = lab[..., 0], lab[..., 1], lab[..., 2]
+        C = np.hypot(a, b)
+        h = np.degrees(np.arctan2(b, a)) % 360
+        dh = np.abs(((h - PURPLE_HUE + 180) % 360) - 180)
+        w = np.clip(1 - dh / PURPLE_HALF_WIDTH, 0, 1) * blue_shift
+        h = h + w * (((BLUE_HUE - h + 180) % 360) - 180)
+        t = np.clip((L - CORE_L0) / (CORE_L1 - CORE_L0), 0, 1)
+        C = C * (1 - core_white * t * t * (3 - 2 * t))
+        lab = np.stack([L, C * np.cos(np.radians(h)), C * np.sin(np.radians(h))], -1)
+        lin = (lab @ _LAB_INV.T) ** 3 @ _LMS_INV.T
+        out[y0:y0 + step] = np.clip(_linear_to_srgb(np.clip(lin, 0, 1)), 0, 1).astype(np.float32)
+    return out
+
+
+def _atomic_path(dst: Path) -> Path:
+    fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=dst.name + ".", suffix=".tmp")
+    os.close(fd)
+    return Path(tmp)
 
 
 def save(out, base: Path, log=print):
     check_finite(out)
-    tifffile.imwrite(str(base) + ".tif", (out * 65535 + 0.5).astype(np.uint16), photometric="rgb")
-    Image.fromarray((out * 255 + 0.5).astype(np.uint8)).save(str(base) + ".jpg", quality=95)
+    out = np.clip(out, 0.0, 1.0)
+    tif_dst, jpg_dst = Path(str(base) + ".tif"), Path(str(base) + ".jpg")
+    tif_tmp, jpg_tmp = _atomic_path(tif_dst), _atomic_path(jpg_dst)
+    try:
+        tifffile.imwrite(tif_tmp, (out * 65535 + 0.5).astype(np.uint16), photometric="rgb")
+        Image.fromarray((out * 255 + 0.5).astype(np.uint8)).save(jpg_tmp, format="JPEG", quality=95)
+        os.replace(tif_tmp, tif_dst)
+        os.replace(jpg_tmp, jpg_dst)
+    finally:
+        tif_tmp.unlink(missing_ok=True)
+        jpg_tmp.unlink(missing_ok=True)
     log(f"saved {base}.tif/.jpg {out.shape}")
 
 
