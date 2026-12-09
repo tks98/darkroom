@@ -8,7 +8,7 @@ import time
 from collections import namedtuple
 from pathlib import Path
 
-from . import __version__, config, doctor, gaia_xp, get_starnet, installer, stages, tools, toolset
+from . import __version__, config, doctor, gaia_xp, get_starnet, installer, plan, stages, tools, toolset
 from .finish import FinishParams, parse_aspect, parse_center, parse_crop
 
 def env_help() -> str:
@@ -440,6 +440,7 @@ def build_parser() -> argparse.ArgumentParser:
     get_starnet.add_parser(sp)
     installer.add_parser(sp)
     gaia_xp.add_parser(sp)
+    plan.add_parser(sp)
     p = sp.add_parser("fetch-models", help="make GraXpert download its AI denoise model 3.0.2",
                       description="make GraXpert download its AI denoise model 3.0.2",
                       epilog=FETCH_MODELS_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -948,7 +949,7 @@ def main(argv=None) -> int:
     if a.cmd == "doctor":  # reports only: no work dir is created, and its exit code is the result
         return a.func(a)
     try:
-        if a.cmd in ("get-starnet", "fetch-models", "setup", "catalog"):
+        if a.cmd in ("get-starnet", "fetch-models", "setup", "catalog", "plan"):
             return a.func(a)
         _dispatch(a)
     except tools.StageError as e:

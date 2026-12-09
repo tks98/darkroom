@@ -37,3 +37,6 @@ runs/
 # README images are committed on purpose
 !docs/images/*.jpg
 !docs/images/*.png
+
+# QR codes from `darkroom plan qr` (the plan file is the record)
+plans/*.png

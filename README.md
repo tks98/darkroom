@@ -55,6 +55,7 @@ darkroom run  --work m31
 - [Configuration](docs/configuration.md): every setting and its default
 - [Tuning the look](docs/tuning.md): framing, stars, colour, cropping, the looks, comparing variants
 - [How it works](docs/pipeline.md): each stage, and what to check after it
+- [Planning a night](docs/planning.md): Seestar plans as files, and the QR code the app imports
 - [Troubleshooting](docs/troubleshooting.md)
 - [Glossary](docs/glossary.md)
 - [Gallery](docs/gallery.md): M31, M42 and M13
