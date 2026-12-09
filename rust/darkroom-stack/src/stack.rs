@@ -1,18 +1,35 @@
 //! Streaming strip-based stacking orchestrator (Metal GPU on macOS, Rayon CPU fallback).
-//! Writes zero intermediate FITS files to disk.
+//! Stores calibrated CFA frames in IEEE 754 f16 (2 B/px) for 2x denser RAM/GPU usage and
+//! writes zero intermediate FITS files to disk.
 
 use std::path::PathBuf;
 use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::calib::{debayer_mhc_pixel, BayerPattern, CalibrationContext};
+use crate::calib::{debayer_mhc_pixel_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
 use crate::fits::{read_fits, write_rgb_f32_fits, FitsHeader};
 use crate::register::{
     choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame, Canvas,
     Framing, Homography, RefIndex, Registration,
 };
 use crate::stars::{analyze_cfa, FrameMetrics};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Interp {
+    Bilinear = 0,
+    Bicubic = 1,
+}
+
+impl Interp {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "bilinear" | "linear" => Some(Self::Bilinear),
+            "bicubic" | "cubic" => Some(Self::Bicubic),
+            _ => None,
+        }
+    }
+}
 
 pub struct StackConfig {
     pub subs: Vec<PathBuf>,
@@ -22,6 +39,7 @@ pub struct StackConfig {
     pub flat: Option<PathBuf>,
     pub bayer_override: Option<BayerPattern>,
     pub framing: Framing,
+    pub interp: Interp,
     pub keep_fwhm: f64,
     pub keep_round: f64,
     pub keep_bkg: f64,
@@ -70,12 +88,96 @@ impl StackSummary {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn cpu_stack_strip(
-    frames_cfa: &[&[f32]],
+#[inline]
+fn catmull_rom_weights(t: f32) -> [f32; 4] {
+    let t2 = t * t;
+    let t3 = t2 * t;
+    [
+        -0.5 * t3 + t2 - 0.5 * t,
+        1.5 * t3 - 2.5 * t2 + 1.0,
+        -1.5 * t3 + 2.0 * t2 + 0.5 * t,
+        0.5 * t3 - 0.5 * t2,
+    ]
+}
+
+#[inline]
+fn sample_warped_pixel(
+    cfa: &[u16],
+    sx: f64,
+    sy: f64,
     src_w: usize,
     src_h: usize,
     bayer: BayerPattern,
+    interp: Interp,
+) -> [f32; 3] {
+    let x0 = sx.floor() as isize;
+    let y0 = sy.floor() as isize;
+    let fx = (sx - x0 as f64) as f32;
+    let fy = (sy - y0 as f64) as f32;
+
+    match interp {
+        Interp::Bilinear => {
+            let ux0 = x0 as usize;
+            let uy0 = y0 as usize;
+            let ux1 = (ux0 + 1).min(src_w - 1);
+            let uy1 = (uy0 + 1).min(src_h - 1);
+            let c00 = debayer_mhc_pixel_f16(cfa, ux0, uy0, src_w, src_h, bayer);
+            let c10 = debayer_mhc_pixel_f16(cfa, ux1, uy0, src_w, src_h, bayer);
+            let c01 = debayer_mhc_pixel_f16(cfa, ux0, uy1, src_w, src_h, bayer);
+            let c11 = debayer_mhc_pixel_f16(cfa, ux1, uy1, src_w, src_h, bayer);
+            let mut rgb = [0.0f32; 3];
+            for ch in 0..3 {
+                let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
+                let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
+                rgb[ch] = top * (1.0 - fy) + bot * fy;
+            }
+            rgb
+        }
+        Interp::Bicubic => {
+            let wx = catmull_rom_weights(fx);
+            let wy = catmull_rom_weights(fy);
+            let mut acc = [0.0f32; 3];
+            let mut c_min = [f32::INFINITY; 3];
+            let mut c_max = [f32::NEG_INFINITY; 3];
+            for j in 0..4isize {
+                let sy_i = (y0 + j - 1).clamp(0, (src_h - 1) as isize) as usize;
+                let mut row_acc = [0.0f32; 3];
+                for i in 0..4isize {
+                    let sx_i = (x0 + i - 1).clamp(0, (src_w - 1) as isize) as usize;
+                    let s = debayer_mhc_pixel_f16(cfa, sx_i, sy_i, src_w, src_h, bayer);
+                    if (i == 1 || i == 2) && (j == 1 || j == 2) {
+                        for ch in 0..3 {
+                            c_min[ch] = c_min[ch].min(s[ch]);
+                            c_max[ch] = c_max[ch].max(s[ch]);
+                        }
+                    }
+                    let wxi = wx[i as usize];
+                    for ch in 0..3 {
+                        row_acc[ch] += s[ch] * wxi;
+                    }
+                }
+                let wyj = wy[j as usize];
+                for ch in 0..3 {
+                    acc[ch] += row_acc[ch] * wyj;
+                }
+            }
+            let mut rgb = [0.0f32; 3];
+            for ch in 0..3 {
+                let hi = (c_max[ch] * 1.25).max(c_max[ch]);
+                rgb[ch] = acc[ch].clamp(c_min[ch], hi);
+            }
+            rgb
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cpu_stack_strip(
+    frames_cfa: &[&[u16]],
+    src_w: usize,
+    src_h: usize,
+    bayer: BayerPattern,
+    interp: Interp,
     canvas: Canvas,
     y0: usize,
     homographies: &[Homography],
@@ -119,25 +221,17 @@ fn cpu_stack_strip(
                     if sx < 0.0 || sy < 0.0 || sx > wf || sy > hf {
                         continue;
                     }
-                    let x0 = sx.floor() as usize;
-                    let y_0 = sy.floor() as usize;
-                    let x1 = (x0 + 1).min(src_w - 1);
-                    let y1 = (y_0 + 1).min(src_h - 1);
-                    let fx = (sx - x0 as f64) as f32;
-                    let fy = (sy - y_0 as f64) as f32;
-
-                    let cfa = frames_cfa[f];
-                    let c00 = debayer_mhc_pixel(cfa, x0, y_0, src_w, src_h, bayer);
-                    let c10 = debayer_mhc_pixel(cfa, x1, y_0, src_w, src_h, bayer);
-                    let c01 = debayer_mhc_pixel(cfa, x0, y1, src_w, src_h, bayer);
-                    let c11 = debayer_mhc_pixel(cfa, x1, y1, src_w, src_h, bayer);
-
-                    let mut rgb = [0.0f32; 3];
+                    let mut rgb = sample_warped_pixel(
+                        frames_cfa[f],
+                        sx,
+                        sy,
+                        src_w,
+                        src_h,
+                        bayer,
+                        interp,
+                    );
                     for ch in 0..3 {
-                        let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
-                        let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
-                        let v = top * (1.0 - fy) + bot * fy;
-                        rgb[ch] = v * scales[f][ch] + offsets[f][ch];
+                        rgb[ch] = rgb[ch] * scales[f][ch] + offsets[f][ch];
                     }
                     vals_r.push(rgb[0]);
                     vals_g.push(rgb[1]);
@@ -159,6 +253,7 @@ fn cpu_stack_all_streaming<F>(
     src_w: usize,
     src_h: usize,
     bayer: BayerPattern,
+    interp: Interp,
     canvas: Canvas,
     max_strip_h: usize,
     homographies: &[Homography],
@@ -172,7 +267,7 @@ fn cpu_stack_all_streaming<F>(
     out_b: &mut [f32],
 ) -> Result<(), String>
 where
-    F: FnMut(usize) -> Result<Vec<f32>, String>,
+    F: FnMut(usize) -> Result<Vec<u16>, String>,
 {
     let out_w = canvas.width;
     let wf = (src_w - 1) as f64;
@@ -206,22 +301,10 @@ where
                             row[gx] = [0.0; 4];
                             continue;
                         }
-                        let x0 = sx.floor() as usize;
-                        let y_0 = sy.floor() as usize;
-                        let x1 = (x0 + 1).min(src_w - 1);
-                        let y1 = (y_0 + 1).min(src_h - 1);
-                        let fx = (sx - x0 as f64) as f32;
-                        let fy = (sy - y_0 as f64) as f32;
-                        let c00 = debayer_mhc_pixel(&cfa, x0, y_0, src_w, src_h, bayer);
-                        let c10 = debayer_mhc_pixel(&cfa, x1, y_0, src_w, src_h, bayer);
-                        let c01 = debayer_mhc_pixel(&cfa, x0, y1, src_w, src_h, bayer);
-                        let c11 = debayer_mhc_pixel(&cfa, x1, y1, src_w, src_h, bayer);
-                        let mut rgb = [0.0f32; 3];
+                        let mut rgb =
+                            sample_warped_pixel(&cfa, sx, sy, src_w, src_h, bayer, interp);
                         for ch in 0..3 {
-                            let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
-                            let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
-                            let v = top * (1.0 - fy) + bot * fy;
-                            rgb[ch] = v * sc[ch] + off[ch];
+                            rgb[ch] = rgb[ch] * sc[ch] + off[ch];
                         }
                         row[gx] = [rgb[0], rgb[1], rgb[2], 1.0];
                     }
@@ -260,7 +343,12 @@ where
     Ok(())
 }
 
-pub fn winsorized_weighted_mean(vals: &[f32], weights: &[f32], sigma_low: f32, sigma_high: f32) -> f32 {
+pub fn winsorized_weighted_mean(
+    vals: &[f32],
+    weights: &[f32],
+    sigma_low: f32,
+    sigma_high: f32,
+) -> f32 {
     let n = vals.len();
     if n == 0 {
         return 0.0;
@@ -274,7 +362,6 @@ pub fn winsorized_weighted_mean(vals: &[f32], weights: &[f32], sigma_low: f32, s
         }
         return if wsum > 0.0 { vsum / wsum } else { 0.0 };
     }
-    // Welford online mean/variance
     let mut center = 0.0f32;
     let mut m2 = 0.0f32;
     for (k, &v) in vals.iter().enumerate() {
@@ -327,7 +414,6 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
         return Err("no sub-frames to stack".to_string());
     }
 
-    // Inspect first frame for dimensions, Bayer pattern, and header metadata
     let first = read_fits(&cfg.subs[0])?;
     if first.header.channels != 1 {
         return Err(format!(
@@ -358,29 +444,33 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
     };
     let cal = CalibrationContext::new(src_w, src_h, bayer, dark, bias, flat, cfg.cc_sigma)?;
     println!(
-        "darkroom-stack: {} subs ({}x{}, Bayer {:?}, {} dark hot/cold px fixed)",
+        "darkroom-stack: {} subs ({}x{}, Bayer {:?}, {:?}, {} dark hot/cold px fixed)",
         cfg.subs.len(),
         src_w,
         src_h,
         bayer,
+        cfg.interp,
         cal.bad_pixels.len()
     );
 
-    // Check whether all calibrated CFA frames fit in our RAM budget so we only read disk ONCE
-    let frame_bytes = src_w * src_h * std::mem::size_of::<f32>();
-    let cache_in_ram = cfg.subs.len().saturating_mul(frame_bytes) <= cfg.ram_budget_bytes;
+    // Calibrated CFA frames are cached as IEEE 754 f16 (2 B/px), halving RAM/GPU footprint
+    let frame_bytes_f16 = src_w * src_h * std::mem::size_of::<u16>();
+    let cache_in_ram = cfg.subs.len().saturating_mul(frame_bytes_f16) <= cfg.ram_budget_bytes;
     println!(
         "pass 1: calibrating & surveying {} subs ({})...",
         cfg.subs.len(),
         if cache_in_ram {
-            format!("caching {:.2} GB CFA in RAM, 0 B temp disk", (cfg.subs.len() * frame_bytes) as f64 / 1e9)
+            format!(
+                "caching {:.2} GB f16 CFA in RAM, 0 B temp disk",
+                (cfg.subs.len() * frame_bytes_f16) as f64 / 1e9
+            )
         } else {
             "streaming from disk, 0 B temp disk".to_string()
         }
     );
 
     let t1 = Instant::now();
-    let pass1: Result<Vec<(FrameMetrics, Option<Vec<f32>>)>, String> = cfg
+    let pass1: Result<Vec<(FrameMetrics, Option<Vec<u16>>)>, String> = cfg
         .subs
         .par_iter()
         .map(|path| {
@@ -398,12 +488,17 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
             }
             cal.calibrate_cfa(&mut img.data);
             let m = analyze_cfa(&img.data, src_w, src_h, bayer, 200);
-            Ok((m, if cache_in_ram { Some(img.data) } else { None }))
+            let packed = if cache_in_ram {
+                Some(pack_cfa_f16(&img.data))
+            } else {
+                None
+            };
+            Ok((m, packed))
         })
         .collect();
     let pass1 = pass1?;
     let mut metrics: Vec<FrameMetrics> = Vec::with_capacity(pass1.len());
-    let mut cached_cfas: Vec<Option<Vec<f32>>> = Vec::with_capacity(pass1.len());
+    let mut cached_cfas: Vec<Option<Vec<u16>>> = Vec::with_capacity(pass1.len());
     for (m, cfa) in pass1 {
         metrics.push(m);
         cached_cfas.push(cfa);
@@ -510,9 +605,9 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
         weights.push(w);
     }
 
-    // Decide whether the kept frames fit in RAM (single upload, zero disk re-reads) or stream per strip.
-    let kept_fit_in_ram = kept.len().saturating_mul(frame_bytes) <= cfg.ram_budget_bytes;
-    let kept_cfas_owned: Option<Vec<Vec<f32>>> = if cache_in_ram {
+    // Decide whether the kept f16 frames fit in RAM budget (single upload) or stream per strip
+    let kept_fit_in_ram = kept.len().saturating_mul(frame_bytes_f16) <= cfg.ram_budget_bytes;
+    let kept_cfas_owned: Option<Vec<Vec<u16>>> = if cache_in_ram {
         Some(
             kept.iter()
                 .map(|&i| cached_cfas[i].take().unwrap())
@@ -524,7 +619,7 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
                 .map(|&i| {
                     let mut img = read_fits(&cfg.subs[i])?;
                     cal.calibrate_cfa(&mut img.data);
-                    Ok(img.data)
+                    Ok(pack_cfa_f16(&img.data))
                 })
                 .collect::<Result<Vec<_>, String>>()?,
         )
@@ -533,7 +628,6 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
     };
     let streaming = kept_cfas_owned.is_none();
 
-    // Initialize Metal GPU backend unless --cpu
     #[cfg(target_os = "macos")]
     let metal = if cfg.force_cpu {
         None
@@ -563,15 +657,17 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
         }
     };
 
-    // Strip size so GPU/streaming strip buffer stays <= 256 MB
-    let max_strip_bytes: usize = 256 * 1024 * 1024;
+    // Strip size: 512 MB max float4 strip buffer
+    let max_strip_bytes: usize = 512 * 1024 * 1024;
     let bytes_per_row = kept.len() * canvas.width * 4 * std::mem::size_of::<f32>();
     let strip_h = (max_strip_bytes / bytes_per_row.max(1)).clamp(16, canvas.height);
 
     println!(
-        "stack: {} backend ({}), strip height {} px ({} strips), rej w {:.1} {:.1}...",
+        "stack: {} backend ({}, {:?}, {:.2} GB f16), strip height {} px ({} strips), rej w {:.1} {:.1}...",
         backend_label,
         if streaming { "streaming" } else { "RAM-cached" },
+        cfg.interp,
+        (kept.len() * frame_bytes_f16) as f64 / 1e9,
         strip_h,
         (canvas.height + strip_h - 1) / strip_h,
         cfg.sigma_low,
@@ -593,6 +689,7 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
                 src_w,
                 src_h,
                 bayer,
+                cfg.interp,
                 canvas,
                 strip_h,
                 &homographies,
@@ -611,11 +708,12 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
                 |f| {
                     let mut img = read_fits(&cfg.subs[kept[f]])?;
                     cal.calibrate_cfa(&mut img.data);
-                    Ok(img.data)
+                    Ok(pack_cfa_f16(&img.data))
                 },
                 src_w,
                 src_h,
                 bayer,
+                cfg.interp,
                 canvas,
                 strip_h,
                 &homographies,
@@ -631,7 +729,7 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
         }
         handled_by_metal = true;
     } else if let Some(cfas) = kept_cfas_owned {
-        let cfa_refs: Vec<&[f32]> = cfas.iter().map(|v| v.as_slice()).collect();
+        let cfa_refs: Vec<&[u16]> = cfas.iter().map(|v| v.as_slice()).collect();
         let mut y0 = 0usize;
         while y0 < canvas.height {
             let sh = strip_h.min(canvas.height - y0);
@@ -642,6 +740,7 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
                 src_w,
                 src_h,
                 bayer,
+                cfg.interp,
                 canvas,
                 y0,
                 &homographies,
@@ -662,7 +761,7 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
     if !handled_by_metal {
         #[cfg(not(target_os = "macos"))]
         if let Some(cfas) = kept_cfas_owned {
-            let cfa_refs: Vec<&[f32]> = cfas.iter().map(|v| v.as_slice()).collect();
+            let cfa_refs: Vec<&[u16]> = cfas.iter().map(|v| v.as_slice()).collect();
             let mut y0 = 0usize;
             while y0 < canvas.height {
                 let sh = strip_h.min(canvas.height - y0);
@@ -673,6 +772,7 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
                     src_w,
                     src_h,
                     bayer,
+                    cfg.interp,
                     canvas,
                     y0,
                     &homographies,
@@ -695,11 +795,12 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
                 |f| {
                     let mut img = read_fits(&cfg.subs[kept[f]])?;
                     cal.calibrate_cfa(&mut img.data);
-                    Ok(img.data)
+                    Ok(pack_cfa_f16(&img.data))
                 },
                 src_w,
                 src_h,
                 bayer,
+                cfg.interp,
                 canvas,
                 strip_h,
                 &homographies,
@@ -715,7 +816,6 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
         }
     }
 
-    // Output normalization (-output_norm): normalize final stack to [0, 1] if any pixel exceeds 1.0
     let max_val = out_r
         .par_iter()
         .chain(out_g.par_iter())
@@ -737,10 +837,11 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
     let history = vec![
         format!("darkroom-stack ({backend_label})"),
         format!(
-            "stacked {} of {} frames, framing {:?}, rej w {:.1} {:.1}",
+            "stacked {} of {} frames, framing {:?}, interp {:?}, rej w {:.1} {:.1}",
             kept.len(),
             cfg.subs.len(),
             cfg.framing,
+            cfg.interp,
             cfg.sigma_low,
             cfg.sigma_high
         ),

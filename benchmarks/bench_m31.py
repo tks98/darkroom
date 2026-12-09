@@ -466,6 +466,8 @@ def _run_rust_stack(
         str(out_fit),
         "--framing",
         args.framing,
+        "--interp",
+        args.interp,
         "--keep-fwhm",
         str(args.keep_fwhm),
         "--keep-round",
@@ -646,11 +648,12 @@ def build_parser() -> argparse.ArgumentParser:
     ps.add_argument("--flat", default=None, help="Master flat FITS")
     ps.add_argument("--bayer", default=None, help="Bayer pattern override (RGGB/GRBG/GBRG/BGGR)")
     ps.add_argument("--framing", default="min", choices=["min", "cog", "max"])
+    ps.add_argument("--interp", default="bicubic", choices=["bicubic", "bilinear"])
     ps.add_argument("--keep-fwhm", type=float, default=90.0)
     ps.add_argument("--keep-round", type=float, default=90.0)
     ps.add_argument("--keep-bkg", type=float, default=100.0)
     ps.add_argument("--keep-stars", type=float, default=100.0)
-    ps.add_argument("--ram-gb", type=float, default=4.0)
+    ps.add_argument("--ram-gb", type=float, default=12.0)
     ps.add_argument("--rust-bin", default=str(DEFAULT_RUST_BIN))
     ps.add_argument("--siril-stack", default=None, help="Existing Siril stack.fit to compare against")
     ps.add_argument("--run-siril", action="store_true", help="Also run & time Siril from scratch")

@@ -1,5 +1,134 @@
 //! Calibration (dark/bias/flat), dark hot/cold pixel cosmetic correction (-cc=dark 3 3),
-//! and Malvar-He-Cutler 5x5 CFA debayering.
+//! Malvar-He-Cutler 5x5 CFA debayering, and pure-Rust IEEE 754 binary16 (f16) packing.
+
+/// Convert an `f32` to IEEE 754 binary16 (`u16`), rounding to nearest-even and clamping
+/// finite overflow to `±65504.0` (matches Apple Metal `half` natively).
+#[inline]
+pub fn f32_to_f16(v: f32) -> u16 {
+    let bits = v.to_bits();
+    let sign = ((bits >> 16) & 0x8000) as u16;
+    let exp = ((bits >> 23) & 0xFF) as i32;
+    let mant = bits & 0x007F_FFFF;
+
+    if exp == 0xFF {
+        return if mant != 0 { 0 } else { sign | 0x7BFF };
+    }
+    let half_exp = exp - 127 + 15;
+    if half_exp >= 31 {
+        return sign | 0x7BFF;
+    }
+    if half_exp <= 0 {
+        if half_exp < -10 {
+            return sign;
+        }
+        let m = mant | 0x0080_0000;
+        let shift = (14 - half_exp) as u32;
+        let round_bit = 1u32 << (shift - 1);
+        let sticky = m & (round_bit - 1);
+        let mut h_mant = m >> shift;
+        if (m & round_bit) != 0 && (sticky != 0 || (h_mant & 1) != 0) {
+            h_mant += 1;
+        }
+        return sign | (h_mant as u16);
+    }
+    let round = mant + 0x0000_0FFF + ((mant >> 13) & 1);
+    if (round & 0x0080_0000) != 0 {
+        let next_exp = half_exp + 1;
+        if next_exp >= 31 {
+            return sign | 0x7BFF;
+        }
+        return sign | ((next_exp as u16) << 10);
+    }
+    sign | ((half_exp as u16) << 10) | ((round >> 13) as u16)
+}
+
+/// Convert an IEEE 754 binary16 (`u16`) back to `f32`.
+#[inline]
+pub fn f16_to_f32(h: u16) -> f32 {
+    let sign = ((h & 0x8000) as u32) << 16;
+    let exp = ((h >> 10) & 0x1F) as u32;
+    let mant = (h & 0x03FF) as u32;
+    if exp == 0 {
+        if mant == 0 {
+            return f32::from_bits(sign);
+        }
+        let mut m = mant;
+        let mut e = 127 - 14;
+        while (m & 0x0400) == 0 {
+            m <<= 1;
+            e -= 1;
+        }
+        m &= 0x03FF;
+        return f32::from_bits(sign | (e << 23) | (m << 13));
+    }
+    if exp == 31 {
+        return f32::from_bits(sign | 0x7F80_0000 | (mant << 13));
+    }
+    f32::from_bits(sign | ((exp + 127 - 15) << 23) | (mant << 13))
+}
+
+pub fn pack_cfa_f16(cfa: &[f32]) -> Vec<u16> {
+    cfa.iter().map(|&v| f32_to_f16(v)).collect()
+}
+
+/// Malvar-He-Cutler 5x5 debayering directly from a packed `f16` CFA buffer (for CPU path).
+#[inline]
+pub fn debayer_mhc_pixel_f16(
+    cfa: &[u16],
+    x: usize,
+    y: usize,
+    w: usize,
+    h: usize,
+    bayer: BayerPattern,
+) -> [f32; 3] {
+    let at = |ix: isize, iy: isize| -> f32 {
+        let cx = ix.clamp(0, (w - 1) as isize) as usize;
+        let cy = iy.clamp(0, (h - 1) as isize) as usize;
+        f16_to_f32(cfa[cy * w + cx])
+    };
+    let ix = x as isize;
+    let iy = y as isize;
+    let c = at(ix, iy);
+    let n1 = at(ix, iy - 1);
+    let s1 = at(ix, iy + 1);
+    let w1 = at(ix - 1, iy);
+    let e1 = at(ix + 1, iy);
+    let n2 = at(ix, iy - 2);
+    let s2 = at(ix, iy + 2);
+    let w2 = at(ix - 2, iy);
+    let e2 = at(ix + 2, iy);
+    let nw = at(ix - 1, iy - 1);
+    let ne = at(ix + 1, iy - 1);
+    let sw = at(ix - 1, iy + 1);
+    let se = at(ix + 1, iy + 1);
+
+    match bayer.color(x, y) {
+        0 => {
+            let g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
+            let b = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
+            [c, g, b]
+        }
+        2 => {
+            let g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
+            let r = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
+            [r, g, c]
+        }
+        _ => {
+            let r_on_row = bayer.color(x + 1, y) == 0;
+            let h_val =
+                (5.0 * c + 4.0 * (w1 + e1) - (nw + ne + sw + se + w2 + e2) + 0.5 * (n2 + s2))
+                    * 0.125;
+            let v_val =
+                (5.0 * c + 4.0 * (n1 + s1) - (nw + ne + sw + se + n2 + s2) + 0.5 * (w2 + e2))
+                    * 0.125;
+            if r_on_row {
+                [h_val, c, v_val]
+            } else {
+                [v_val, c, h_val]
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BayerPattern {
@@ -224,56 +353,6 @@ impl CalibrationContext {
             }
             for (idx, rep) in replacements {
                 cfa[idx] = rep;
-            }
-        }
-    }
-}
-
-#[inline]
-fn sample_cfa(src: &[f32], x: isize, y: isize, w: usize, h: usize) -> f32 {
-    let cx = x.clamp(0, (w as isize) - 1) as usize;
-    let cy = y.clamp(0, (h as isize) - 1) as usize;
-    src[cy * w + cx]
-}
-
-/// CPU Malvar-He-Cutler 5x5 demosaicing at integer `(x, y)` (matches `shaders/stack.metal`).
-#[inline]
-pub fn debayer_mhc_pixel(src: &[f32], x: usize, y: usize, w: usize, h: usize, bayer: BayerPattern) -> [f32; 3] {
-    let xi = x as isize;
-    let yi = y as isize;
-    let c = sample_cfa(src, xi, yi, w, h);
-    let n1 = sample_cfa(src, xi, yi - 1, w, h);
-    let s1 = sample_cfa(src, xi, yi + 1, w, h);
-    let w1 = sample_cfa(src, xi - 1, yi, w, h);
-    let e1 = sample_cfa(src, xi + 1, yi, w, h);
-    let n2 = sample_cfa(src, xi, yi - 2, w, h);
-    let s2 = sample_cfa(src, xi, yi + 2, w, h);
-    let w2 = sample_cfa(src, xi - 2, yi, w, h);
-    let e2 = sample_cfa(src, xi + 2, yi, w, h);
-    let nw = sample_cfa(src, xi - 1, yi - 1, w, h);
-    let ne = sample_cfa(src, xi + 1, yi - 1, w, h);
-    let sw = sample_cfa(src, xi - 1, yi + 1, w, h);
-    let se = sample_cfa(src, xi + 1, yi + 1, w, h);
-
-    match bayer.color(x, y) {
-        0 => {
-            let g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
-            let b = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
-            [c, g, b]
-        }
-        2 => {
-            let g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
-            let r = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
-            [r, g, c]
-        }
-        _ => {
-            let r_on_row = bayer.color(x + 1, y) == 0;
-            let h_val = (5.0 * c + 4.0 * (w1 + e1) - (nw + ne + sw + se + w2 + e2) + 0.5 * (n2 + s2)) * 0.125;
-            let v_val = (5.0 * c + 4.0 * (n1 + s1) - (nw + ne + sw + se + n2 + s2) + 0.5 * (w2 + e2)) * 0.125;
-            if r_on_row {
-                [h_val, c, v_val]
-            } else {
-                [v_val, c, h_val]
             }
         }
     }

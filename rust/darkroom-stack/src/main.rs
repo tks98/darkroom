@@ -14,7 +14,7 @@ use std::process;
 
 use calib::BayerPattern;
 use register::Framing;
-use stack::{run_stack, StackConfig};
+use stack::{run_stack, Interp, StackConfig};
 
 fn usage() {
     eprintln!(
@@ -29,6 +29,7 @@ fn usage() {
            --sub-glob PATTERN  filename pattern for subs (default: Light_*.fit, fallback: all FITS)\n\
            --bayer PATTERN     override Bayer pattern: RGGB | GRBG | GBRG | BGGR\n\
            --framing MODE      min | cog | max (default: min)\n\
+           --interp MODE       bicubic | bilinear (default: bicubic)\n\
            --keep-fwhm PCT     percent kept by wFWHM (default: 90)\n\
            --keep-round PCT    percent kept by roundness (default: 90)\n\
            --keep-bkg PCT      percent kept by sky background (default: 100)\n\
@@ -36,7 +37,7 @@ fn usage() {
            --sigma-low N       Winsorized low sigma cut (default: 3.0)\n\
            --sigma-high N      Winsorized high sigma cut (default: 3.0)\n\
            --cc-sigma N        dark hot/cold pixel correction sigma, 0 = off (default: 3.0)\n\
-           --ram-gb N          RAM budget for caching calibrated CFA frames (default: 4.0)\n\
+           --ram-gb N          RAM budget for caching f16 CFA frames (default: 12.0)\n\
            --json-stats FILE   write timing and stack summary as JSON (optional)\n\
            --cpu               force Rayon CPU path instead of Apple Metal GPU"
     );
@@ -132,6 +133,7 @@ fn parse_args() -> Result<StackConfig, String> {
     let mut sub_glob = "Light_*.fit".to_string();
     let mut bayer_override: Option<BayerPattern> = None;
     let mut framing = Framing::Min;
+    let mut interp = Interp::Bicubic;
     let mut keep_fwhm = 90.0_f64;
     let mut keep_round = 90.0_f64;
     let mut keep_bkg = 100.0_f64;
@@ -139,7 +141,7 @@ fn parse_args() -> Result<StackConfig, String> {
     let mut sigma_low = 3.0_f32;
     let mut sigma_high = 3.0_f32;
     let mut cc_sigma = 3.0_f32;
-    let mut ram_gb = 4.0_f64;
+    let mut ram_gb = 12.0_f64;
     let mut json_stats: Option<PathBuf> = None;
     let mut force_cpu = false;
 
@@ -171,6 +173,11 @@ fn parse_args() -> Result<StackConfig, String> {
                 let s = next(&args, &mut i, a)?;
                 framing = Framing::parse(&s)
                     .ok_or_else(|| format!("unknown --framing {s:?} (expected min, cog, max)"))?;
+            }
+            "--interp" => {
+                let s = next(&args, &mut i, a)?;
+                interp = Interp::parse(&s)
+                    .ok_or_else(|| format!("unknown --interp {s:?} (expected bicubic, bilinear)"))?;
             }
             "--keep-fwhm" => keep_fwhm = next(&args, &mut i, a)?.parse().map_err(|_| "bad --keep-fwhm")?,
             "--keep-round" => keep_round = next(&args, &mut i, a)?.parse().map_err(|_| "bad --keep-round")?,
@@ -205,6 +212,7 @@ fn parse_args() -> Result<StackConfig, String> {
         flat,
         bayer_override,
         framing,
+        interp,
         keep_fwhm,
         keep_round,
         keep_bkg,
@@ -360,6 +368,7 @@ mod tests {
             flat: None,
             bayer_override: None,
             framing: Framing::Min,
+            interp: Interp::Bicubic,
             keep_fwhm: 100.0,
             keep_round: 100.0,
             keep_bkg: 100.0,
@@ -394,6 +403,7 @@ mod tests {
             flat: None,
             bayer_override: None,
             framing: Framing::Min,
+            interp: Interp::Bicubic,
             keep_fwhm: 100.0,
             keep_round: 100.0,
             keep_bkg: 100.0,
@@ -565,5 +575,20 @@ mod tests {
         assert_eq!((c_min.width, c_min.height), (90, 94));
         assert_eq!((c_cog.width, c_cog.height), (100, 100));
         assert_eq!((c_max.width, c_max.height), (110, 106));
+    }
+
+    #[test]
+    fn f16_roundtrip_preserves_astrophotography_range() {
+        let samples = [
+            0.0f32, 1e-6, 1e-5, 5e-5, 1e-4, 0.0025, 0.023, 0.1, 0.5, 0.999, 1.0, 1.5, 10.0, -0.01,
+        ];
+        for &v in &samples {
+            let rt = calib::f16_to_f32(calib::f32_to_f16(v));
+            let tol = (v.abs() * 1e-3).max(1e-6);
+            assert!((rt - v).abs() <= tol, "f16 roundtrip failed for {v}: got {rt}");
+        }
+        // NaN -> 0, overflow -> finite max 65504
+        assert_eq!(calib::f16_to_f32(calib::f32_to_f16(f32::NAN)), 0.0);
+        assert_eq!(calib::f16_to_f32(calib::f32_to_f16(1e9)), 65504.0);
     }
 }
