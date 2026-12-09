@@ -75,7 +75,9 @@ Colour calibration moved little (factors 0.737 / 1.000 / 0.932). The area all th
 
 ![The Orion Nebula: a pink and white cloud with dark lanes, the four Trapezium stars visible in its bright centre, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6, one night (8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so the 301 of 432 subs taken above 25° went into the folder. Below that the sky grew up to 1.7 times brighter. Siril kept 262, 2 h 11 min in total.
+ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. Siril kept 714 of the 816, 5 h 57 min in total.
+
+The second night more than doubled the integration. Against the one-night stack (262 frames, 2 h 11 min), the sky noise in the linear stack fell from 0.000175 to 0.000112, and the signal-to-noise of the bright nebula rose by 1.61 times. The square root of the frame ratio predicts 1.65. In the image, the sky is smoother and the brown dust at the edges of the frame shows more clearly. The bright nebula changed little.
 
 Nebula look, plus:
 
@@ -89,19 +91,19 @@ method = "ghs"                 # asinh blew the Trapezium region out to white
 
 [finish]
 crop = "2:3"
-core = 0.35
+core = 0.5
 mid = 0.38
-black = 0.12                   # darker sky (median about 22/255)
-sat = 1.8
+black = 0.13                   # darker sky
+sat = 2.0
 sharpen = 0.8
 sharpen_radius = 25            # local contrast on the gas structure
 ```
 
 I tuned the nebula look on dual-band mosaics. On broadband M42 its asinh stretch turned the centre into a white disc, even with `core = 0.5`. GHS kept the gas around the Trapezium and the four stars themselves, and the large-radius sharpen restored the contrast that GHS removes.
 
-The look's brighter background (`target_bg = 0.15`, against 0.10 for galaxies) is there to show faint outer gas. Much of the dark area around M42 is in fact dust. Even so, at the default denoise strength of 0.6 the sky was grainy. The data was 2 h 11 min with M42 at 25 to 42°, through far more air than M31 at the zenith.
+The look's brighter background (`target_bg = 0.15`, against 0.10 for galaxies) is there to show faint outer gas. Much of the dark area around M42 is in fact dust. On the first night's 2 h 11 min, with M42 at 25 to 42° and through far more air than M31 at the zenith, the sky was grainy.
 
-A strength of 0.9 cut the noise in a patch of empty sky by 40%, from 10.9 to 6.4 levels out of 255. It also showed dust that was lost in the grain at 0.6. But the nebula was paler. Its average colour fell from 44.9 to 37.1 (max minus min of R, G and B, out of 255).
+On that night's data, a strength of 0.9 cut the noise in a patch of empty sky by 40%, from 10.9 to 6.4 levels out of 255. It also showed dust that was lost in the grain at 0.6. But the nebula was paler. Its average colour fell from 44.9 to 37.1 (max minus min of R, G and B, out of 255).
 
 The cause was the stretch, not the smoothing. With less noise in the sky the autostretch stretched harder, which lifted the bright nebula toward white. So a blend of the two denoised images through a brightness mask before the stretch changed nothing, because the sky sets the stretch.
 
@@ -116,12 +118,12 @@ The nebula keeps the 0.6 version's colour and contrast: 44.9 and 51 before, 45.0
 
 ![The same field of M42 side by side. Left, "Seestar in-app stack (430 frames)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (262 frames)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
 
-On the left is the stack that the Seestar app built the same night from all 430 frames, including the low ones. It is resampled onto darkroom's field through its plate solution.
+This comparison is from the first night. On the left is the stack that the Seestar app built that night from all 430 frames, including the low ones. It is resampled onto darkroom's field through its plate solution.
 
 What was not fixed:
 
-- The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). The core detail above is what survives that. A proper HDR image would need a set of short exposures.
-- SPCC reported its usual "imprecise solution" warning, with 932 stars and factors 0.658 / 0.972 / 1.000.
+- The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). A second night does not change that. The core detail above is what survives it. A proper HDR image would need a set of short exposures.
+- SPCC reported its usual "imprecise solution" warning, with 934 stars and factors 0.653 / 0.959 / 1.000.
 - The bottom corners of the frame are about 12/255 brighter than the top ones. Some of that is dust below the nebula and some is a leftover gradient.
 
 ## M13, the Hercules Cluster
