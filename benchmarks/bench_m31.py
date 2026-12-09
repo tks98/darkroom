@@ -378,19 +378,24 @@ def cmd_bge(args: argparse.Namespace) -> int:
 
     # 1. Direct ONNX (CoreML/auto)
     onnx_out = out_dir / "bge_direct_onnx.fit"
+    onnx_bg = out_dir / "bge_direct_onnx_background.fit"
+    logs: list[str] = []
     t0 = time.perf_counter()
-    res_onnx = direct_bge.run(
+    direct_bge.run(
         src,
         onnx_out,
+        onnx_bg,
         smoothing=args.smoothing,
         cpu=args.cpu,
         log_path=out_dir / "bge_direct_onnx.log",
+        log=logs.append,
     )
     t_onnx = time.perf_counter() - t0
     onnx_rgb = load_rgb_fits(onnx_out)
     onnx_flat = sky_flatness(onnx_rgb)
+    backend_line = next((l for l in logs if l.startswith("bge backend:")), "bge backend: unknown")
     print(
-        f"[Direct ONNX] {t_onnx:.3f}s  provider={res_onnx['provider']}  "
+        f"[Direct ONNX] {t_onnx:.3f}s  ({backend_line})  "
         f"sky flatness σ={onnx_flat:.6f} ({src_flat / max(onnx_flat, 1e-12):.1f}x flatter)"
     )
 
@@ -404,7 +409,8 @@ def cmd_bge(args: argparse.Namespace) -> int:
             print(f"[GraXpert CLI] skipped ({exc})")
             gx_bin = None
         if gx_bin is not None:
-            cli_out = out_dir / "bge_graxpert_cli.fit"
+            cli_stem = out_dir / "bge_graxpert_cli"
+            cli_out = out_dir / "bge_graxpert_cli.fits"
             cmd = [
                 str(gx_bin),
                 "-cli",
@@ -413,7 +419,7 @@ def cmd_bge(args: argparse.Namespace) -> int:
                 "-smoothing",
                 str(args.smoothing),
                 "-output",
-                str(cli_out),
+                str(cli_stem),
                 str(src),
             ]
             t0 = time.perf_counter()
