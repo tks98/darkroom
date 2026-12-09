@@ -19,7 +19,7 @@ def disk(r):
     return x * x + y * y <= r * r
 
 
-def reduce_stars(img, amount=0.85, iters=2, radius=6, k=4.0):
+def reduce_stars(img, amount=0.85, iters=2, radius=6, k=2.3):
     """img: 3 x H x W float32. Returns (out, mask, sig)."""
     if not (0 <= amount <= 1):
         raise ValueError(f"amount should be in 0..1, got {amount!r}")

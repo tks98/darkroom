@@ -124,8 +124,12 @@ def extract(zip_path: Path, into: Path, z: zipfile.ZipFile | None = None) -> Non
                         raise tools.StageError(f"{zname} exceeds the {MAX_EXTRACT_BYTES:,}-byte extraction limit; refused")
                     dst.write(chunk)
                 os.fchmod(dst.fileno(), 0o755 if mode & 0o111 else 0o644)
-        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as e:
+        except tools.StageError:
+            raise                                       # the size limit: already says what happened
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError) as e:
             raise tools.StageError(f"{zname} is corrupt while unpacking {i.filename}: {e}") from None
+        except OSError as e:                            # a full disk or permissions, not a bad archive
+            raise tools.StageError(f"could not write {i.filename} from {zname}: {e}") from None
     made = []
     for i, parts in links:                              # 2. symlinks, after every file
         try:

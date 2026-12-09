@@ -93,17 +93,15 @@ def denoise_strengths(image, session, strengths, log=print) -> list:
         res = session.run(None, {"gen_input_image": batch})[0]
         for m, k in enumerate(idx):
             i, j = k % ith, k // ith
-            inside = (raw[m] > -THR) & (raw[m] < THR)
-            t = np.where(inside, res[m], raw[m]) / 0.04 * mad + median
+            t = np.where(raw[m] < THR, res[m], raw[m]) / 0.04 * mad + median   # as GraXpert: upper threshold only
             output[STRIDE * i + off:STRIDE * (i + 1) + off, STRIDE * j + off:STRIDE * (j + 1) + off] = \
                 t[off:off + STRIDE, off:off + STRIDE]
         if (b // BATCH) % 50 == 0:
             log(f"  {min(b + BATCH, n)}/{n} tiles  {time.time() - t0:.1f}s")
     output = output[off:H + off, off:W + off]
 
-    hi_thr = THR / 0.04 * mad + median
-    lo_thr = -THR / 0.04 * mad + median
-    blend = np.where((original > lo_thr) & (original < hi_thr), output, original)
+    thr = THR / 0.04 * mad + median
+    blend = np.where(original < thr, output, original)
     results = []
     for strength in strengths:
         val = (blend * strength + original * (1 - strength)).astype(np.float32)
@@ -122,9 +120,7 @@ def check_finite(out, stage: str) -> None:
 def write_fits_atomic(hdu, path: Path) -> None:
     """Write a FITS HDU through a unique temporary file in the same directory, then rename."""
     path = Path(path)
-    fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
-    os.close(fd)
-    tmp = Path(tmp_name)
+    tmp = tools.temp_beside(path)
     try:
         hdu.writeto(tmp, overwrite=True)
         os.replace(tmp, path)

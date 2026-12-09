@@ -150,11 +150,7 @@ def requests(frames: list[Frame], focal_mm: float, pixel_um: float, mag: float) 
     """Cache file name -> (ra, dec, radius_arcmin) for every distinct pointing."""
     out = {}
     for f in frames:
-        ra = round(f.ra % 360, 4) % 360
-        if ra >= 360.0:
-            ra = 0.0
-        ra += 0.0
-        dec = round(f.dec, 4) + 0.0
+        ra, dec = round(f.ra, 4), round(f.dec, 4)
         radius = round(frame_radius_arcmin(f.width, f.height, focal_mm, pixel_um), 2)
         out.setdefault(cache_name(ra, dec, radius, mag), (ra, dec, radius))
     return out
@@ -278,19 +274,18 @@ def valid_mask(data: np.ndarray, max_hole: int = MAX_HOLE) -> np.ndarray:
     all round it (at most ``max_hole`` pixels, not touching the edge of the canvas) counts as
     data: one such pixel would otherwise cut the crop in half."""
     d = data if data.ndim == 3 else data[None]
-    nonfinite = ~np.isfinite(d).all(axis=0)
-    zeros = ~nonfinite & (d == 0).all(axis=0)
-    if max_hole > 0 and zeros.any() and not (zeros | nonfinite).all():
+    empty = ~np.isfinite(d).all(axis=0) | (d == 0).all(axis=0)
+    if max_hole > 0 and empty.any() and not empty.all():
         from scipy import ndimage
-        labels, n = ndimage.label(zeros)
+        labels, n = ndimage.label(empty)
         if n:
             sizes = np.bincount(labels.ravel(), minlength=n + 1)
             edge = np.unique(np.concatenate([labels[0], labels[-1], labels[:, 0], labels[:, -1]]))
             fill = sizes <= max_hole
             fill[0] = False
             fill[edge] = False
-            zeros &= ~fill[labels]
-    return ~(nonfinite | zeros)
+            empty &= ~fill[labels]
+    return ~empty
 
 
 def shift_wcs(header, x0: int, y0: int) -> None:

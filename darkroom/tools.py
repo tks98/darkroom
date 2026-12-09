@@ -220,3 +220,18 @@ def check_outputs(paths: list[Path], log_path: Path) -> None:
 
 def eprint(msg: str) -> None:
     print(msg, file=sys.stderr, flush=True)
+
+
+def temp_beside(dst: Path) -> Path:
+    """A unique temporary path next to dst, for writing a file and then renaming it into place.
+
+    mkstemp creates the file as 0600 and os.replace keeps that mode; reset it to what a plain
+    open() would give (0666 minus the umask) so outputs stay readable as before.
+    """
+    import tempfile
+    fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=dst.name + ".", suffix=".tmp")
+    os.close(fd)
+    mask = os.umask(0)
+    os.umask(mask)
+    os.chmod(tmp, 0o666 & ~mask)
+    return Path(tmp)

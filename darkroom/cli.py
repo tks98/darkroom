@@ -434,7 +434,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--amount", type=float, default=0.85, help="0..1 strength of reduction")
     p.add_argument("--iters", type=int, default=2, help="3x3 erosion passes (bigger = smaller stars)")
     p.add_argument("--radius", type=int, default=6, help="top-hat radius: max star radius in px")
-    p.add_argument("--k", type=float, default=4.0, help="detection threshold in noise sigmas")
+    p.add_argument("--k", type=float, default=2.3, help="detection threshold in noise sigmas above the background")
     p.add_argument("--mask", type=Path, default=None, help="optionally save the star mask here")
     doctor.add_parser(sp)
     get_starnet.add_parser(sp)

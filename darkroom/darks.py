@@ -239,7 +239,7 @@ def _misfit(d: Dark, lights: Survey) -> str | None:
     if lights.size and d.size and d.size != lights.size:
         return (f"{_size_text(d.size)} pixels, the lights {_size_text(lights.size)} (another camera, binning "
                 "or region of interest)")
-    if lights.bayer and d.bayer and d.bayer != lights.bayer:
+    if lights.bayer and d.bayer and d.bayer.upper() != lights.bayer.upper():
         return f"Bayer pattern {d.bayer}, the lights {lights.bayer}"
     return None
 

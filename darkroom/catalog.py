@@ -121,6 +121,10 @@ def adql(ra: float, dec: float, radius_deg: float, maglim: float) -> str:
             f"AND phot_g_mean_mag<={maglim:g}")
 
 
+class TooFewStars(ValueError):
+    """A well-formed catalogue with too few stars: a real answer, so not worth asking again."""
+
+
 def validate_csv(text: str, min_stars: int = 1) -> int:
     """Check a catalogue in Siril's cached Gaia format; return the number of stars."""
     lines = text.splitlines()
@@ -145,7 +149,7 @@ def validate_csv(text: str, min_stars: int = 1) -> int:
             raise ValueError(f"catalogue line {i} has coordinates out of range")
         n += 1
     if n < min_stars:
-        raise ValueError(f"catalogue has {n} stars (wanted at least {min_stars})")
+        raise TooFewStars(f"catalogue has {n} stars (wanted at least {min_stars})")
     return n
 
 
@@ -184,9 +188,12 @@ def fetch(ra: float, dec: float, radius_deg: float, maglim: float, url: str = TA
     archive's sync service stops at 50000 rows unless MAXREC says otherwise, without saying
     that it did, so the query asks for one row more than ``max_rows``: a field with more
     stars than that is an error, never a catalogue that silently lacks stars."""
+    try:
+        query = adql(ra, dec, radius_deg, maglim)
+    except ValueError as e:
+        raise tools.StageError(f"catalogue: {e}") from None
     body = urllib.parse.urlencode({"REQUEST": "doQuery", "LANG": "ADQL", "FORMAT": "csv",
-                                   "MAXREC": str(max_rows + 1),
-                                   "QUERY": adql(ra, dec, radius_deg, maglim)}).encode()
+                                   "MAXREC": str(max_rows + 1), "QUERY": query}).encode()
     req = urllib.request.Request(url, data=body, headers={"User-Agent": USER_AGENT}, method="POST")
     for i in range(attempts):
         retry_after = None
@@ -194,6 +201,8 @@ def fetch(ra: float, dec: float, radius_deg: float, maglim: float, url: str = TA
             text = _post(req, timeout).replace("\r\n", "\n")
             n = validate_csv(text)
             break
+        except TooFewStars as e:
+            raise tools.StageError(f"Gaia archive returned no usable stars: {e}") from None
         except ValueError as e:
             if i == attempts - 1:
                 raise tools.StageError(f"Gaia archive returned something unexpected: {e}") from None

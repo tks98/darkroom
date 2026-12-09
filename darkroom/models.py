@@ -79,6 +79,7 @@ def _fetch(kind: _Kind, model: Path, log_path: Path | None, log, run: Callable, 
     if log_path is None:
         tools.cache_dir().mkdir(parents=True, exist_ok=True)
         log_path = tools.cache_dir() / "fetch-models.log"
+        log_path.write_text("")                     # one run per log, as before: run_tool appends
     tmp = Path(tempfile.mkdtemp(prefix="darkroom-fetch-models-"))
     failure = None
     try:

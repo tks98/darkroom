@@ -17,8 +17,8 @@ usage: ./setup.sh [--skill-dir DIR]... [--no-skill] [--replace-skill] [--no-tool
   --no-tools          do not run `darkroom setup` (no Siril/GraXpert install, no
                       denoise model download, no StarNet2 offer); only run `darkroom doctor`
   --starnet-dir DIR   passed to `darkroom setup` / `darkroom doctor` (else $DARKROOM_STARNET_DIR)
-  --offline           passed to `darkroom setup` / `darkroom doctor` (no downloads, skip
-                      catalogue server checks)
+  --offline           no downloads: check .venv instead of running pip (fails if a dependency
+                      is missing), and `darkroom setup` / `darkroom doctor` skip catalogue checks
 USAGE
 }
 
@@ -34,7 +34,7 @@ expand_dir() {
     local d="$1"
     case "$d" in
         "~") d="$HOME" ;;
-        "~/"*) d="$HOME/${d#~/}" ;;
+        "~/"*) d="$HOME/${d#\~/}" ;;
         /*) ;;
         *) d="$orig_pwd/$d" ;;
     esac
@@ -67,7 +67,7 @@ while [ $# -gt 0 ]; do
     shift
 done
 
-CDPATH= cd -- "$(dirname -- "$0")" || exit 1
+CDPATH='' cd -- "$(dirname -- "$0")" || exit 1
 repo="$(pwd -P)"
 
 # 1. virtual environment (Python >= 3.11)
@@ -95,15 +95,38 @@ if ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 11))'; the
 fi
 
 # 2. dependencies
-if [ "$offline" -eq 1 ] && .venv/bin/python -c 'import darkroom' 2>/dev/null; then
-    echo "== dependencies already installed in .venv (skipped: --offline)"
+if [ "$offline" -eq 1 ]; then
+    # nothing to download from: check that .venv already holds every dependency in pyproject.toml
+    echo "== checking the dependencies in .venv (--offline: no install)"
+    .venv/bin/python -I - <<'PY' || exit 1
+import sys, tomllib
+from importlib import metadata
+try:
+    from packaging.requirements import Requirement
+except ImportError:            # packaging is not a declared dependency; pip always vendors it
+    from pip._vendor.packaging.requirements import Requirement
+proj = tomllib.load(open("pyproject.toml", "rb"))["project"]
+missing = []
+for line in proj.get("dependencies", []) + proj.get("optional-dependencies", {}).get("dev", []):
+    req = Requirement(line)
+    if req.marker and not req.marker.evaluate():
+        continue
+    try:
+        ok = req.specifier.contains(metadata.version(req.name), prereleases=True)
+    except metadata.PackageNotFoundError:
+        ok = False
+    if not ok:
+        missing.append(line)
+try:
+    metadata.version("darkroom")
+except metadata.PackageNotFoundError:
+    missing.append("darkroom itself")
+if missing:
+    sys.exit("setup: --offline, but .venv is missing: " + ", ".join(missing) + "; run once without --offline")
+PY
 else
     echo "== installing darkroom and its dependencies into .venv"
-    if [ "$offline" -eq 1 ]; then
-        .venv/bin/python -m pip install --quiet --disable-pip-version-check --no-index --no-build-isolation --no-deps -e .
-    else
-        .venv/bin/python -m pip install --quiet --disable-pip-version-check -e '.[dev]'
-    fi
+    .venv/bin/python -m pip install --quiet --disable-pip-version-check -e '.[dev]'
 fi
 
 # 3. fixed-batch copy of the GraXpert denoise model (cached; built once)
@@ -141,7 +164,7 @@ else
         dest="$d/darkroom"
         if [ -L "$dest" ]; then
             now="$(readlink -- "$dest")"
-            if [ -d "$dest" ] && [ "$(CDPATH= cd -- "$dest" && pwd -P)" = "$repo/skill" ]; then
+            if [ -d "$dest" ] && [ "$(CDPATH='' cd -- "$dest" && pwd -P)" = "$repo/skill" ]; then
                 echo "== $dest already links to this checkout"
             elif [ "$replace_skill" -eq 1 ]; then
                 ln -sfn -- "$repo/skill" "$dest"

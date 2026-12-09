@@ -13,6 +13,8 @@ import pytest
 import tifffile
 from astropy.io import fits
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
 from darkroom import (
     archive,
     calib,
@@ -162,15 +164,18 @@ def test_finish_crop_recombine_and_save_validation(tmp_path):
     assert tuple(saved[0, 0]) == (0, 32768, 65535)
 
 
-def test_denoise_protects_lower_threshold_on_high_constant_channel():
-    class Echo:
+def test_denoise_threshold_is_upper_only_as_in_graxpert():
+    class Flat:             # stands in for the model: a perfectly smooth sky at the median
         def run(self, _, feed):
-            return [feed["gen_input_image"].copy()]
+            return [np.zeros_like(feed["gen_input_image"])]
 
-    img = np.ones((300, 260, 3), np.float32)
-    img[100:120, 100:120, 0] = 0.0
-    out = denoise.denoise(img, Echo(), 1.0, log=lambda m: None)
-    assert out[110, 110, 0] == pytest.approx(0.0, abs=1e-6)
+    rng = np.random.default_rng(3)
+    img = (0.3 + rng.normal(0, 0.001, (300, 260, 3))).astype(np.float32)   # threshold about 0.47
+    img[50, 50] = 1.0       # far above the threshold: kept as it was
+    img[110, 110] = 0.0     # far below: takes the model's output, as GraXpert does
+    out = denoise.denoise(img, Flat(), 1.0, log=lambda m: None)
+    assert out[50, 50] == pytest.approx(1.0)
+    assert out[110, 110] == pytest.approx(0.3, abs=0.01)
 
 
 def test_denoise_and_deconv_read_16bit_fits(tmp_path):
@@ -230,7 +235,7 @@ def test_mosaic_nan_does_not_destroy_rotated_crop_and_ra_wraps(tmp_path):
     data = np.full((3, 60, 60), 0.2, np.float32)
     data[0, 30, 30] = np.nan
     valid = mosaic.valid_mask(data)
-    assert not valid[30, 30]
+    assert valid[30, 30]        # one small hole is filled, so it does not cut the crop in half
     M, off, shape = mosaic.rotation((60, 60), 15.0)
     res = mosaic.resample(data, valid, M, off, shape)
     assert np.isfinite(res).all()
@@ -240,8 +245,8 @@ def test_mosaic_nan_does_not_destroy_rotated_crop_and_ra_wraps(tmp_path):
 
     reqs = mosaic.requests([mosaic.Frame(-1e-6, 0.0, 100, 100), mosaic.Frame(359.99999, 0.0, 100, 100)],
                            150.0, 2.9, 13.0)
-    for name in reqs:
-        assert catalog.parse_name(name) is not None and "360.0000" not in name and "-00.0000" not in name
+    # names keep the printf form Siril itself uses for the file it will look for, so they are not normalised
+    assert sorted(n.split("_")[2] for n in reqs) == ["-00.0000", "360.0000"]
 
     # limit=1 must not raise ZeroDivisionError
     f1 = _write_fits(tmp_path / "a.fit", np.zeros((8, 8), np.uint16), RA=10.0, DEC=20.0)
@@ -425,3 +430,43 @@ def test_doctor_graxpert_crash_is_fail_and_version_check_exact(tmp_path):
     r_310 = doctor.check_graxpert(exe, run=lambda cmd, timeout=15: (0, "GraXpert version: 3.10.0"),
                                   system="linux")
     assert r_310.status == doctor.WARN
+
+
+# ---------------------------------------------------------------- review of the audit fixes
+
+def test_atomic_outputs_keep_normal_permissions(tmp_path):
+    finish = fin
+    old = os.umask(0o022)
+    try:
+        finish.save(np.full((8, 8, 3), 0.5, np.float32), tmp_path / "final", log=lambda m: None)
+        denoise.write_fits_atomic(fits.PrimaryHDU(np.zeros((3, 4, 4), np.float32)), tmp_path / "d.fits")
+    finally:
+        os.umask(old)
+    for name in ("final.tif", "final.jpg", "d.fits"):
+        assert (tmp_path / name).stat().st_mode & 0o777 == 0o644, name
+
+
+def test_empty_catalogue_is_not_retried(monkeypatch):
+    calls = []
+
+    def post(req, timeout):
+        calls.append(1)
+        return catalog.HEADER + "\n"
+
+    monkeypatch.setattr(catalog, "_post", post)
+    with pytest.raises(tools.StageError, match="no usable stars"):
+        catalog.fetch(10.0, 20.0, 0.5, 12.0, sleep=lambda s: pytest.fail("slept"), log=lambda m: None)
+    assert calls == [1]
+    with pytest.raises(tools.StageError):
+        catalog.fetch(float("nan"), 20.0, 0.5, 12.0, log=lambda m: None)
+
+
+@pytest.mark.parametrize("script, func", [("setup.sh", "expand_dir"), ("docker/darkroom-docker", "expand_tilde")])
+def test_shell_tilde_expansion(script, func, tmp_path):
+    import subprocess
+    body = (REPO_ROOT / script).read_text()
+    start = body.index(f"{func}() {{")
+    fn = body[start:body.index("\n}\n", start) + 3]
+    out = subprocess.run(["bash", "-c", fn + f'\norig_pwd=/w; {func} "~/x/y"'],
+                         env={"HOME": "/h", "PATH": os.environ["PATH"]}, capture_output=True, text=True)
+    assert out.stdout == "/h/x/y"

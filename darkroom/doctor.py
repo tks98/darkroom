@@ -83,9 +83,6 @@ def run_cmd(cmd: list[str], timeout: float = 15.0, cwd: Path | None = None) -> t
     return p.returncode, p.stdout.decode(errors="replace")
 
 
-SYSTEM_CA = Path("/etc/ssl/cert.pem")
-
-
 def _ssl_context() -> ssl.SSLContext:
     """Reuse catalog's verifying TLS context (system bundle + certifi fallback)."""
     from .catalog import _ssl_context as catalog_ssl
@@ -597,9 +594,10 @@ def check_starnet(flag: str | None = None, run_sample: bool = False, run: Callab
     if not folder.is_dir():
         return Result(name, FAIL, f"{folder} is not a directory",
                       "point DARKROOM_STARNET_DIR / --starnet-dir at a StarNet command-line folder")
-    if (folder / STARNET2_EXE).is_file():
-        return _check_starnet2(folder, where, run_sample, run, system)
     exe = folder / STARNET_EXE
+    s2 = folder / STARNET2_EXE
+    if s2.is_file() and (_is_exec(s2) or not _is_exec(exe)):      # the same choice as starnet.detect()
+        return _check_starnet2(folder, where, run_sample, run, system)
     if not _is_exec(exe):
         what = "not executable" if exe.is_file() else "missing"
         return Result(name, FAIL, f"{exe} {what} (and no starnet2)",

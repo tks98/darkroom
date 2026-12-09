@@ -14,7 +14,6 @@ Port of the hand-run recombine.py; the maths is unchanged.
 from __future__ import annotations
 
 import os
-import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -389,9 +388,8 @@ def recolour(img, blue_shift=0.0, core_white=0.0):
 
 
 def _atomic_path(dst: Path) -> Path:
-    fd, tmp = tempfile.mkstemp(dir=dst.parent, prefix=dst.name + ".", suffix=".tmp")
-    os.close(fd)
-    return Path(tmp)
+    from . import tools
+    return tools.temp_beside(dst)
 
 
 def save(out, base: Path, log=print):
