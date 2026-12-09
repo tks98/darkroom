@@ -370,6 +370,59 @@ class Store:
     def covers(self, ra: float, dec: float, radius_deg: float) -> bool:
         return not self.missing(disc(ra, dec, radius_deg))
 
+    def query_disc(self, ra: float, dec: float, radius_deg: float) -> dict[str, np.ndarray]:
+        """Read all locally stored Gaia XP stars within ``radius_deg`` of ``(ra, dec)``.
+
+        Returns a dict of arrays: ``ra`` (deg), ``dec`` (deg), ``mag`` (G mag),
+        and ``flux`` (N x 343 float64 XP sampled spectra in W m^-2 nm^-1).
+        """
+        pixels = disc(ra, dec, radius_deg)
+        chunks_out: list[np.ndarray] = []
+        for chunk, pxs in by_chunk(pixels).items():
+            path = self.root / chunk_name(chunk)
+            if not path.is_file():
+                continue
+            first = chunk * PIX_PER_CHUNK
+            with open(path, "rb") as f:
+                head = f.read(HEADER_SIZE + INDEX_SIZE)
+                if len(head) < HEADER_SIZE + INDEX_SIZE:
+                    continue
+                index = parse_index(head[HEADER_SIZE:])
+                for a, b in runs([p - first for p in pxs]):
+                    s0, _ = pixel_span(index, a)
+                    s1, n1 = pixel_span(index, b)
+                    n = s1 + n1 - s0
+                    if n <= 0:
+                        continue
+                    f.seek(HEADER_SIZE + INDEX_SIZE + s0 * RECORD_SIZE)
+                    buf = f.read(n * RECORD_SIZE)
+                    if len(buf) == n * RECORD_SIZE:
+                        chunks_out.append(np.frombuffer(buf, dtype=RECORD).copy())
+        if not chunks_out:
+            return {
+                "ra": np.empty(0, dtype=np.float64),
+                "dec": np.empty(0, dtype=np.float64),
+                "mag": np.empty(0, dtype=np.float64),
+                "flux": np.empty((0, 343), dtype=np.float64),
+            }
+        recs = np.concatenate(chunks_out)
+        s_ra = recs["ra"].astype(np.float64) * COORD_SCALE
+        s_dec = recs["dec"].astype(np.float64) * COORD_SCALE
+        # Exact angular separation filter to the requested disc
+        ra0, dec0 = math.radians(ra), math.radians(dec)
+        ra_r, dec_r = np.radians(s_ra), np.radians(s_dec)
+        cos_d = np.sin(dec0) * np.sin(dec_r) + np.cos(dec0) * np.cos(dec_r) * np.cos(ra_r - ra0)
+        keep = np.arccos(np.clip(cos_d, -1.0, 1.0)) <= math.radians(radius_deg)
+        recs = recs[keep]
+        s_ra = s_ra[keep]
+        s_dec = s_dec[keep]
+        s_mag = recs["mag"].astype(np.float64) * 0.001
+        # Decode half-precision (IEEE 754 f16) XP flux values scaled by 10^-fexpo (Siril remote_catalogues.c)
+        raw_f16 = recs["flux"].view("<f2").astype(np.float64)
+        scale = np.power(10.0, -recs["fexpo"].astype(np.float64))[:, None]
+        flux = np.nan_to_num(raw_f16 * scale, nan=0.0, posinf=0.0, neginf=0.0)
+        return {"ra": s_ra, "dec": s_dec, "mag": s_mag, "flux": flux}
+
     def size(self) -> int:
         total = 0
         for p in self.root.glob(chunk_name(0).replace("_0.dat", "_*.dat")):
