@@ -49,6 +49,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object, str]]] = {
     },
     "bge": {
         "smoothing": ("float", 0.1, "GraXpert background smoothing"),
+        "cpu": ("bool", False, "run on the CPU instead of the GPU (CoreML on macOS, CUDA if available)"),
     },
     "color": {
         "sensor": ("str", "Sony IMX585", "Siril SPCC one-shot-colour sensor name"),

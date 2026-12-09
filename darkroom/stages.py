@@ -320,17 +320,15 @@ def frames_kept(log_path: Path) -> tuple[int, int | None] | None:
 
 # ------------------------------------------------------------ other stages
 
-def bge(work: Path, smoothing: float = 0.1) -> None:
+def bge(work: Path, smoothing: float = 0.1, cpu: bool = False) -> None:
+    """Direct AI background extraction via onnxruntime (no GraXpert CLI subprocess)."""
+    from . import bge as bg
     work = _abs(work)
     src = tools.require_file(work / STACK, "stack (run `darkroom stack` first)")
-    exe = tools.require_executable(tools.graxpert(), "DARKROOM_GRAXPERT")
-    log = tools.logs_dir(work) / "bge.log"
-    log.write_text("")
-    # GraXpert appends .fits to -output
-    tools.run_tool([str(exe), "-cli", "-cmd", "background-extraction", "-correction", "Subtraction",
-                    "-smoothing", siril.fmt_num(smoothing), "-bg",
-                    "-output", str(work / Path(BGE).stem), str(src)], log)
-    tools.check_outputs([work / BGE, work / BGE_BACKGROUND], log)
+    with tools.StageLog(work, "bge") as log:
+        bg.run(src, work / BGE, work / BGE_BACKGROUND, smoothing=smoothing, cpu=cpu,
+               log_path=log.path, log=log)
+    tools.check_outputs([work / BGE, work / BGE_BACKGROUND], log.path)
 
 
 def narrowband_args(spec) -> str:
@@ -850,6 +848,8 @@ def result_params(stage: str, table: dict) -> dict:
     for k in _RESULT_KEYS[stage]:
         v = table[k]
         out[k] = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and k != "erode" else v
+    if stage == "bge" and table.get("cpu"):
+        out["cpu"] = True                       # recorded only when on, so older work dirs stay up to date
     if stage == "denoise" and sky_on(table):
         out["sky_strength"] = float(table["sky_strength"])     # recorded only when on
     if stage == "color" and str(table.get("narrowband", "none")) != "none":
@@ -992,8 +992,14 @@ def tool_versions(work: Path, stage: str) -> dict:
         if stage in ("stack", "color", "stretch"):
             out["siril"] = grep(f"{stage}.log", r"Welcome to siril (\S+)")
         elif stage == "bge":
-            out["graxpert"] = grep("bge.log", r"GraXpert CLI.*?version: (\S+)")
-            out["graxpert_bge_model"] = grep("bge.log", r"Using AI version (\S+?)\.?\s")
+            gx = grep("bge.log", r"GraXpert CLI.*?version: (\S+)")
+            if gx:
+                out["graxpert"] = gx
+                out["graxpert_bge_model"] = grep("bge.log", r"Using AI version (\S+?)\.?\s")
+            else:
+                from . import models
+                out["graxpert_bge_model"] = models.BGE_VERSION
+                out["onnxruntime"] = package("onnxruntime") or package("onnxruntime-gpu")
         elif stage in ("denoise", "deconv"):
             from . import models
             key = "graxpert_denoise_model" if stage == "denoise" else "graxpert_deconv_model"

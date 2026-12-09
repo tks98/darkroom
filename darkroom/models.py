@@ -36,6 +36,8 @@ DECONV_BYTES = 279252211
 DECONV_SHA256 = "36b88b422cf98521a27187bc230a5b9bb3565100f66c967911f7f5602bbe7198"
 DECONV_SAMPLE = 256        # GraXpert's deconvolution tiles are 512 px with a 448 stride: needs >= 224 px
 
+BGE_VERSION = "1.0.1"
+
 
 def write_sample(path: Path, size: int = SIZE) -> None:
     """A 3 x size x size float32 FITS of faint noise (nothing from any real image)."""
@@ -55,6 +57,11 @@ def deconv_command(exe: Path, src: Path, out_base: Path) -> list[str]:
             "-psfsize", "3", "-output", str(out_base), str(src)]
 
 
+def bge_command(exe: Path, src: Path, out_base: Path) -> list[str]:
+    return [str(exe), "-cli", "-cmd", "background-extraction", "-ai_version", BGE_VERSION,
+            "-correction", "Subtraction", "-smoothing", "0.1", "-output", str(out_base), str(src)]
+
+
 @dataclass(frozen=True)
 class _Kind:
     what: str               # "denoise", "deconvolution"
@@ -69,6 +76,8 @@ _DENOISE = _Kind("denoise", MODEL_VERSION, "DARKROOM_GRAXPERT_MODEL", SIZE, deno
                  lambda: tools.default_graxpert_model())
 _DECONV = _Kind("deconvolution", DECONV_VERSION, "DARKROOM_DECONV_MODEL", DECONV_SAMPLE, deconv_command,
                 lambda: tools.default_deconv_model())
+_BGE = _Kind("background-extraction", BGE_VERSION, "DARKROOM_BGE_MODEL", SIZE, bge_command,
+             lambda: tools.default_bge_model())
 
 
 def _fetch(kind: _Kind, model: Path, log_path: Path | None, log, run: Callable, exe: Path | None) -> Path:
@@ -123,6 +132,12 @@ def fetch_deconv_model(log_path: Path | None = None, log=print, run: Callable = 
     model = _fetch(_DECONV, model or tools.deconv_model(), log_path, log, run, exe)
     verify_deconv_model(model)
     return model
+
+
+def fetch_bge_model(log_path: Path | None = None, log=print, run: Callable = tools.run_tool,
+                    exe: Path | None = None, model: Path | None = None) -> Path:
+    """Make sure GraXpert's AI background-extraction model (1.0.1) exists; return its path."""
+    return _fetch(_BGE, model or tools.bge_model(), log_path, log, run, exe)
 
 
 _SHA_CACHE: dict[tuple[str, int, int], str] = {}

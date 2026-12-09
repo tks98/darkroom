@@ -28,6 +28,8 @@ environment (defaults for this platform, {"macOS" if tools.is_macos() else "Linu
                             (default {toolset.default_tools_dir()})
   DARKROOM_GRAXPERT_MODEL   GraXpert 3.0.2 denoise model; `darkroom fetch-models` downloads it
                             (default {tools.default_graxpert_model()})
+  DARKROOM_BGE_MODEL        GraXpert 1.0.1 background-extraction model; `darkroom fetch-models --bge`
+                            downloads it (default {tools.default_bge_model()})
   DARKROOM_DECONV_MODEL     GraXpert 1.0.1 object deconvolution model, for the optional deconv
                             stage; `darkroom fetch-models --deconv` downloads it
                             (default {tools.default_deconv_model()})
@@ -203,6 +205,8 @@ def _stack_args(o, run=False):
 
 def _bge_args(o):
     o.add("--smoothing", type=float, default=0.1, key=("bge", "smoothing"), help="GraXpert background smoothing")
+    o.add("--cpu", action="store_true", key=("bge", "cpu"),
+          help="run on the CPU instead of the GPU (CoreML on macOS, CUDA if onnxruntime has it)")
 
 
 def _color_args(o):
@@ -422,9 +426,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--force", action="store_true", help="re-run every stage, up to date or not")
     _starnet_args(o)
     act = o.add("--cpu", action="store_true", key=("denoise", "cpu"),
-                help="denoise (and deconvolve, when [deconv] is on) on the CPU instead of the GPU "
+                help="run bge, denoise (and deconv, when on) on the CPU instead of the GPU "
                      "(CoreML on macOS, CUDA if onnxruntime has it)")
-    o.keys[act.dest].append(("deconv", "cpu"))
+    o.keys[act.dest].extend([("bge", "cpu"), ("deconv", "cpu")])
     _sky_strength_arg(o)
     _crop_arg(o)
 
@@ -446,6 +450,8 @@ def build_parser() -> argparse.ArgumentParser:
                       epilog=FETCH_MODELS_EPILOG, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--deconv", action="store_true",
                    help="also its object deconvolution model 1.0.1 (279 MB), for the optional deconv stage")
+    p.add_argument("--bge", action="store_true",
+                   help="also its AI background-extraction model 1.0.1, for direct BGE")
     p.set_defaults(func=_fetch_models)
     return ap
 
@@ -453,6 +459,8 @@ def build_parser() -> argparse.ArgumentParser:
 def _fetch_models(a) -> int:
     from . import models
     models.fetch_denoise_model()
+    if getattr(a, "bge", False):
+        models.fetch_bge_model()
     if getattr(a, "deconv", False):
         models.fetch_deconv_model()
     return 0
@@ -615,7 +623,7 @@ def _call(stage: str, work: Path, s: config.Settings, table: dict | None = None,
                      mosaic_crop=table["mosaic_crop"], bias=table.get("bias"), flat=table.get("flats"),
                      focal=s["color"]["focal"], pixel=s["color"]["pixel"], **extra)
     elif stage == "bge":
-        stages.bge(work, s["bge"]["smoothing"])
+        stages.bge(work, s["bge"]["smoothing"], s["bge"]["cpu"])
     elif stage == "color":
         c = s["color"]
         stages.color(work, c["sensor"], c["filter"], c["focal"], c["pixel"], c["catalog"], c["whiteref"],

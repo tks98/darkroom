@@ -142,8 +142,8 @@ def test_deconv_flags(tmp_path):
     for bad in ("x", "0", "-1"):
         with pytest.raises(SystemExit):
             cli.build_parser().parse_args(["deconv", "--work", "w", "--psf", bad])
-    a = cli.build_parser().parse_args(["run", "--work", str(tmp_path), "--cpu"])         # run --cpu: both stages
-    assert cli._overrides(a) == {("denoise", "cpu"): True, ("deconv", "cpu"): True}
+    a = cli.build_parser().parse_args(["run", "--work", str(tmp_path), "--cpu"])         # run --cpu: all ONNX stages
+    assert cli._overrides(a) == {("bge", "cpu"): True, ("denoise", "cpu"): True, ("deconv", "cpu"): True}
 
 
 def test_recorded_settings_and_inputs(tmp_path):

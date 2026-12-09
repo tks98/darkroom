@@ -81,6 +81,7 @@ Compare before you rely on them. In the M13 data, thin cloud crossed several fra
 | Key | Default | Meaning |
 |---|---|---|
 | `smoothing` | 0.1 | GraXpert background smoothing |
+| `cpu` | false | run on the CPU instead of the GPU |
 
 If `bge_background.fits` shows the outline of the target, the model has taken real signal with it. Then raise `smoothing`.
 
