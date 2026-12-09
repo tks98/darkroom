@@ -6,7 +6,7 @@ Point it at a folder of sub-frames from a night of imaging. [Siril](https://siri
 
 ![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-white core, blue outer arms and brown dust lanes. Right: M42, the Orion Nebula, a pink and white cloud with dark lanes and the four Trapezium stars in its centre, with the blue Running Man Nebula above it.](docs/images/m31_m42.jpg)
 
-I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 10 h 4 min of 30 s subs. Right, M42: one night, 2 h 11 min. The [gallery](docs/gallery.md) has the settings, full-size crops and M13.
+I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 10 h 4 min of 30 s subs. Right, M42: two nights, 5 h 57 min. The [gallery](docs/gallery.md) has the settings, full-size crops and M13.
 
 ## Compared with the Seestar's own stack
 
