@@ -12,9 +12,9 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 
 ![Side-by-side comparison of the same field of M31. Left, labelled "Seestar in-app stack (1 night)": a grey-white galaxy with a soft core and faint, low-contrast dust lanes. Right, labelled "darkroom (3 nights)": the same galaxy with a cream-white core, blue outer arms, clearer brown dust lanes, smaller stars and a darker, more neutral background.](docs/images/m31_seestar_vs_darkroom.jpg)
 
-![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (497 frames, 1 night)": a faint nebula with a white, blown-out centre and little outer gas. Right, labelled "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
+![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (946 frames, 2 nights)": a faint nebula with a white, blown-out centre and little outer gas. Right, labelled "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
 
-The Seestar app stacks one session at a time. darkroom can combine nights. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
+The M31 comparison sets the app's stack of one night against darkroom's three. The M42 one uses two nights on both sides, because the app's Deep Sky Stack can restack saved subs from several sessions. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
 
 ## How it works
 
