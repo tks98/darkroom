@@ -116,9 +116,9 @@ So the image above uses `[denoise] sky_strength = 0.9` next to `strength = 0.6`.
 
 The nebula keeps the 0.6 version's colour and contrast: 44.9 and 51 before, 45.0 and 49 after. The sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. I first made the image by hand this way. The setting gives the same `stretched.tif`, pixel for pixel.
 
-![The same field of M42 side by side. Left, "Seestar in-app stack (430 frames)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (262 frames)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
+![The same field of M42 side by side. Left, "Seestar in-app stack (497 frames, 1 night)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
 
-This comparison is from the first night. On the left is the stack that the Seestar app built that night from all 430 frames, including the low ones. It is resampled onto darkroom's field through its plate solution.
+On the left is the stack that the Seestar app built on the second night from 497 frames. The app stacks one session at a time, so this is the most it made of either night. On the first night its stack had 430 frames. It is resampled onto darkroom's field through its plate solution.
 
 What was not fixed:
 
