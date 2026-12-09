@@ -1,0 +1,21 @@
+# 8 December 2026: new Moon, clear. M42 above 25 degrees from about 21:05 to 03:35,
+# then M81 and M82 (one frame) until astronomical twilight at about 05:30.
+# Imported into the Seestar app from the QR code and run that night.
+name = "M42 then M81 M82"
+date = "2026-12-08"
+exposure = 30        # matches the 30 s, gain 200 master dark
+lp_filter = false    # IR-cut: keeps the blue Running Man and the galaxies' colour
+
+[[target]]
+name = "M 42"        # same name as earlier nights: the subs are filed by it
+ra = "05:35:17.3"    # catalogue centre, the first night's framing
+dec = "-05:23:28"
+start = "21:00"
+end = "03:30"
+
+[[target]]
+name = "M 81"
+ra = "09:55:43.0"    # between M81 and M82, so both fit in the frame
+dec = "+69:22:12"
+start = "03:30"
+end = "05:30"

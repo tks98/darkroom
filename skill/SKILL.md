@@ -409,6 +409,20 @@ Each item says what to recognise and what to do. The linked section in
   Quote paths, because the Seestar's folders contain spaces. Pass arguments
   explicitly. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-shell-splits-paths-with-spaces).
 
+## Planning the next night
+
+`darkroom plan` keeps Seestar plans as TOML files and makes the QR code that
+the Seestar app imports. [Planning a night](https://github.com/tks98/darkroom/blob/main/docs/planning.md)
+describes the file.
+
+- To combine nights, use the target name and coordinates of the earlier
+  nights.
+- Run `darkroom plan check PLAN --site LAT,LON` to see the altitudes, the Sun
+  and the Moon. Never write the site into a file.
+- `darkroom plan qr` uploads the plan to ZWO's server. The share is public and
+  cannot be deleted. Ask the user before each upload. Pass `--yes` only after
+  the user approves.
+
 ## Housekeeping
 
 - `WORK/process/` holds the calibrated and registered frames, which use most

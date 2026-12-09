@@ -26,10 +26,12 @@ If your agent loads skills from a folder, link `skill/` into that folder. Use `b
     - `tools.py` finds the external tools.
     - `gaia_xp.py` handles the local copy of SPCC's star spectra.
     - `calib.py` handles bias, flats and masters from raw frames.
+    - `plan.py` reads plan files and talks to ZWO's plan-sharing service (`darkroom plan`).
     - `finish.py`, `denoise.py`, `deconv.py`, `star_reduce.py`, `catalog.py`, `darks.py` and `doctor.py` do what their names say.
   - `siril/` holds the Siril script templates.
   - `presets/` holds the camera and look presets.
   - `docs/` holds the user documentation.
+  - `plans/` holds Seestar plan files for nights already shot. A test loads each one.
 - Settings have five sources. In order of priority, highest first, they are: flag, `darkroom.toml`, look preset, camera preset, built-in default. A new setting needs three things:
   - an entry in `config.SCHEMA`
   - a flag in `cli.py`
@@ -50,6 +52,14 @@ FITS and TIFF headers from these cameras contain the latitude and longitude of t
 - Do not put home-directory paths, usernames or coordinates in any committed file.
 
 [Sharing results](docs/usage.md#sharing-results) gives the privacy rules for people who share images.
+
+## Seestar plans
+
+`darkroom plan qr` uploads a plan to ZWO's server. The shared plan is public to anyone with its link, and nobody can delete it.
+
+- Never pass `--yes` to `darkroom plan qr` unless the user approved this upload in this conversation.
+- Run `plan qr` once per plan. Each run makes a new share.
+- `darkroom plan check` needs the site. Take it from the user or `DARKROOM_SITE`. Never write the site into a plan file, a doc or a commit.
 
 ## StarNet
 
