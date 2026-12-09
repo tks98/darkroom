@@ -115,6 +115,23 @@ def bge_model() -> Path:
     return Path(os.environ.get("DARKROOM_BGE_MODEL") or default_bge_model()).expanduser()
 
 
+def rust_stack() -> Path | None:
+    """Locate the native Rust/Metal ``darkroom-stack`` executable, if installed or built.
+
+    Search order: ``$DARKROOM_STACK_BIN``, a release build inside this checkout
+    (``rust/darkroom-stack/target/release/darkroom-stack``), then ``darkroom-stack`` on ``$PATH``.
+    """
+    env = os.environ.get("DARKROOM_STACK_BIN")
+    if env:
+        p = Path(env).expanduser()
+        return p if p.is_file() and os.access(p, os.X_OK) else None
+    repo_bin = Path(__file__).resolve().parent.parent / "rust" / "darkroom-stack" / "target" / "release" / "darkroom-stack"
+    if repo_bin.is_file() and os.access(repo_bin, os.X_OK):
+        return repo_bin
+    found = shutil.which("darkroom-stack")
+    return Path(found) if found else None
+
+
 def cache_dir() -> Path:
     return Path(os.environ.get("DARKROOM_CACHE") or default_cache()).expanduser()
 

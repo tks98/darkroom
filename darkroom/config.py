@@ -21,6 +21,7 @@ from .finish import FinishParams, parse_center, parse_crop_spec
 CONFIG_NAME = "darkroom.toml"
 FRAMINGS = ("min", "cog", "max")
 MOSAIC_CROPS = ("rotate", "rect", "none")
+STACK_BACKENDS = ("siril", "rust", "auto")
 
 _F = FinishParams()
 
@@ -46,6 +47,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object, str]]] = {
         "clean": ("bool", False, "delete <work>/process after a successful stack"),
         "mosaic": ("bool", False, "mosaic (many pointings): plate-solve each frame, stack onto one canvas (framing max), crop to the data"),
         "mosaic_crop": ("str", "rotate", "rotate (largest rectangle with data everywhere at any angle) | rect (upright) | none"),
+        "backend": ("str", "siril", '"siril" (default) | "rust" (native Rust/Metal darkroom-stack, 0 B temp disk) | "auto" (rust if available, else siril)'),
     },
     "bge": {
         "smoothing": ("float", 0.1, "GraXpert background smoothing"),
@@ -328,6 +330,8 @@ def _check(values: dict[str, dict[str, object]]) -> None:
     s = values["stack"]
     if s["framing"] not in FRAMINGS:
         raise ConfigError(f"[stack] framing should be one of {', '.join(FRAMINGS)}, got {s['framing']!r}")
+    if s["backend"] not in STACK_BACKENDS:
+        raise ConfigError(f"[stack] backend should be one of {', '.join(STACK_BACKENDS)}, got {s['backend']!r}")
     if s["mosaic_crop"] not in MOSAIC_CROPS:
         raise ConfigError(f"[stack] mosaic_crop should be one of {', '.join(MOSAIC_CROPS)}, got {s['mosaic_crop']!r}")
     for k in ("keep_fwhm", "keep_round", "keep_bkg", "keep_stars"):

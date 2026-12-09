@@ -236,3 +236,72 @@ def test_run_keeps_a_stack_whose_calibration_cannot_be_checked(fake, monkeypatch
     capsys.readouterr()
     assert run(work) == 0 and names(ran) == []
     assert "-- stack: kept as it is" in capsys.readouterr().out
+
+
+def test_stack_rust_backend_invokes_binary_and_records_tools(tmp_path, monkeypatch, capsys):
+    subs, work = tmp_path / "subs", tmp_path / "work"
+    subs.mkdir()
+    touch(subs / "Light_1.fit")
+    touch(subs / "Light_2.fit")
+    dark = touch(tmp_path / "dark.fit")
+
+    fake_bin = tmp_path / "darkroom-stack"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(stages.tools, "rust_stack", lambda: fake_bin)
+
+    calls = []
+
+    def fake_run_tool(cmd, log_path, cwd=None):
+        calls.append(cmd)
+        out = cmd[cmd.index("--out") + 1]
+        open(out, "wb").write(b"rust-stack")
+        with open(log_path, "a") as f:
+            f.write("register: 2/2 registered, 2 kept (mean RMS 0.150 px), canvas 100x100\n")
+            f.write("stack: Metal (Apple M1 Max) backend (RAM-cached, Bicubic), strip height 100 px\n")
+
+    monkeypatch.setattr(stages.tools, "run_tool", fake_run_tool)
+    stages.stack(work, subs, dark, sub_glob="Light_*.fit", backend="rust")
+    assert len(calls) == 1
+    assert calls[0][0] == str(fake_bin)
+    assert "--dark" in calls[0] and "--framing" in calls[0]
+    assert not (work / "process").exists()                              # zero temp disk
+    assert stages.frames_kept(work / "logs" / "stack.log") == (2, 2)
+    assert stages.tool_versions(work, "stack") == {"darkroom_stack": "Metal (Apple M1 Max)"}
+    assert "2 frames stacked of 2" in capsys.readouterr().out
+
+    # result_params records backend only when != "siril"
+    assert "backend" not in stages.result_params("stack", stack_table(subs, backend="siril"))
+    assert stages.result_params("stack", stack_table(subs, backend="rust"))["backend"] == "rust"
+
+
+def test_stack_rust_backend_errors_and_auto_fallback(tmp_path, monkeypatch):
+    subs, work = tmp_path / "subs", tmp_path / "work"
+    subs.mkdir()
+    touch(subs / "Light_1.fit")
+
+    monkeypatch.setattr(stages.tools, "rust_stack", lambda: None)
+    with pytest.raises(stages.tools.StageError, match="darkroom-stack binary not found"):
+        stages.stack(work, subs, None, backend="rust")
+
+    # backend="auto" falls back to Siril when darkroom-stack is missing
+    scripts = []
+    fake_siril(monkeypatch, scripts)
+    stages.stack(work, subs, None, backend="auto")
+    assert len(scripts) == 1
+
+    # backend="rust" rejects --mosaic and --reuse-registration
+    fake_bin = tmp_path / "darkroom-stack"
+    fake_bin.write_text("#!/bin/sh\nexit 0\n")
+    fake_bin.chmod(0o755)
+    monkeypatch.setattr(stages.tools, "rust_stack", lambda: fake_bin)
+    with pytest.raises(stages.tools.StageError, match="does not support --mosaic"):
+        stages.stack(work, subs, None, mosaic=True, backend="rust")
+    with pytest.raises(stages.tools.StageError, match="--reuse-registration"):
+        stages.stack(work, subs, None, reuse=True, backend="rust")
+
+    # CLI exposes --backend on both `stack` and `run`
+    a = cli.build_parser().parse_args(["run", "--work", str(work), "--backend", "rust"])
+    assert cli._overrides(a) == {("stack", "backend"): "rust"}
+    b = cli.build_parser().parse_args(["stack", "--work", str(work), "--backend", "auto"])
+    assert cli._overrides(b) == {("stack", "backend"): "auto"}

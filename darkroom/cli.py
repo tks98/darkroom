@@ -22,6 +22,8 @@ settings:
 environment (defaults for this platform, {"macOS" if tools.is_macos() else "Linux"}):
   DARKROOM_SIRIL            siril-cli (default: the one `darkroom setup` installed, else
                             {tools.default_siril()})
+  DARKROOM_STACK_BIN        native Rust/Metal darkroom-stack binary for `[stack] backend = "rust"`
+                            (default: rust/darkroom-stack/target/release/darkroom-stack, then $PATH)
   DARKROOM_GRAXPERT         GraXpert (default: the one `darkroom setup` installed, else
                             {tools.default_graxpert()})
   DARKROOM_TOOLS_DIR        where `darkroom setup` installs Siril and GraXpert
@@ -170,6 +172,9 @@ def _stack_args(o, run=False):
                "and the lights when there is no dark")
     o.add("--flats", key=("target", "flats"), metavar="PATH",
           help='master flat, or a folder of raw flats (calibrated with the bias); "none" for no flats')
+    o.add("--backend", choices=config.STACK_BACKENDS, default="siril", key=("stack", "backend"),
+          help='stacking backend: "siril" (default), "rust" (native Rust/Metal darkroom-stack, 0 B '
+               'temp disk), or "auto" (rust if built/installed, else siril)')
     if run:
         return
     o.add("--framing", choices=config.FRAMINGS, default="min", key=("stack", "framing"),
@@ -554,7 +559,8 @@ def _stack_table(s: config.Settings, work: Path | None = None) -> dict:
     return table
 
 
-_STACK_KEYS = ("subs", "framing", "keep_fwhm", "keep_round", "keep_bkg", "keep_stars", "mosaic", "mosaic_crop")
+_STACK_KEYS = ("subs", "framing", "keep_fwhm", "keep_round", "keep_bkg", "keep_stars",
+               "mosaic", "mosaic_crop", "backend")
 
 
 def _expected_master(work: Path, kind: str, value: str, gone: list) -> str:
@@ -621,7 +627,8 @@ def _call(stage: str, work: Path, s: config.Settings, table: dict | None = None,
                      table["keep_round"], table["clean"], sub_glob=table["sub_glob"],
                      keep_bkg=table["keep_bkg"], keep_stars=table["keep_stars"], mosaic=table["mosaic"],
                      mosaic_crop=table["mosaic_crop"], bias=table.get("bias"), flat=table.get("flats"),
-                     focal=s["color"]["focal"], pixel=s["color"]["pixel"], **extra)
+                     focal=s["color"]["focal"], pixel=s["color"]["pixel"], backend=table["backend"],
+                     **extra)
     elif stage == "bge":
         stages.bge(work, s["bge"]["smoothing"], s["bge"]["cpu"])
     elif stage == "color":

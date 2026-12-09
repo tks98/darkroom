@@ -57,6 +57,7 @@ darkroom records these settings only when they are set, so work directories made
 | `clean` | false | delete `<work>/process` after a successful stack |
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
 | `mosaic_crop` | `rotate` | how a mosaic's canvas is cropped: `rotate`, `rect` or `none` (see below) |
+| `backend` | `siril` | `siril` (default), `rust` (native Rust/Metal `darkroom-stack`, 0 B temp disk), or `auto` (`rust` when built/installed, else `siril`) |
 
 `framing` decides what to do with the edges when the frames do not line up exactly. See [tuning](tuning.md#framing).
 

@@ -96,7 +96,8 @@ def stack(work: Path, subs: Path, dark: Path | None, framing: str = "min", keep_
           keep_round: float = 90, clean: bool = False, force: bool = False, reuse: bool = False,
           out: str = "stack", sub_glob: str = "*.fit", keep_bkg: float = 100,
           keep_stars: float = 100, mosaic: bool = False, focal: float = 160.0, pixel: float = 2.9,
-          mosaic_crop: str = "rotate", bias: Path | None = None, flat: Path | None = None) -> None:
+          mosaic_crop: str = "rotate", bias: Path | None = None, flat: Path | None = None,
+          backend: str = "siril") -> None:
     """dark=None stacks without dark subtraction. ``bias`` (used only without a dark: the dark
     contains the bias) and ``flat`` are master files too. ``reuse`` re-frames and re-stacks the
     registered sequence already in <work>/process instead of starting from the subs.
@@ -106,6 +107,12 @@ def stack(work: Path, subs: Path, dark: Path | None, framing: str = "min", keep_
     work = _abs(work)
     if Path(out).name != out:
         raise tools.StageError("--out is a basename inside the work directory, not a path")
+    use_rust, rust_bin = _resolve_stack_backend(backend, mosaic=mosaic, reuse=reuse)
+    if use_rust:
+        _stack_rust(work, subs, dark, bias=bias, flat=flat, framing=framing, keep_fwhm=keep_fwhm,
+                    keep_round=keep_round, keep_bkg=keep_bkg, keep_stars=keep_stars, out=out,
+                    sub_glob=sub_glob, focal=focal, pixel=pixel, rust_bin=rust_bin)
+        return
     process = work / PROCESS
     if mosaic:
         framing = "max"
@@ -304,18 +311,104 @@ def stage_subs(subs: Path, process: Path, files: list[Path] | None = None, log=p
     return staged
 
 
+def _resolve_stack_backend(backend: str, *, mosaic: bool, reuse: bool) -> tuple[bool, Path | None]:
+    """Return (use_rust, rust_bin) for [stack] backend = 'siril' | 'rust' | 'auto'."""
+    if backend == "siril":
+        return False, None
+    rust_bin = tools.rust_stack()
+    if backend == "auto":
+        if mosaic or reuse or rust_bin is None:
+            if (mosaic or reuse) and rust_bin is not None:
+                why = "--mosaic" if mosaic else "--reuse-registration"
+                print(f"stack: {why} requires Siril; using Siril backend", flush=True)
+            return False, None
+        return True, rust_bin
+    if backend != "rust":
+        raise tools.StageError(f"unknown stack backend {backend!r} (expected siril, rust, or auto)")
+    if mosaic:
+        raise tools.StageError('[stack] backend = "rust" does not support --mosaic yet; use --backend siril')
+    if reuse:
+        raise tools.StageError('[stack] backend = "rust" writes no <work>/process sequence, so '
+                               "--reuse-registration requires --backend siril")
+    if rust_bin is None:
+        raise tools.StageError(
+            "darkroom-stack binary not found; build it with "
+            "`cargo build --release --manifest-path rust/darkroom-stack/Cargo.toml` "
+            "or set DARKROOM_STACK_BIN")
+    return True, rust_bin
+
+
+def _stack_rust(work: Path, subs: Path, dark: Path | None, *, bias: Path | None, flat: Path | None,
+                framing: str, keep_fwhm: float, keep_round: float, keep_bkg: float,
+                keep_stars: float, out: str, sub_glob: str, focal: float, pixel: float,
+                rust_bin: Path) -> None:
+    """Run the native Rust/Metal ``darkroom-stack`` backend with zero intermediate disk writes."""
+    subs = _abs(subs)
+    if not subs.is_dir():
+        raise tools.StageError(f"subs directory not found: {subs}")
+    sub_files, matched = select_subs(subs, sub_glob)
+    if not sub_files:
+        raise tools.StageError(f"no FITS files (*.fit, *.fits, *.fts) in {subs}")
+    every = fits_files(subs)
+    if not matched:
+        print(f"stack: no file in {subs} matches {sub_glob}; stacking every FITS file there "
+              f"({len(sub_files)})", flush=True)
+    elif len(every) > len(sub_files):
+        extra = sorted({p.name for p in every} - {p.name for p in sub_files})
+        print(f"stack: {len(extra)} FITS file(s) in {subs} do not match {sub_glob} and are not "
+              f"stacked (e.g. {extra[0]})", flush=True)
+    if dark is not None and bias is not None:
+        raise tools.StageError("the lights are calibrated with a master dark or a master bias, not both")
+    masters = {}
+    for kind, path in (("dark", dark), ("bias", bias), ("flat", flat)):
+        if path is not None:
+            masters[kind] = tools.require_file(_abs(path), f"master {kind}")
+    warn_if_mosaic(sub_files, focal, pixel)
+
+    work.mkdir(parents=True, exist_ok=True)
+    stacked = work / f"{out}.fit"
+    log = tools.logs_dir(work) / "stack.log"
+    log.write_text("")
+    cmd = [
+        str(rust_bin),
+        "--subs", str(subs),
+        "--out", str(stacked),
+        "--sub-glob", sub_glob,
+        "--framing", framing,
+        "--keep-fwhm", siril.fmt_num(keep_fwhm),
+        "--keep-round", siril.fmt_num(keep_round),
+        "--keep-bkg", siril.fmt_num(keep_bkg),
+        "--keep-stars", siril.fmt_num(keep_stars),
+    ]
+    if masters.get("dark"):
+        cmd += ["--dark", str(masters["dark"])]
+    if masters.get("bias"):
+        cmd += ["--bias", str(masters["bias"])]
+    if masters.get("flat"):
+        cmd += ["--flat", str(masters["flat"])]
+    tools.run_tool(cmd, log)
+    tools.check_outputs([stacked], log)
+    kept = frames_kept(log)
+    if kept:
+        print(f"stack: {kept[0]} frames stacked" + (f" of {kept[1]}" if kept[1] else ""), flush=True)
+
+
 def frames_kept(log_path: Path) -> tuple[int, int | None] | None:
-    """(stacked, frames in the sequence or None) from Siril's stack log, if it says."""
+    """(stacked, frames in the sequence or None) from a Siril or darkroom-stack log, if it says."""
     try:
         text = Path(log_path).read_text(errors="replace")
     except OSError:
         return None
     done = re.findall(r"(\d+) images have been stacked", text)
-    if not done:
-        return None
-    total = re.findall(r"\(\d+/(\d+) of the sequence\)|\(\d+ images on (\d+)\)", text)
-    n = next((int(x) for t in reversed(total) for x in t if x), None)
-    return int(done[-1]), n
+    if done:
+        total = re.findall(r"\(\d+/(\d+) of the sequence\)|\(\d+ images on (\d+)\)", text)
+        n = next((int(x) for t in reversed(total) for x in t if x), None)
+        return int(done[-1]), n
+    rust = re.findall(r"register:\s*\d+/(\d+)\s+registered,\s*(\d+)\s+kept", text)
+    if rust:
+        total_n, kept_n = map(int, rust[-1])
+        return kept_n, total_n
+    return None
 
 
 # ------------------------------------------------------------ other stages
@@ -843,7 +936,9 @@ def result_params(stage: str, table: dict) -> dict:
                 **{k: float(table[k]) for k in ("keep_bkg", "keep_stars") if float(table.get(k, 100)) < 100},
                 **({"mosaic": True} if table.get("mosaic") else {}),
                 **({"mosaic_crop": table["mosaic_crop"]}
-                   if table.get("mosaic") and table.get("mosaic_crop", "rotate") != "rotate" else {})}
+                   if table.get("mosaic") and table.get("mosaic_crop", "rotate") != "rotate" else {}),
+                **({"backend": table["backend"]}
+                   if table.get("backend", "siril") != "siril" else {})}
     out = {}
     for k in _RESULT_KEYS[stage]:
         v = table[k]
@@ -989,7 +1084,13 @@ def tool_versions(work: Path, stage: str) -> dict:
 
     out = {}
     try:
-        if stage in ("stack", "color", "stretch"):
+        if stage == "stack":
+            rust_be = grep("stack.log", r"stack:\s+(.+?)\s+backend\b")
+            if rust_be:
+                out["darkroom_stack"] = rust_be
+            else:
+                out["siril"] = grep("stack.log", r"Welcome to siril (\S+)")
+        elif stage in ("color", "stretch"):
             out["siril"] = grep(f"{stage}.log", r"Welcome to siril (\S+)")
         elif stage == "bge":
             gx = grep("bge.log", r"GraXpert CLI.*?version: (\S+)")
