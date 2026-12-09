@@ -1,6 +1,5 @@
-//! Apple Silicon Metal GPU backend for fused debayer+warp and Winsorized sigma stacking.
-//! Uses half-precision (f16) CFA frame buffers and half4 strip buffers for 2x lower RAM/GPU
-//! footprint and 2x higher memory bandwidth while keeping all stacking math in f32.
+//! Apple Silicon Metal GPU backend for 2-pass RCD debayering, clamped Catmull-Rom bicubic
+//! homography warping, and Winsorized sigma stacking.
 
 #[cfg(target_os = "macos")]
 pub mod backend {
@@ -13,21 +12,32 @@ pub mod backend {
 
     use crate::calib::BayerPattern;
     use crate::register::{Canvas, Homography};
-    use crate::stack::Interp;
+    use crate::stack::{source_band_for_strip, Interp};
 
     const SHADER_SRC: &str = include_str!("../shaders/stack.metal");
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct DebayerParams {
+        src_w: u32,
+        src_h: u32,
+        band_y0: u32,
+        band_h: u32,
+        bayer: u32,
+    }
 
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct WarpParams {
         src_w: u32,
         src_h: u32,
+        band_y0: u32,
+        band_h: u32,
         out_w: u32,
         strip_h: u32,
         y0: u32,
         ox: i32,
         oy: i32,
-        bayer: u32,
         interp: u32,
         h00: f32, h01: f32, h02: f32,
         h10: f32, h11: f32, h12: f32,
@@ -49,6 +59,8 @@ pub mod backend {
     pub struct MetalStacker {
         device: Device,
         queue: metal::CommandQueue,
+        rcd_green_pipe: ComputePipelineState,
+        rcd_chroma_pipe: ComputePipelineState,
         warp_pipe: ComputePipelineState,
         stack_pipe: ComputePipelineState,
         pub device_name: String,
@@ -58,7 +70,8 @@ pub mod backend {
     fn make_warp_params(
         src_w: usize,
         src_h: usize,
-        bayer: BayerPattern,
+        band_y0: usize,
+        band_h: usize,
         interp: Interp,
         canvas: Canvas,
         y0: usize,
@@ -71,12 +84,13 @@ pub mod backend {
         WarpParams {
             src_w: src_w as u32,
             src_h: src_h as u32,
+            band_y0: band_y0 as u32,
+            band_h: band_h as u32,
             out_w: canvas.width as u32,
             strip_h: strip_h as u32,
             y0: y0 as u32,
             ox: canvas.ox,
             oy: canvas.oy,
-            bayer: bayer.as_u32(),
             interp: interp as u32,
             h00: m[0] as f32, h01: m[1] as f32, h02: m[2] as f32,
             h10: m[3] as f32, h11: m[4] as f32, h12: m[5] as f32,
@@ -96,22 +110,24 @@ pub mod backend {
                 let lib = device
                     .new_library_with_source(SHADER_SRC, &opts)
                     .map_err(|e| format!("Metal shader compile failed: {e}"))?;
-                let warp_fn = lib
-                    .get_function("debayer_warp_frame", None)
-                    .map_err(|e| format!("missing debayer_warp_frame: {e}"))?;
-                let stack_fn = lib
-                    .get_function("winsorized_stack_strip", None)
-                    .map_err(|e| format!("missing winsorized_stack_strip: {e}"))?;
-                let warp_pipe = device
-                    .new_compute_pipeline_state_with_function(&warp_fn)
-                    .map_err(|e| format!("warp pipeline: {e}"))?;
-                let stack_pipe = device
-                    .new_compute_pipeline_state_with_function(&stack_fn)
-                    .map_err(|e| format!("stack pipeline: {e}"))?;
+                let pipe = |name: &str| -> Result<ComputePipelineState, String> {
+                    let f = lib
+                        .get_function(name, None)
+                        .map_err(|e| format!("missing {name}: {e}"))?;
+                    device
+                        .new_compute_pipeline_state_with_function(&f)
+                        .map_err(|e| format!("{name} pipeline: {e}"))
+                };
+                let rcd_green_pipe = pipe("rcd_green_band")?;
+                let rcd_chroma_pipe = pipe("rcd_chroma_band")?;
+                let warp_pipe = pipe("warp_rgb_frame")?;
+                let stack_pipe = pipe("winsorized_stack_strip")?;
                 let queue = device.new_command_queue();
                 Ok(Self {
                     device,
                     queue,
+                    rcd_green_pipe,
+                    rcd_chroma_pipe,
                     warp_pipe,
                     stack_pipe,
                     device_name,
@@ -120,9 +136,9 @@ pub mod backend {
         }
 
         /// Fast cached path: moves each kept `f16` CFA frame once into Unified Memory Metal
-        /// `half` buffers (freeing the Rust Vec as it goes so peak RAM stays 1x), allocates a
-        /// `half4` strip buffer once, and dispatches all frame warps + Winsorized stack for each
-        /// strip in a single Metal command buffer.
+        /// `half` buffers (freeing the Rust Vec as it goes), reuses one GPU scratch pair
+        /// (`green_band` + `rgb_band`) across all frames, and encodes RCD debayer + warp for
+        /// every frame plus Winsorized stacking in one Metal command buffer per strip.
         #[allow(clippy::too_many_arguments)]
         pub fn stack_all_cached(
             &self,
@@ -145,6 +161,7 @@ pub mod backend {
         ) -> Result<(), String> {
             let n_frames = frames_cfa.len();
             let opts = MTLResourceOptions::StorageModeShared;
+            let priv_opts = MTLResourceOptions::StorageModePrivate;
 
             autoreleasepool(|| {
                 let frame_bytes = (src_w * src_h * mem::size_of::<u16>()) as u64;
@@ -159,11 +176,28 @@ pub mod backend {
                     drop(cfa);
                 }
 
-                // float4 strip buffer = 16 bytes per warped pixel (full f32 precision for Winsorized clipping)
+                // Compute max source band height needed across all strips/frames for scratch sizing
+                let mut max_band_h = 1usize;
+                let mut y0 = 0usize;
+                while y0 < canvas.height {
+                    let sh = max_strip_h.min(canvas.height - y0);
+                    for h in homographies {
+                        let (_, bh) = source_band_for_strip(src_h, canvas, y0, sh, h);
+                        max_band_h = max_band_h.max(bh);
+                    }
+                    y0 += sh;
+                }
+                let green_band_buf = self
+                    .device
+                    .new_buffer((src_w * max_band_h * mem::size_of::<f32>()) as u64, priv_opts);
+                let rgb_band_buf = self
+                    .device
+                    .new_buffer((src_w * max_band_h * 4 * mem::size_of::<f32>()) as u64, priv_opts);
+
                 let max_pixels = max_strip_h * canvas.width;
                 let strip_buf = self.device.new_buffer(
                     (n_frames * max_pixels * 4 * mem::size_of::<f32>()) as u64,
-                    opts,
+                    priv_opts,
                 );
                 let plane_bytes = (max_pixels * mem::size_of::<f32>()) as u64;
                 let r_buf = self.device.new_buffer(plane_bytes, opts);
@@ -182,18 +216,58 @@ pub mod backend {
                 while y0 < canvas.height {
                     let sh = max_strip_h.min(canvas.height - y0);
                     let n_pixels = sh * canvas.width;
-                    let grid2d = MTLSize::new(canvas.width as u64, sh as u64, 1);
+                    let grid2d_warp = MTLSize::new(canvas.width as u64, sh as u64, 1);
                     let grid1d = MTLSize::new(n_pixels as u64, 1, 1);
 
                     autoreleasepool(|| {
                         let cmd = self.queue.new_command_buffer();
                         let enc = cmd.new_compute_command_encoder();
-                        enc.set_compute_pipeline_state(&self.warp_pipe);
                         for f in 0..n_frames {
+                            let (by0, bh) = source_band_for_strip(
+                                src_h,
+                                canvas,
+                                y0,
+                                sh,
+                                &homographies[f],
+                            );
+                            let dp = DebayerParams {
+                                src_w: src_w as u32,
+                                src_h: src_h as u32,
+                                band_y0: by0 as u32,
+                                band_h: bh as u32,
+                                bayer: bayer.as_u32(),
+                            };
+                            let grid2d_band = MTLSize::new(src_w as u64, bh as u64, 1);
+
+                            // Pass 1a: RCD green on source band
+                            enc.set_compute_pipeline_state(&self.rcd_green_pipe);
+                            enc.set_buffer(0, Some(&frame_bufs[f]), 0);
+                            enc.set_buffer(1, Some(&green_band_buf), 0);
+                            enc.set_bytes(
+                                2,
+                                mem::size_of::<DebayerParams>() as u64,
+                                &dp as *const _ as *const _,
+                            );
+                            enc.dispatch_threads(grid2d_band, tg2d);
+
+                            // Pass 1b: RCD chroma on source band
+                            enc.set_compute_pipeline_state(&self.rcd_chroma_pipe);
+                            enc.set_buffer(0, Some(&frame_bufs[f]), 0);
+                            enc.set_buffer(1, Some(&green_band_buf), 0);
+                            enc.set_buffer(2, Some(&rgb_band_buf), 0);
+                            enc.set_bytes(
+                                3,
+                                mem::size_of::<DebayerParams>() as u64,
+                                &dp as *const _ as *const _,
+                            );
+                            enc.dispatch_threads(grid2d_band, tg2d);
+
+                            // Pass 2: bicubic/bilinear homography warp into strip_buf[f]
                             let wp = make_warp_params(
                                 src_w,
                                 src_h,
-                                bayer,
+                                by0,
+                                bh,
                                 interp,
                                 canvas,
                                 y0,
@@ -203,16 +277,18 @@ pub mod backend {
                                 offsets[f],
                             );
                             let frame_offset = (f * n_pixels * 4 * mem::size_of::<f32>()) as u64;
-                            enc.set_buffer(0, Some(&frame_bufs[f]), 0);
+                            enc.set_compute_pipeline_state(&self.warp_pipe);
+                            enc.set_buffer(0, Some(&rgb_band_buf), 0);
                             enc.set_buffer(1, Some(&strip_buf), frame_offset);
                             enc.set_bytes(
                                 2,
                                 mem::size_of::<WarpParams>() as u64,
                                 &wp as *const _ as *const _,
                             );
-                            enc.dispatch_threads(grid2d, tg2d);
+                            enc.dispatch_threads(grid2d_warp, tg2d);
                         }
 
+                        // Pass 3: Winsorized sigma-clipped stack across all frames in strip
                         let sp = StackParams {
                             n_frames: n_frames as u32,
                             n_pixels: n_pixels as u32,
@@ -263,7 +339,7 @@ pub mod backend {
         }
 
         /// Streaming path for huge datasets exceeding `--ram-gb`: holds only ONE staging
-        /// `half` CFA buffer at a time, reading & calibrating each frame via `load_frame(f)`.
+        /// `half` CFA buffer at a time.
         #[allow(clippy::too_many_arguments)]
         pub fn stack_all_streaming<F>(
             &self,
@@ -289,12 +365,30 @@ pub mod backend {
             F: FnMut(usize) -> Result<Vec<u16>, String>,
         {
             let opts = MTLResourceOptions::StorageModeShared;
+            let priv_opts = MTLResourceOptions::StorageModePrivate;
 
             autoreleasepool(|| {
+                let mut max_band_h = 1usize;
+                let mut y0 = 0usize;
+                while y0 < canvas.height {
+                    let sh = max_strip_h.min(canvas.height - y0);
+                    for h in homographies {
+                        let (_, bh) = source_band_for_strip(src_h, canvas, y0, sh, h);
+                        max_band_h = max_band_h.max(bh);
+                    }
+                    y0 += sh;
+                }
+                let green_band_buf = self
+                    .device
+                    .new_buffer((src_w * max_band_h * mem::size_of::<f32>()) as u64, priv_opts);
+                let rgb_band_buf = self
+                    .device
+                    .new_buffer((src_w * max_band_h * 4 * mem::size_of::<f32>()) as u64, priv_opts);
+
                 let max_pixels = max_strip_h * canvas.width;
                 let strip_buf = self.device.new_buffer(
                     (n_frames * max_pixels * 4 * mem::size_of::<f32>()) as u64,
-                    opts,
+                    priv_opts,
                 );
                 let src_buf = self
                     .device
@@ -316,7 +410,7 @@ pub mod backend {
                 while y0 < canvas.height {
                     let sh = max_strip_h.min(canvas.height - y0);
                     let n_pixels = sh * canvas.width;
-                    let grid2d = MTLSize::new(canvas.width as u64, sh as u64, 1);
+                    let grid2d_warp = MTLSize::new(canvas.width as u64, sh as u64, 1);
                     let grid1d = MTLSize::new(n_pixels as u64, 1, 1);
 
                     for f in 0..n_frames {
@@ -328,10 +422,20 @@ pub mod backend {
                                 src_w * src_h,
                             );
                         }
+                        let (by0, bh) =
+                            source_band_for_strip(src_h, canvas, y0, sh, &homographies[f]);
+                        let dp = DebayerParams {
+                            src_w: src_w as u32,
+                            src_h: src_h as u32,
+                            band_y0: by0 as u32,
+                            band_h: bh as u32,
+                            bayer: bayer.as_u32(),
+                        };
                         let wp = make_warp_params(
                             src_w,
                             src_h,
-                            bayer,
+                            by0,
+                            bh,
                             interp,
                             canvas,
                             y0,
@@ -340,19 +444,41 @@ pub mod backend {
                             scales[f],
                             offsets[f],
                         );
+                        let grid2d_band = MTLSize::new(src_w as u64, bh as u64, 1);
                         autoreleasepool(|| {
                             let cmd = self.queue.new_command_buffer();
                             let enc = cmd.new_compute_command_encoder();
-                            enc.set_compute_pipeline_state(&self.warp_pipe);
+                            enc.set_compute_pipeline_state(&self.rcd_green_pipe);
                             enc.set_buffer(0, Some(&src_buf), 0);
+                            enc.set_buffer(1, Some(&green_band_buf), 0);
+                            enc.set_bytes(
+                                2,
+                                mem::size_of::<DebayerParams>() as u64,
+                                &dp as *const _ as *const _,
+                            );
+                            enc.dispatch_threads(grid2d_band, tg2d);
+
+                            enc.set_compute_pipeline_state(&self.rcd_chroma_pipe);
+                            enc.set_buffer(0, Some(&src_buf), 0);
+                            enc.set_buffer(1, Some(&green_band_buf), 0);
+                            enc.set_buffer(2, Some(&rgb_band_buf), 0);
+                            enc.set_bytes(
+                                3,
+                                mem::size_of::<DebayerParams>() as u64,
+                                &dp as *const _ as *const _,
+                            );
+                            enc.dispatch_threads(grid2d_band, tg2d);
+
                             let frame_offset = (f * n_pixels * 4 * mem::size_of::<f32>()) as u64;
+                            enc.set_compute_pipeline_state(&self.warp_pipe);
+                            enc.set_buffer(0, Some(&rgb_band_buf), 0);
                             enc.set_buffer(1, Some(&strip_buf), frame_offset);
                             enc.set_bytes(
                                 2,
                                 mem::size_of::<WarpParams>() as u64,
                                 &wp as *const _ as *const _,
                             );
-                            enc.dispatch_threads(grid2d, tg2d);
+                            enc.dispatch_threads(grid2d_warp, tg2d);
                             enc.end_encoding();
                             cmd.commit();
                             cmd.wait_until_completed();

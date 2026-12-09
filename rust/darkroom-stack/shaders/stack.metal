@@ -1,23 +1,32 @@
-// Apple Metal compute kernels for fused Malvar-He-Cutler 5x5 debayering,
-// clamped Catmull-Rom bicubic (or bilinear) homography warping, add+scale normalization,
-// and Winsorized sigma stacking.
+// Apple Metal compute kernels for:
+//   1. 2-pass RCD (Ratio-Corrected / directional color-difference) CFA demosaicing on a source band
+//   2. Clamped Catmull-Rom bicubic (or bilinear) homography warping + add+scale normalization
+//   3. Weighted Winsorized sigma-clipped stacking in full 32-bit float3
 //
-// Uses half-precision (f16) CFA frame buffers and half4 strip buffers for 2x lower RAM/GPU
-// footprint and 2x higher memory bandwidth on Apple Silicon, while keeping all demosaicing,
-// interpolation, Welford variance, and Winsorized accumulation in full 32-bit float.
+// Input CFA frames are stored as IEEE 754 half (f16, 2 B/px) for 2x denser RAM/GPU footprint,
+// while demosaicing, warping, and Winsorized stacking run in full 32-bit float.
 
 #include <metal_stdlib>
 using namespace metal;
 
+struct DebayerParams {
+    uint src_w;
+    uint src_h;
+    uint band_y0;       // first source row in this band
+    uint band_h;        // number of source rows in this band
+    uint bayer;         // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
+};
+
 struct WarpParams {
     uint src_w;
     uint src_h;
+    uint band_y0;       // first source row present in rgb_band
+    uint band_h;        // height of rgb_band
     uint out_w;
     uint strip_h;
     uint y0;            // starting output row of this strip
     int  ox;            // output canvas origin offset in reference coordinates
     int  oy;
-    uint bayer;         // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
     uint interp;        // 0=bilinear, 1=bicubic (clamped Catmull-Rom)
     // Inverse homography H: reference (rx, ry) -> source (sx, sy)
     float h00, h01, h02;
@@ -52,37 +61,127 @@ inline float sample_cfa(device const half* src, int x, int y, int w, int h) {
     return float(src[cy * w + cx]);
 }
 
-// Malvar-He-Cutler (2004) 5x5 gradient-corrected linear CFA demosaicing at integer (x, y).
-inline float3 debayer_mhc(device const half* src, int x, int y, int w, int h, uint bayer) {
-    float c  = sample_cfa(src, x, y, w, h);
-    float n1 = sample_cfa(src, x, y - 1, w, h);
-    float s1 = sample_cfa(src, x, y + 1, w, h);
-    float w1 = sample_cfa(src, x - 1, y, w, h);
-    float e1 = sample_cfa(src, x + 1, y, w, h);
-    float n2 = sample_cfa(src, x, y - 2, w, h);
-    float s2 = sample_cfa(src, x, y + 2, w, h);
-    float w2 = sample_cfa(src, x - 2, y, w, h);
-    float e2 = sample_cfa(src, x + 2, y, w, h);
-    float nw = sample_cfa(src, x - 1, y - 1, w, h);
-    float ne = sample_cfa(src, x + 1, y - 1, w, h);
-    float sw = sample_cfa(src, x - 1, y + 1, w, h);
-    float se = sample_cfa(src, x + 1, y + 1, w, h);
+inline float sample_green(device const float* green_band, int x, int y, int w, int band_y0, int band_h) {
+    int cx = clamp(x, 0, w - 1);
+    int cy = clamp(y - band_y0, 0, band_h - 1);
+    return green_band[cy * w + cx];
+}
 
-    uint col = cfa_color(x, y, bayer);
-    if (col == 0u) {
-        float g = (4.0f * c + 2.0f * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125f;
-        float b = (6.0f * c + 2.0f * (nw + ne + sw + se) - 1.5f * (n2 + s2 + w2 + e2)) * 0.125f;
-        return float3(c, g, b);
-    } else if (col == 2u) {
-        float g = (4.0f * c + 2.0f * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125f;
-        float r = (6.0f * c + 2.0f * (nw + ne + sw + se) - 1.5f * (n2 + s2 + w2 + e2)) * 0.125f;
-        return float3(r, g, c);
-    } else {
-        bool r_on_row = (cfa_color(x + 1, y, bayer) == 0u);
-        float h_val = (5.0f * c + 4.0f * (w1 + e1) - (nw + ne + sw + se + w2 + e2) + 0.5f * (n2 + s2)) * 0.125f;
-        float v_val = (5.0f * c + 4.0f * (n1 + s1) - (nw + ne + sw + se + n2 + s2) + 0.5f * (w2 + e2)) * 0.125f;
-        return r_on_row ? float3(h_val, c, v_val) : float3(v_val, c, h_val);
+// Kernel 1a: RCD Pass 1 — directional gradient-weighted green channel reconstruction.
+kernel void rcd_green_band(
+    device const half* src_cfa [[buffer(0)]],
+    device float* green_band   [[buffer(1)]],
+    constant DebayerParams& p  [[buffer(2)]],
+    uint2 gid                  [[thread_position_in_grid]])
+{
+    if (gid.x >= p.src_w || gid.y >= p.band_h) return;
+    int x = int(gid.x);
+    int y = int(p.band_y0 + gid.y);
+    int w = int(p.src_w);
+    int h = int(p.src_h);
+    uint out_idx = gid.y * p.src_w + gid.x;
+
+    float c = sample_cfa(src_cfa, x, y, w, h);
+    if (cfa_color(x, y, p.bayer) == 1u) {
+        green_band[out_idx] = c;
+        return;
     }
+
+    float n1 = sample_cfa(src_cfa, x, y - 1, w, h);
+    float s1 = sample_cfa(src_cfa, x, y + 1, w, h);
+    float w1 = sample_cfa(src_cfa, x - 1, y, w, h);
+    float e1 = sample_cfa(src_cfa, x + 1, y, w, h);
+    float n2 = sample_cfa(src_cfa, x, y - 2, w, h);
+    float s2 = sample_cfa(src_cfa, x, y + 2, w, h);
+    float w2 = sample_cfa(src_cfa, x - 2, y, w, h);
+    float e2 = sample_cfa(src_cfa, x + 2, y, w, h);
+    float nw = sample_cfa(src_cfa, x - 1, y - 1, w, h);
+    float ne = sample_cfa(src_cfa, x + 1, y - 1, w, h);
+    float sw = sample_cfa(src_cfa, x - 1, y + 1, w, h);
+    float se = sample_cfa(src_cfa, x + 1, y + 1, w, h);
+
+    // Second-order vertical & horizontal directional energy (RCD-style)
+    float dv = (n1 - s1) * (n1 - s1)
+             + (2.0f * c - n2 - s2) * (2.0f * c - n2 - s2) * 0.5f
+             + 0.5f * ((nw - sw) * (nw - sw) + (ne - se) * (ne - se));
+    float dh = (w1 - e1) * (w1 - e1)
+             + (2.0f * c - w2 - e2) * (2.0f * c - w2 - e2) * 0.5f
+             + 0.5f * ((nw - ne) * (nw - ne) + (sw - se) * (sw - se));
+
+    // Directional green estimates with mild chroma-Laplacian detail injection (clamped against ringing)
+    float g_v = 0.5f * (n1 + s1) + 0.25f * (2.0f * c - n2 - s2);
+    float g_h = 0.5f * (w1 + e1) + 0.25f * (2.0f * c - w2 - e2);
+
+    float eps = 1e-6f;
+    float wv = 1.0f / (dv + eps);
+    float wh = 1.0f / (dh + eps);
+    float g = (wv * g_v + wh * g_h) / (wv + wh);
+
+    // Guard against negative undershoot around bright undersampled stars
+    float g_min = min(min(n1, s1), min(w1, e1));
+    float g_max = max(max(n1, s1), max(w1, e1));
+    green_band[out_idx] = clamp(g, g_min * 0.5f, max(g_max * 1.5f, g_max + 1e-5f));
+}
+
+// Kernel 1b: RCD Pass 2 — directional color-difference (R-G, B-G) interpolation using reconstructed G.
+kernel void rcd_chroma_band(
+    device const half* src_cfa    [[buffer(0)]],
+    device const float* green_band[[buffer(1)]],
+    device float4* rgb_band       [[buffer(2)]],
+    constant DebayerParams& p     [[buffer(3)]],
+    uint2 gid                     [[thread_position_in_grid]])
+{
+    if (gid.x >= p.src_w || gid.y >= p.band_h) return;
+    int x = int(gid.x);
+    int y = int(p.band_y0 + gid.y);
+    int w = int(p.src_w);
+    int h = int(p.src_h);
+    int by0 = int(p.band_y0);
+    int bh = int(p.band_h);
+    uint out_idx = gid.y * p.src_w + gid.x;
+
+    float g = green_band[out_idx];
+    float c = sample_cfa(src_cfa, x, y, w, h);
+    uint col = cfa_color(x, y, p.bayer);
+
+    float r, b;
+    if (col == 0u || col == 2u) {
+        // Opposite chroma from 4 diagonal neighbors via P/Q directional color-difference weighting
+        float d_nw = sample_cfa(src_cfa, x - 1, y - 1, w, h) - sample_green(green_band, x - 1, y - 1, w, by0, bh);
+        float d_ne = sample_cfa(src_cfa, x + 1, y - 1, w, h) - sample_green(green_band, x + 1, y - 1, w, by0, bh);
+        float d_sw = sample_cfa(src_cfa, x - 1, y + 1, w, h) - sample_green(green_band, x - 1, y + 1, w, by0, bh);
+        float d_se = sample_cfa(src_cfa, x + 1, y + 1, w, h) - sample_green(green_band, x + 1, y + 1, w, by0, bh);
+
+        float dp = (d_nw - d_se) * (d_nw - d_se);
+        float dq = (d_ne - d_sw) * (d_ne - d_sw);
+        float eps = 1e-6f;
+        float wp = 1.0f / (dp + eps);
+        float wq = 1.0f / (dq + eps);
+        float opp_diff = (wp * 0.5f * (d_nw + d_se) + wq * 0.5f * (d_ne + d_sw)) / (wp + wq);
+        float opp = max(0.0f, g + opp_diff);
+
+        if (col == 0u) {
+            r = c;
+            b = opp;
+        } else {
+            r = opp;
+            b = c;
+        }
+    } else {
+        // G site: interpolate H and V color differences directly from adjacent R/B sites
+        float d_w = sample_cfa(src_cfa, x - 1, y, w, h) - sample_green(green_band, x - 1, y, w, by0, bh);
+        float d_e = sample_cfa(src_cfa, x + 1, y, w, h) - sample_green(green_band, x + 1, y, w, by0, bh);
+        float d_n = sample_cfa(src_cfa, x, y - 1, w, h) - sample_green(green_band, x, y - 1, w, by0, bh);
+        float d_s = sample_cfa(src_cfa, x, y + 1, w, h) - sample_green(green_band, x, y + 1, w, by0, bh);
+
+        float h_val = max(0.0f, g + 0.5f * (d_w + d_e));
+        float v_val = max(0.0f, g + 0.5f * (d_n + d_s));
+        bool r_on_row = (cfa_color(x + 1, y, p.bayer) == 0u);
+        r = r_on_row ? h_val : v_val;
+        b = r_on_row ? v_val : h_val;
+    }
+
+    rgb_band[out_idx] = float4(r, g, b, 1.0f);
 }
 
 // Catmull-Rom cubic spline weights for fractional offset t in [0, 1]
@@ -97,12 +196,18 @@ inline float4 catmull_rom_weights(float t) {
     );
 }
 
-// Kernel 1: fused debayer + homography warp + add+scale normalization into one float4 strip slot.
-kernel void debayer_warp_frame(
-    device const half* src_cfa [[buffer(0)]],
-    device float4* strip_frame [[buffer(1)]],   // .rgb = warped pixel, .a = 1.0 if valid else 0.0
-    constant WarpParams& p     [[buffer(2)]],
-    uint2 gid                  [[thread_position_in_grid]])
+inline float3 sample_rgb_band(device const float4* rgb_band, int x, int y, int w, int band_y0, int band_h) {
+    int cx = clamp(x, 0, w - 1);
+    int cy = clamp(y - band_y0, 0, band_h - 1);
+    return rgb_band[cy * w + cx].xyz;
+}
+
+// Kernel 2: homography warp (clamped bicubic or bilinear) from debayered rgb_band + add+scale norm.
+kernel void warp_rgb_frame(
+    device const float4* rgb_band [[buffer(0)]],
+    device float4* strip_frame    [[buffer(1)]],   // .rgb = warped pixel, .a = 1.0 if valid else 0.0
+    constant WarpParams& p        [[buffer(2)]],
+    uint2 gid                     [[thread_position_in_grid]])
 {
     if (gid.x >= p.out_w || gid.y >= p.strip_h) return;
     uint out_idx = gid.y * p.out_w + gid.x;
@@ -129,19 +234,19 @@ kernel void debayer_warp_frame(
     int y0 = int(floor(sy));
     float fx = sx - float(x0);
     float fy = sy - float(y0);
+    int by0 = int(p.band_y0);
+    int bh = int(p.band_h);
 
     float3 rgb;
     if (p.interp == 0u) {
         int x1 = min(x0 + 1, w - 1);
         int y1 = min(y0 + 1, h - 1);
-        float3 c00 = debayer_mhc(src_cfa, x0, y0, w, h, p.bayer);
-        float3 c10 = debayer_mhc(src_cfa, x1, y0, w, h, p.bayer);
-        float3 c01 = debayer_mhc(src_cfa, x0, y1, w, h, p.bayer);
-        float3 c11 = debayer_mhc(src_cfa, x1, y1, w, h, p.bayer);
+        float3 c00 = sample_rgb_band(rgb_band, x0, y0, w, by0, bh);
+        float3 c10 = sample_rgb_band(rgb_band, x1, y0, w, by0, bh);
+        float3 c01 = sample_rgb_band(rgb_band, x0, y1, w, by0, bh);
+        float3 c11 = sample_rgb_band(rgb_band, x1, y1, w, by0, bh);
         rgb = mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
     } else {
-        // Clamped Catmull-Rom 4x4 bicubic: preserves sub-pixel star peaks while preventing
-        // dark undershoot ringing around bright stars (matches Siril -clamping behavior).
         float4 wx = catmull_rom_weights(fx);
         float4 wy = catmull_rom_weights(fy);
         float3 acc = float3(0.0f);
@@ -152,7 +257,7 @@ kernel void debayer_warp_frame(
             float3 row_acc = float3(0.0f);
             for (int i = 0; i < 4; ++i) {
                 int sx_i = clamp(x0 + i - 1, 0, w - 1);
-                float3 s = debayer_mhc(src_cfa, sx_i, sy_i, w, h, p.bayer);
+                float3 s = sample_rgb_band(rgb_band, sx_i, sy_i, w, by0, bh);
                 if ((i == 1 || i == 2) && (j == 1 || j == 2)) {
                     c_min = min(c_min, s);
                     c_max = max(c_max, s);
@@ -161,7 +266,6 @@ kernel void debayer_warp_frame(
             }
             acc += row_acc * wy[j];
         }
-        // Prevent dark undershoot below 2x2 neighborhood; allow up to +25% sub-pixel peak recovery
         rgb = clamp(acc, c_min, max(c_max * 1.25f, c_max));
     }
 
@@ -172,8 +276,7 @@ kernel void debayer_warp_frame(
     strip_frame[out_idx] = float4(rgb, 1.0f);
 }
 
-// Kernel 2: weighted Winsorized sigma-clipped stacking across all frames for each pixel in a strip.
-// Uses full 32-bit float4 strip slots and Welford online variance for exact CPU parity.
+// Kernel 3: weighted Winsorized sigma-clipped stacking across all frames for each pixel in a strip.
 kernel void winsorized_stack_strip(
     device const float4* strip_all [[buffer(0)]],  // [frame * n_pixels + pix]
     device const float* weights    [[buffer(1)]],  // [n_frames]
@@ -185,7 +288,6 @@ kernel void winsorized_stack_strip(
 {
     if (pix >= p.n_pixels) return;
 
-    // Pass 1: Welford's online mean/variance for R, G, B simultaneously
     uint count = 0u;
     float3 center = float3(0.0f);
     float3 m2 = float3(0.0f);
@@ -227,7 +329,6 @@ kernel void winsorized_stack_strip(
     float3 sigma = sqrt(max(m2 * inv_n, float3(0.0f)));
     bool3 done = (sigma < float3(1e-7f));
 
-    // Iterative Winsorized clipping (Huber 1.5*sigma clamp, 1.134 scale correction)
     for (uint it = 0u; it < p.max_iters; ++it) {
         if (all(done)) break;
         float3 lo = center - 1.5f * sigma;
@@ -252,7 +353,6 @@ kernel void winsorized_stack_strip(
         done = done | conv | (sigma < float3(1e-7f));
     }
 
-    // Final rejection & weighted mean per channel
     float3 lo_cut = center - p.sigma_low * sigma;
     float3 hi_cut = center + p.sigma_high * sigma;
     bool3 flat = (sigma < float3(1e-7f));

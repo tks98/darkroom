@@ -71,63 +71,115 @@ pub fn pack_cfa_f16(cfa: &[f32]) -> Vec<u16> {
     cfa.iter().map(|&v| f32_to_f16(v)).collect()
 }
 
-/// Malvar-He-Cutler 5x5 debayering directly from a packed `f16` CFA buffer (for CPU path).
-#[inline]
-pub fn debayer_mhc_pixel_f16(
+/// 2-pass RCD (directional color-difference) demosaicing on a source row band `[band_y0 .. band_y0 + band_h)`
+/// from a packed `f16` CFA buffer (matches `rcd_green_band` + `rcd_chroma_band` in `shaders/stack.metal`).
+pub fn debayer_rcd_band_f16(
     cfa: &[u16],
-    x: usize,
-    y: usize,
     w: usize,
     h: usize,
+    band_y0: usize,
+    band_h: usize,
     bayer: BayerPattern,
-) -> [f32; 3] {
+) -> Vec<[f32; 3]> {
     let at = |ix: isize, iy: isize| -> f32 {
         let cx = ix.clamp(0, (w - 1) as isize) as usize;
         let cy = iy.clamp(0, (h - 1) as isize) as usize;
         f16_to_f32(cfa[cy * w + cx])
     };
-    let ix = x as isize;
-    let iy = y as isize;
-    let c = at(ix, iy);
-    let n1 = at(ix, iy - 1);
-    let s1 = at(ix, iy + 1);
-    let w1 = at(ix - 1, iy);
-    let e1 = at(ix + 1, iy);
-    let n2 = at(ix, iy - 2);
-    let s2 = at(ix, iy + 2);
-    let w2 = at(ix - 2, iy);
-    let e2 = at(ix + 2, iy);
-    let nw = at(ix - 1, iy - 1);
-    let ne = at(ix + 1, iy - 1);
-    let sw = at(ix - 1, iy + 1);
-    let se = at(ix + 1, iy + 1);
+    let mut green = vec![0.0f32; band_h * w];
+    let eps = 1e-6f32;
 
-    match bayer.color(x, y) {
-        0 => {
-            let g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
-            let b = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
-            [c, g, b]
-        }
-        2 => {
-            let g = (4.0 * c + 2.0 * (n1 + s1 + w1 + e1) - (n2 + s2 + w2 + e2)) * 0.125;
-            let r = (6.0 * c + 2.0 * (nw + ne + sw + se) - 1.5 * (n2 + s2 + w2 + e2)) * 0.125;
-            [r, g, c]
-        }
-        _ => {
-            let r_on_row = bayer.color(x + 1, y) == 0;
-            let h_val =
-                (5.0 * c + 4.0 * (w1 + e1) - (nw + ne + sw + se + w2 + e2) + 0.5 * (n2 + s2))
-                    * 0.125;
-            let v_val =
-                (5.0 * c + 4.0 * (n1 + s1) - (nw + ne + sw + se + n2 + s2) + 0.5 * (w2 + e2))
-                    * 0.125;
-            if r_on_row {
-                [h_val, c, v_val]
-            } else {
-                [v_val, c, h_val]
+    // Pass 1: directional gradient-weighted green reconstruction
+    for dy in 0..band_h {
+        let y = band_y0 + dy;
+        let iy = y as isize;
+        for x in 0..w {
+            let ix = x as isize;
+            let c = at(ix, iy);
+            if bayer.color(x, y) == 1 {
+                green[dy * w + x] = c;
+                continue;
             }
+            let n1 = at(ix, iy - 1);
+            let s1 = at(ix, iy + 1);
+            let w1 = at(ix - 1, iy);
+            let e1 = at(ix + 1, iy);
+            let n2 = at(ix, iy - 2);
+            let s2 = at(ix, iy + 2);
+            let w2 = at(ix - 2, iy);
+            let e2 = at(ix + 2, iy);
+            let nw = at(ix - 1, iy - 1);
+            let ne = at(ix + 1, iy - 1);
+            let sw = at(ix - 1, iy + 1);
+            let se = at(ix + 1, iy + 1);
+
+            let dv = (n1 - s1) * (n1 - s1)
+                + (2.0 * c - n2 - s2) * (2.0 * c - n2 - s2) * 0.5
+                + 0.5 * ((nw - sw) * (nw - sw) + (ne - se) * (ne - se));
+            let dh = (w1 - e1) * (w1 - e1)
+                + (2.0 * c - w2 - e2) * (2.0 * c - w2 - e2) * 0.5
+                + 0.5 * ((nw - ne) * (nw - ne) + (sw - se) * (sw - se));
+
+            let g_v = 0.5 * (n1 + s1) + 0.25 * (2.0 * c - n2 - s2);
+            let g_h = 0.5 * (w1 + e1) + 0.25 * (2.0 * c - w2 - e2);
+            let wv = 1.0 / (dv + eps);
+            let wh = 1.0 / (dh + eps);
+            let g = (wv * g_v + wh * g_h) / (wv + wh);
+            let g_min = n1.min(s1).min(w1.min(e1));
+            let g_max = n1.max(s1).max(w1.max(e1));
+            green[dy * w + x] = g.clamp(g_min * 0.5, (g_max * 1.5).max(g_max + 1e-5));
         }
     }
+
+    let at_g = |ix: isize, iy: isize| -> f32 {
+        let cx = ix.clamp(0, (w - 1) as isize) as usize;
+        let cy = (iy - band_y0 as isize).clamp(0, (band_h - 1) as isize) as usize;
+        green[cy * w + cx]
+    };
+
+    // Pass 2: directional color-difference (R-G, B-G) interpolation
+    let mut rgb = vec![[0.0f32; 3]; band_h * w];
+    for dy in 0..band_h {
+        let y = band_y0 + dy;
+        let iy = y as isize;
+        for x in 0..w {
+            let ix = x as isize;
+            let g = green[dy * w + x];
+            let c = at(ix, iy);
+            let col = bayer.color(x, y);
+            let (r, b) = if col == 0 || col == 2 {
+                let d_nw = at(ix - 1, iy - 1) - at_g(ix - 1, iy - 1);
+                let d_ne = at(ix + 1, iy - 1) - at_g(ix + 1, iy - 1);
+                let d_sw = at(ix - 1, iy + 1) - at_g(ix - 1, iy + 1);
+                let d_se = at(ix + 1, iy + 1) - at_g(ix + 1, iy + 1);
+                let dp = (d_nw - d_se) * (d_nw - d_se);
+                let dq = (d_ne - d_sw) * (d_ne - d_sw);
+                let wp = 1.0 / (dp + eps);
+                let wq = 1.0 / (dq + eps);
+                let opp_diff = (wp * 0.5 * (d_nw + d_se) + wq * 0.5 * (d_ne + d_sw)) / (wp + wq);
+                let opp = (g + opp_diff).max(0.0);
+                if col == 0 {
+                    (c, opp)
+                } else {
+                    (opp, c)
+                }
+            } else {
+                let d_w = at(ix - 1, iy) - at_g(ix - 1, iy);
+                let d_e = at(ix + 1, iy) - at_g(ix + 1, iy);
+                let d_n = at(ix, iy - 1) - at_g(ix, iy - 1);
+                let d_s = at(ix, iy + 1) - at_g(ix, iy + 1);
+                let h_val = (g + 0.5 * (d_w + d_e)).max(0.0);
+                let v_val = (g + 0.5 * (d_n + d_s)).max(0.0);
+                if bayer.color(x + 1, y) == 0 {
+                    (h_val, v_val)
+                } else {
+                    (v_val, h_val)
+                }
+            };
+            rgb[dy * w + x] = [r, g, b];
+        }
+    }
+    rgb
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

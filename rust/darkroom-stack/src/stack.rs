@@ -7,7 +7,7 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::calib::{debayer_mhc_pixel_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
+use crate::calib::{debayer_rcd_band_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
 use crate::fits::{read_fits, write_rgb_f32_fits, FitsHeader};
 use crate::register::{
     choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame, Canvas,
@@ -100,14 +100,56 @@ fn catmull_rom_weights(t: f32) -> [f32; 4] {
     ]
 }
 
+/// Compute the source CFA row band `[band_y0 .. band_y0 + band_h)` needed to RCD-debayer
+/// and bicubic-warp an output strip `[y0 .. y0 + strip_h)` under `h`, padded by ±6 rows.
+pub fn source_band_for_strip(
+    src_h: usize,
+    canvas: Canvas,
+    y0: usize,
+    strip_h: usize,
+    h: &Homography,
+) -> (usize, usize) {
+    let corners = [
+        (canvas.ox as f64, (y0 as f64) + canvas.oy as f64),
+        ((canvas.width.saturating_sub(1)) as f64 + canvas.ox as f64, (y0 as f64) + canvas.oy as f64),
+        (canvas.ox as f64, (y0 + strip_h.saturating_sub(1)) as f64 + canvas.oy as f64),
+        (
+            (canvas.width.saturating_sub(1)) as f64 + canvas.ox as f64,
+            (y0 + strip_h.saturating_sub(1)) as f64 + canvas.oy as f64,
+        ),
+    ];
+    let mut y_min = f64::INFINITY;
+    let mut y_max = f64::NEG_INFINITY;
+    for (rx, ry) in corners {
+        if let Some((_, sy)) = h.apply(rx, ry) {
+            y_min = y_min.min(sy);
+            y_max = y_max.max(sy);
+        }
+    }
+    if !y_min.is_finite() || !y_max.is_finite() {
+        return (0, src_h);
+    }
+    let lo = (y_min.floor() as isize - 6).clamp(0, (src_h - 1) as isize) as usize;
+    let hi = (y_max.ceil() as isize + 6).clamp(0, (src_h - 1) as isize) as usize;
+    (lo, (hi.saturating_sub(lo)) + 1)
+}
+
 #[inline]
-fn sample_warped_pixel(
-    cfa: &[u16],
+fn sample_rgb_band(rgb: &[[f32; 3]], x: isize, y: isize, w: usize, band_y0: usize, band_h: usize) -> [f32; 3] {
+    let cx = x.clamp(0, (w - 1) as isize) as usize;
+    let cy = (y - band_y0 as isize).clamp(0, (band_h - 1) as isize) as usize;
+    rgb[cy * w + cx]
+}
+
+#[inline]
+fn sample_warped_rgb_band(
+    rgb: &[[f32; 3]],
     sx: f64,
     sy: f64,
     src_w: usize,
     src_h: usize,
-    bayer: BayerPattern,
+    band_y0: usize,
+    band_h: usize,
     interp: Interp,
 ) -> [f32; 3] {
     let x0 = sx.floor() as isize;
@@ -117,21 +159,19 @@ fn sample_warped_pixel(
 
     match interp {
         Interp::Bilinear => {
-            let ux0 = x0 as usize;
-            let uy0 = y0 as usize;
-            let ux1 = (ux0 + 1).min(src_w - 1);
-            let uy1 = (uy0 + 1).min(src_h - 1);
-            let c00 = debayer_mhc_pixel_f16(cfa, ux0, uy0, src_w, src_h, bayer);
-            let c10 = debayer_mhc_pixel_f16(cfa, ux1, uy0, src_w, src_h, bayer);
-            let c01 = debayer_mhc_pixel_f16(cfa, ux0, uy1, src_w, src_h, bayer);
-            let c11 = debayer_mhc_pixel_f16(cfa, ux1, uy1, src_w, src_h, bayer);
-            let mut rgb = [0.0f32; 3];
+            let x1 = (x0 + 1).min((src_w - 1) as isize);
+            let y1 = (y0 + 1).min((src_h - 1) as isize);
+            let c00 = sample_rgb_band(rgb, x0, y0, src_w, band_y0, band_h);
+            let c10 = sample_rgb_band(rgb, x1, y0, src_w, band_y0, band_h);
+            let c01 = sample_rgb_band(rgb, x0, y1, src_w, band_y0, band_h);
+            let c11 = sample_rgb_band(rgb, x1, y1, src_w, band_y0, band_h);
+            let mut out = [0.0f32; 3];
             for ch in 0..3 {
                 let top = c00[ch] * (1.0 - fx) + c10[ch] * fx;
                 let bot = c01[ch] * (1.0 - fx) + c11[ch] * fx;
-                rgb[ch] = top * (1.0 - fy) + bot * fy;
+                out[ch] = top * (1.0 - fy) + bot * fy;
             }
-            rgb
+            out
         }
         Interp::Bicubic => {
             let wx = catmull_rom_weights(fx);
@@ -140,11 +180,11 @@ fn sample_warped_pixel(
             let mut c_min = [f32::INFINITY; 3];
             let mut c_max = [f32::NEG_INFINITY; 3];
             for j in 0..4isize {
-                let sy_i = (y0 + j - 1).clamp(0, (src_h - 1) as isize) as usize;
+                let sy_i = (y0 + j - 1).clamp(0, (src_h - 1) as isize);
                 let mut row_acc = [0.0f32; 3];
                 for i in 0..4isize {
-                    let sx_i = (x0 + i - 1).clamp(0, (src_w - 1) as isize) as usize;
-                    let s = debayer_mhc_pixel_f16(cfa, sx_i, sy_i, src_w, src_h, bayer);
+                    let sx_i = (x0 + i - 1).clamp(0, (src_w - 1) as isize);
+                    let s = sample_rgb_band(rgb, sx_i, sy_i, src_w, band_y0, band_h);
                     if (i == 1 || i == 2) && (j == 1 || j == 2) {
                         for ch in 0..3 {
                             c_min[ch] = c_min[ch].min(s[ch]);
@@ -161,12 +201,12 @@ fn sample_warped_pixel(
                     acc[ch] += row_acc[ch] * wyj;
                 }
             }
-            let mut rgb = [0.0f32; 3];
+            let mut out = [0.0f32; 3];
             for ch in 0..3 {
                 let hi = (c_max[ch] * 1.25).max(c_max[ch]);
-                rgb[ch] = acc[ch].clamp(c_min[ch], hi);
+                out[ch] = acc[ch].clamp(c_min[ch], hi);
             }
-            rgb
+            out
         }
     }
 }
@@ -192,8 +232,19 @@ fn cpu_stack_strip(
 ) {
     let n_frames = frames_cfa.len();
     let out_w = canvas.width;
+    let strip_h = out_r.len() / out_w;
     let wf = (src_w - 1) as f64;
     let hf = (src_h - 1) as f64;
+
+    // Pre-debayer each frame's source band with 2-pass RCD in parallel across frames
+    let bands: Vec<(usize, usize, Vec<[f32; 3]>)> = (0..n_frames)
+        .into_par_iter()
+        .map(|f| {
+            let (by0, bh) = source_band_for_strip(src_h, canvas, y0, strip_h, &homographies[f]);
+            let rgb = debayer_rcd_band_f16(frames_cfa[f], src_w, src_h, by0, bh, bayer);
+            (by0, bh, rgb)
+        })
+        .collect();
 
     out_r
         .par_chunks_mut(out_w)
@@ -221,14 +272,9 @@ fn cpu_stack_strip(
                     if sx < 0.0 || sy < 0.0 || sx > wf || sy > hf {
                         continue;
                     }
-                    let mut rgb = sample_warped_pixel(
-                        frames_cfa[f],
-                        sx,
-                        sy,
-                        src_w,
-                        src_h,
-                        bayer,
-                        interp,
+                    let (by0, bh, ref rgb_band) = bands[f];
+                    let mut rgb = sample_warped_rgb_band(
+                        rgb_band, sx, sy, src_w, src_h, by0, bh, interp,
                     );
                     for ch in 0..3 {
                         rgb[ch] = rgb[ch] * scales[f][ch] + offsets[f][ch];
@@ -282,8 +328,10 @@ where
 
         for f in 0..n_frames {
             let cfa = load_frame(f)?;
-            let slice = &mut strip_all[f * n_pixels..(f + 1) * n_pixels];
             let h = homographies[f];
+            let (by0, bh) = source_band_for_strip(src_h, canvas, y0, sh, &h);
+            let rgb_band = debayer_rcd_band_f16(&cfa, src_w, src_h, by0, bh, bayer);
+            let slice = &mut strip_all[f * n_pixels..(f + 1) * n_pixels];
             let sc = scales[f];
             let off = offsets[f];
             slice
@@ -301,8 +349,9 @@ where
                             row[gx] = [0.0; 4];
                             continue;
                         }
-                        let mut rgb =
-                            sample_warped_pixel(&cfa, sx, sy, src_w, src_h, bayer, interp);
+                        let mut rgb = sample_warped_rgb_band(
+                            &rgb_band, sx, sy, src_w, src_h, by0, bh, interp,
+                        );
                         for ch in 0..3 {
                             rgb[ch] = rgb[ch] * sc[ch] + off[ch];
                         }

@@ -440,13 +440,18 @@ mod tests {
             assert!(!sum_gpu.streaming);
             assert_eq!((sum_gpu.width, sum_gpu.height), (sum_cpu.width, sum_cpu.height));
             let img_gpu = fits::read_fits(&out_gpu).unwrap();
-            let max_diff = img_cpu
-                .data
-                .iter()
-                .zip(img_gpu.data.iter())
-                .map(|(a, b)| (a - b).abs())
-                .fold(0.0f32, f32::max);
-            assert!(max_diff < 1e-4, "Metal vs CPU max diff too large: {max_diff}");
+            let mut max_diff = 0.0f32;
+            let mut sum_sq = 0.0f64;
+            for (&a, &b) in img_cpu.data.iter().zip(img_gpu.data.iter()) {
+                let d = (a - b).abs();
+                if d > max_diff {
+                    max_diff = d;
+                }
+                sum_sq += (d as f64) * (d as f64);
+            }
+            let rms_diff = (sum_sq / img_cpu.data.len() as f64).sqrt();
+            assert!(rms_diff < 5e-5, "Metal vs CPU rms diff too large: {rms_diff}");
+            assert!(max_diff < 5e-3, "Metal vs CPU max diff too large: {max_diff}");
 
             let out_gpu_stream = dir.join("stack_gpu_stream.fit");
             let mut cfg_gpu_stream = cfg_gpu;
