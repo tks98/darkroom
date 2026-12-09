@@ -486,3 +486,89 @@ fn test_pipeline_skip_logic() {
     let _ = config::schema(); // verify schema builds cleanly
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// ---------------------------------------------------------------- regressions (rust-v2 review)
+
+fn fits_bytes(cards: &[String], data: &[u8]) -> Vec<u8> {
+    let mut h = String::new();
+    for c in cards {
+        h.push_str(&format!("{c:<80}"));
+    }
+    h.push_str(&format!("{:<80}", "END"));
+    let mut out = h.into_bytes();
+    out.resize(out.len().div_ceil(2880) * 2880, b' ');
+    out.extend_from_slice(data);
+    out.resize(out.len().div_ceil(2880) * 2880, 0);
+    out
+}
+
+fn small_fits_cards() -> Vec<String> {
+    ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    2",
+     "NAXIS1  =                    4", "NAXIS2  =                    2"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+#[test]
+fn test_fits_header_with_non_ascii_bytes_reads() {
+    let dir = tmp_dir("fits_nonascii");
+    let mut cards = small_fits_cards();
+    cards.push("OBSERVER= 'x'".to_string());
+    let mut bytes = fits_bytes(&cards, &[0u8; 16]);
+    // a Latin-1 byte at column 0 of the OBSERVER card, and one inside the value
+    bytes[5 * 80] = 0xE9;
+    bytes[5 * 80 + 12] = 0xB0;
+    let p = dir.join("a.fit");
+    std::fs::write(&p, &bytes).unwrap();
+    let img = crate::fits::read_fits(&p).expect("non-ASCII header bytes must not panic or fail");
+    assert_eq!((img.header.width, img.header.height), (4, 2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_fits_header_larger_than_file_is_an_error() {
+    let dir = tmp_dir("fits_trunc");
+    let mut cards = small_fits_cards();
+    cards[3] = "NAXIS1  =               400000".to_string();
+    cards[4] = "NAXIS2  =               400000".to_string();
+    let p = dir.join("a.fit");
+    std::fs::write(&p, fits_bytes(&cards, &[0u8; 16])).unwrap();
+    let e = crate::fits::read_fits(&p).err().expect("must refuse").to_string();
+    assert!(e.contains("truncated or damaged"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_plan_local_time_in_dst_gap_and_overlap() {
+    use chrono::{NaiveDate, TimeZone};
+    let z: chrono_tz::Tz = "America/Chicago".parse().unwrap();
+    // 02:30 does not exist on 8 March 2026 (clocks go 02:00 -> 03:00); read with CST (-6)
+    let gap = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap().and_hms_opt(2, 30, 0).unwrap();
+    let u = crate::plan::local_to_utc(&z, &gap).unwrap();
+    assert_eq!(u, chrono::Utc.with_ymd_and_hms(2026, 3, 8, 8, 30, 0).unwrap());
+    // 01:30 happens twice on 1 November 2026; the first is CDT (-5)
+    let twice = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap().and_hms_opt(1, 30, 0).unwrap();
+    let u = crate::plan::local_to_utc(&z, &twice).unwrap();
+    assert_eq!(u, chrono::Utc.with_ymd_and_hms(2026, 11, 1, 6, 30, 0).unwrap());
+}
+
+#[test]
+fn test_plan_share_id_accepts_only_seestar_links() {
+    use crate::plan::share_id;
+    assert_eq!(share_id("https://app.zwoastro.com/Seestar/plan?id=Ab_3-x").unwrap(), "Ab_3-x");
+    assert_eq!(share_id(" https://zwo.biz/Seestar/plan?lang=en&id=q1#x ").unwrap(), "q1");
+    assert_eq!(share_id("Ab12").unwrap(), "Ab12");
+    for bad in [
+        "https://evil.example/Seestar/plan?id=a",
+        "https://app.zwoastro.com.evil.example/Seestar/plan?id=a",
+        "https://app.zwoastro.com/other?id=a",
+        "https://app.zwoastro.com/Seestar/plan?id=../x",
+        "https://app.zwoastro.com/Seestar/plan",
+        "ftp://app.zwoastro.com/Seestar/plan?id=a",
+        "a/b",
+        "",
+    ] {
+        assert!(share_id(bad).is_err(), "accepted {bad:?}");
+    }
+}

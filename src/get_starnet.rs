@@ -560,10 +560,30 @@ pub fn run_get_starnet(a: &GetStarnetArgs) -> Result<()> {
         {
             // Mark downloaded package as quarantined, as a browser would (never clears quarantine!)
             let stamp = format!("0081;{:08x};darkroom;", Utc::now().timestamp());
-            let _ = Command::new("xattr")
+            let st = Command::new("xattr")
                 .args(["-w", "-r", "-s", QUARANTINE_ATTR, &stamp])
                 .arg(&pkg_root)
-                .status();
+                .status()
+                .map_err(|e| StageError::new(format!("could not run xattr to mark StarNet as downloaded: {e}")))?;
+            if !st.success() {
+                return Err(StageError::new(format!(
+                    "xattr could not mark the StarNet download as quarantined (exit {}); nothing was installed",
+                    st.code().unwrap_or(-1)
+                )));
+            }
+            // Read it back: an unmarked install would skip Gatekeeper's check entirely
+            let exe = ["starnet2", "starnet++"]
+                .iter()
+                .map(|n| pkg_root.join(n))
+                .find(|p| p.is_file())
+                .unwrap_or_else(|| pkg_root.clone());
+            let back = Command::new("xattr").args(["-p", QUARANTINE_ATTR]).arg(&exe).output();
+            if !matches!(&back, Ok(o) if o.status.success()) {
+                return Err(StageError::new(format!(
+                    "the quarantine mark did not stick on {}; nothing was installed",
+                    exe.display()
+                )));
+            }
         }
 
         let record = serde_json::json!({
@@ -579,6 +599,7 @@ pub fn run_get_starnet(a: &GetStarnetArgs) -> Result<()> {
             "zip_sha256": digest,
             "zip_size": size,
             "installed_by": format!("darkroom {}", env!("CARGO_PKG_VERSION")),
+            "quarantine": cfg!(target_os = "macos"),
         });
         fs::write(
             pkg_root.join(ACCEPTED_FILE),

@@ -7,6 +7,11 @@ use crate::calib::BayerPattern;
 use crate::error::{Result, StageError};
 use crate::register::{Canvas, Homography};
 use crate::stack::{source_band_for_strip, Interp};
+use rayon::prelude::*;
+
+/// Rows above and below each source band also uploaded, so debayer reads near the band edge
+/// see real rows (the band itself is already padded by 6 rows for the warp).
+const CFA_MARGIN: usize = 8;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -16,8 +21,8 @@ struct DebayerParams {
     band_y0: u32,
     band_h: u32,
     bayer: u32,
-    _pad0: u32,
-    _pad1: u32,
+    cfa_y0: u32,
+    cfa_h: u32,
     _pad2: u32,
 }
 
@@ -60,6 +65,8 @@ pub struct GpuStacker {
     pub adapter_name: String,
     pub backend_name: String,
     pub max_storage_binding: u64,
+    offset_align: u64,
+    max_buffer: u64,
     device: wgpu::Device,
     queue: wgpu::Queue,
     p1_pipeline: wgpu::ComputePipeline,
@@ -151,6 +158,8 @@ impl GpuStacker {
             adapter_name: info.name,
             backend_name: format!("{:?}", info.backend),
             max_storage_binding: adapter_limits.max_storage_buffer_binding_size as u64,
+            offset_align: device.limits().min_storage_buffer_offset_alignment as u64,
+            max_buffer: adapter_limits.max_buffer_size,
             device,
             queue,
             p1_pipeline,
@@ -164,40 +173,13 @@ impl GpuStacker {
         format!("wgpu {} ({})", self.backend_name, self.adapter_name)
     }
 
-    /// Upload packed `f16` CFA frames (`&[u16]`) to GPU storage buffers (2 B/px, 4-byte aligned).
-    pub fn upload_frames(&self, frames: &[Vec<u16>]) -> Vec<wgpu::Buffer> {
-        frames
-            .iter()
-            .map(|cfa| {
-                // Ensure length is even (multiple of 4 bytes) for array<u32> unpack2x16float
-                let bytes: &[u8] = bytemuck::cast_slice(cfa);
-                if bytes.len() % 4 == 0 {
-                    self.device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("cfa_f16"),
-                            contents: bytes,
-                            usage: wgpu::BufferUsages::STORAGE,
-                        })
-                } else {
-                    let mut padded = Vec::with_capacity(bytes.len() + 2);
-                    padded.extend_from_slice(bytes);
-                    padded.extend_from_slice(&[0u8, 0u8]);
-                    self.device
-                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                            label: Some("cfa_f16"),
-                            contents: &padded,
-                            usage: wgpu::BufferUsages::STORAGE,
-                        })
-                }
-            })
-            .collect()
-    }
-
-    /// Stack all uploaded frames in horizontal strips directly on the GPU.
+    /// Stack the kept frames in horizontal output strips on the GPU. For each strip only the
+    /// source rows each frame maps onto it (plus a margin) are uploaded, in groups that fit
+    /// one buffer, so GPU memory use does not grow with the number of frames.
     #[allow(clippy::too_many_arguments)]
     pub fn stack_all_strips(
         &self,
-        frame_bufs: &[wgpu::Buffer],
+        frames: &crate::framestore::FrameStore,
         src_w: usize,
         src_h: usize,
         bayer: BayerPattern,
@@ -210,7 +192,42 @@ impl GpuStacker {
         sigma_low: f32,
         sigma_high: f32,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
-        let n_frames = frame_bufs.len();
+        // Any allocation or validation failure must stop the stack: on Apple silicon an
+        // allocation that does not fit fails without a panic and leaves buffers reading zeros.
+        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let result = self.stack_strips_inner(
+            frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets, weights,
+            sigma_low, sigma_high,
+        );
+        let validation = pollster::block_on(self.device.pop_error_scope());
+        let oom = pollster::block_on(self.device.pop_error_scope());
+        if let Some(e) = oom {
+            return Err(StageError::new(format!("GPU out of memory while stacking: {e}")));
+        }
+        if let Some(e) = validation {
+            return Err(StageError::new(format!("GPU error while stacking: {e}")));
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stack_strips_inner(
+        &self,
+        frames: &crate::framestore::FrameStore,
+        src_w: usize,
+        src_h: usize,
+        bayer: BayerPattern,
+        interp: Interp,
+        canvas: Canvas,
+        homographies: &[Homography],
+        scales: &[[f32; 3]],
+        offsets: &[[f32; 3]],
+        weights: &[f32],
+        sigma_low: f32,
+        sigma_high: f32,
+    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        let n_frames = frames.len();
         let out_w = canvas.width;
         let out_h = canvas.height;
         let npix_total = out_w * out_h;
@@ -242,6 +259,11 @@ impl GpuStacker {
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
+
+        // Row windows of the CFA frames, uploaded per strip in groups of at most this size
+        let cfa_cap: u64 = (512u64 << 20).min(self.max_buffer).min(self.max_storage_binding);
+        let mut cfa_buf_size: u64 = 0;
+        let mut cfa_buf: Option<wgpu::Buffer> = None;
 
         let weights_buf = self
             .device
@@ -331,124 +353,167 @@ impl GpuStacker {
                 });
             }
 
-            // Prepare bind groups first, then record all frames in ONE compute pass per strip
-            let mut frame_bgs = Vec::with_capacity(n_frames);
-            for f in 0..n_frames {
-                let (band_y0, band_h) = bands[f];
-                let dp = DebayerParams {
-                    src_w: src_w as u32,
-                    src_h: src_h as u32,
-                    band_y0: band_y0 as u32,
-                    band_h: band_h as u32,
-                    bayer: bayer.as_u32(),
-                    _pad0: 0,
-                    _pad1: 0,
-                    _pad2: 0,
-                };
-                let dp_buf = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("dp"),
-                        contents: bytemuck::bytes_of(&dp),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+            // Source rows held for each frame: the band plus a margin, so every CFA read of
+            // the debayer lands on a real row exactly as it would in the full frame.
+            let windows: Vec<(usize, usize)> = bands
+                .iter()
+                .map(|&(by0, bh)| {
+                    let lo = by0.saturating_sub(CFA_MARGIN);
+                    let hi = (by0 + bh + CFA_MARGIN).min(src_h);
+                    (lo, hi - lo)
+                })
+                .collect();
+            let align = self.offset_align.max(4);
+            let mut f0 = 0usize;
+            while f0 < n_frames {
+                // One group: consecutive frames whose windows fit the CFA buffer
+                let mut group: Vec<(usize, u64, u64)> = Vec::new(); // (frame, offset, bytes)
+                let mut used: u64 = 0;
+                let mut f = f0;
+                while f < n_frames {
+                    let nb = ((src_w * windows[f].1 * 2) as u64 + 3) / 4 * 4;
+                    let start = (used + align - 1) / align * align;
+                    if !group.is_empty() && start + nb > cfa_cap {
+                        break;
+                    }
+                    group.push((f, start, nb));
+                    used = start + nb;
+                    f += 1;
+                }
+                if used > cfa_buf_size || cfa_buf.is_none() {
+                    cfa_buf_size = used.max(cfa_buf_size);
+                    cfa_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+                        label: Some("cfa_windows"),
+                        size: cfa_buf_size,
+                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                        mapped_at_creation: false,
+                    }));
+                }
+                let cfa = cfa_buf.as_ref().expect("cfa buffer");
+                let rows: Vec<Result<Vec<u16>>> = group
+                    .par_iter()
+                    .map(|&(fi, _, _)| frames.read_rows(fi, windows[fi].0, windows[fi].1))
+                    .collect();
+                let mut staging = vec![0u8; used as usize];
+                for (&(_, start, _), r) in group.iter().zip(rows) {
+                    let r = r?;
+                    let bytes: &[u8] = bytemuck::cast_slice(&r);
+                    staging[start as usize..start as usize + bytes.len()].copy_from_slice(bytes);
+                }
+                self.queue.write_buffer(cfa, 0, &staging);
+                drop(staging);
 
-                let h = &homographies[f].m;
-                let wp = WarpParams {
-                    src_w: src_w as u32,
-                    src_h: src_h as u32,
-                    band_y0: band_y0 as u32,
-                    band_h: band_h as u32,
-                    out_w: out_w as u32,
-                    strip_h: strip_h as u32,
-                    y0: y0 as u32,
-                    interp: interp as u32,
-                    ox: canvas.ox,
-                    oy: canvas.oy,
-                    frame_offset: (f * n_pixels) as u32,
-                    _pad0: 0,
-                    h00: h[0] as f32, h01: h[1] as f32, h02: h[2] as f32, _p1: 0.0,
-                    h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
-                    h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
-                    scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
-                    offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], _p5: 0.0,
-                };
-                let wp_buf = self
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("wp"),
-                        contents: bytemuck::bytes_of(&wp),
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    });
+                let mut frame_bgs = Vec::with_capacity(group.len());
+                for &(f, start, nb) in &group {
+                    let (band_y0, band_h) = bands[f];
+                    let dp = DebayerParams {
+                        src_w: src_w as u32,
+                        src_h: src_h as u32,
+                        band_y0: band_y0 as u32,
+                        band_h: band_h as u32,
+                        bayer: bayer.as_u32(),
+                        cfa_y0: windows[f].0 as u32,
+                        cfa_h: windows[f].1 as u32,
+                        _pad2: 0,
+                    };
+                    let dp_buf = self
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("dp"),
+                            contents: bytemuck::bytes_of(&dp),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
 
-                let p1_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("p1_bg"),
-                    layout: &p1_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: frame_bufs[f].as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: green_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: dp_buf.as_entire_binding() },
-                    ],
-                });
-                let p2_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("p2_bg"),
-                    layout: &p2_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: frame_bufs[f].as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: green_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: rgb_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 3, resource: dp_buf.as_entire_binding() },
-                    ],
-                });
-                let warp_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some("warp_bg"),
-                    layout: &warp_bgl,
-                    entries: &[
-                        wgpu::BindGroupEntry { binding: 0, resource: rgb_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 1, resource: strip_all_buf.as_entire_binding() },
-                        wgpu::BindGroupEntry { binding: 2, resource: wp_buf.as_entire_binding() },
-                    ],
-                });
-                frame_bgs.push((band_h, p1_bg, p2_bg, warp_bg));
+                    let h = &homographies[f].m;
+                    let wp = WarpParams {
+                        src_w: src_w as u32,
+                        src_h: src_h as u32,
+                        band_y0: band_y0 as u32,
+                        band_h: band_h as u32,
+                        out_w: out_w as u32,
+                        strip_h: strip_h as u32,
+                        y0: y0 as u32,
+                        interp: interp as u32,
+                        ox: canvas.ox,
+                        oy: canvas.oy,
+                        frame_offset: (f * n_pixels) as u32,
+                        _pad0: 0,
+                        h00: h[0] as f32, h01: h[1] as f32, h02: h[2] as f32, _p1: 0.0,
+                        h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
+                        h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
+                        scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
+                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], _p5: 0.0,
+                    };
+                    let wp_buf = self
+                        .device
+                        .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                            label: Some("wp"),
+                            contents: bytemuck::bytes_of(&wp),
+                            usage: wgpu::BufferUsages::UNIFORM,
+                        });
+                    let cfa_slice = wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: cfa,
+                        offset: start,
+                        size: std::num::NonZeroU64::new(nb),
+                    });
+                    let p1_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("p1_bg"),
+                        layout: &p1_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: cfa_slice.clone() },
+                            wgpu::BindGroupEntry { binding: 1, resource: green_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 2, resource: dp_buf.as_entire_binding() },
+                        ],
+                    });
+                    let p2_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("p2_bg"),
+                        layout: &p2_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: cfa_slice },
+                            wgpu::BindGroupEntry { binding: 1, resource: green_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 2, resource: rgb_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 3, resource: dp_buf.as_entire_binding() },
+                        ],
+                    });
+                    let warp_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                        label: Some("warp_bg"),
+                        layout: &warp_bgl,
+                        entries: &[
+                            wgpu::BindGroupEntry { binding: 0, resource: rgb_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 1, resource: strip_all_buf.as_entire_binding() },
+                            wgpu::BindGroupEntry { binding: 2, resource: wp_buf.as_entire_binding() },
+                        ],
+                    });
+                    frame_bgs.push((band_h, p1_bg, p2_bg, warp_bg));
+                }
+
+                let mut encoder = self
+                    .device
+                    .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("strip_frames") });
+                {
+                    let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("strip_frames_pass"),
+                        timestamp_writes: None,
+                    });
+                    for &(band_h, ref p1_bg, ref p2_bg, ref warp_bg) in &frame_bgs {
+                        pass.set_pipeline(&self.p1_pipeline);
+                        pass.set_bind_group(0, p1_bg, &[]);
+                        pass.dispatch_workgroups((src_w as u32).div_ceil(16), (band_h as u32).div_ceil(16), 1);
+                        pass.set_pipeline(&self.p2_pipeline);
+                        pass.set_bind_group(0, p2_bg, &[]);
+                        pass.dispatch_workgroups((src_w as u32).div_ceil(16), (band_h as u32).div_ceil(16), 1);
+                        pass.set_pipeline(&self.warp_pipeline);
+                        pass.set_bind_group(0, warp_bg, &[]);
+                        pass.dispatch_workgroups((out_w as u32).div_ceil(16), (strip_h as u32).div_ceil(16), 1);
+                    }
+                }
+                self.queue.submit(Some(encoder.finish()));
+                f0 = f;
             }
 
             let mut encoder = self
                 .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("strip_enc"),
-                });
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("strip_frames_pass"),
-                    timestamp_writes: None,
-                });
-                for &(band_h, ref p1_bg, ref p2_bg, ref warp_bg) in &frame_bgs {
-                    pass.set_pipeline(&self.p1_pipeline);
-                    pass.set_bind_group(0, p1_bg, &[]);
-                    pass.dispatch_workgroups(
-                        (src_w as u32 + 15) / 16,
-                        (band_h as u32 + 15) / 16,
-                        1,
-                    );
-
-                    pass.set_pipeline(&self.p2_pipeline);
-                    pass.set_bind_group(0, p2_bg, &[]);
-                    pass.dispatch_workgroups(
-                        (src_w as u32 + 15) / 16,
-                        (band_h as u32 + 15) / 16,
-                        1,
-                    );
-
-                    pass.set_pipeline(&self.warp_pipeline);
-                    pass.set_bind_group(0, warp_bg, &[]);
-                    pass.dispatch_workgroups(
-                        (out_w as u32 + 15) / 16,
-                        (strip_h as u32 + 15) / 16,
-                        1,
-                    );
-                }
-            }
-
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("strip_stack") });
             let sp = StackParams {
                 n_frames: n_frames as u32,
                 n_pixels: n_pixels as u32,

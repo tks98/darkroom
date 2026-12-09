@@ -128,7 +128,10 @@ fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> 
             .read_exact(&mut block)
             .map_err(|e| StageError::new(format!("read FITS header {}: {e}", path.display())))?;
         for chunk in block.chunks_exact(CARD) {
-            let line = std::str::from_utf8(chunk).unwrap_or("");
+            // FITS headers are ASCII; other bytes (seen from some capture software) are
+            // replaced so that slicing at fixed byte columns can never split a character.
+            let ascii: Vec<u8> = chunk.iter().map(|&c| if c.is_ascii() { c } else { b'?' }).collect();
+            let line = std::str::from_utf8(&ascii).expect("ASCII is valid UTF-8");
             let key = line[..8].trim();
             if key == "END" {
                 found_end = true;
@@ -164,6 +167,9 @@ fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> 
         .get("NAXIS2")
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(0);
+    if naxis >= 2 && (width == 0 || height == 0) {
+        return Err(StageError::new(format!("{}: missing or zero NAXIS1/NAXIS2", path.display())));
+    }
     let channels = if naxis >= 3 {
         cards
             .get("NAXIS3")
@@ -223,6 +229,16 @@ pub fn read_fits(path: &Path) -> Result<FitsImage> {
     let total_bytes = npix
         .checked_mul(elem_bytes)
         .ok_or_else(|| StageError::new(format!("{}: byte count overflow", path.display())))?;
+    // A damaged header must not make us allocate more than the file can hold
+    if let Ok(meta) = std::fs::metadata(path) {
+        if (total_bytes as u64) > meta.len() {
+            return Err(StageError::new(format!(
+                "{}: header says {total_bytes} bytes of pixels but the file has {} bytes (truncated or damaged)",
+                path.display(),
+                meta.len()
+            )));
+        }
+    }
     let mut raw = vec![0u8; total_bytes];
     reader
         .read_exact(&mut raw)

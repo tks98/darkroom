@@ -663,10 +663,28 @@ pub fn debayer_rcd_band_f16(
     band_h: usize,
     bayer: BayerPattern,
 ) -> Vec<[f32; 3]> {
+    debayer_rcd_rows_f16(cfa, 0, w, h, band_y0, band_h, bayer)
+}
+
+/// The same as [`debayer_rcd_band_f16`], but `rows` holds only frame rows
+/// `[rows_y0 .. rows_y0 + rows.len() / w)`. Reads are clamped to the frame first, as for a full
+/// frame, then to the rows held; with a margin of a few rows around the band the result is
+/// identical to debayering the full frame.
+pub fn debayer_rcd_rows_f16(
+    rows: &[u16],
+    rows_y0: usize,
+    w: usize,
+    h: usize,
+    band_y0: usize,
+    band_h: usize,
+    bayer: BayerPattern,
+) -> Vec<[f32; 3]> {
+    let rows_h = (rows.len() / w).max(1) as isize;
     let at = |ix: isize, iy: isize| -> f32 {
         let cx = ix.clamp(0, (w - 1) as isize) as usize;
-        let cy = iy.clamp(0, (h - 1) as isize) as usize;
-        f16_to_f32(cfa[cy * w + cx])
+        let cy = iy.clamp(0, (h - 1) as isize);
+        let ly = (cy - rows_y0 as isize).clamp(0, rows_h - 1) as usize;
+        f16_to_f32(rows[ly * w + cx])
     };
     let mut green = vec![0.0f32; band_h * w];
     let eps = 1e-6f32;

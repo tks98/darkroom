@@ -314,7 +314,7 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         sigma_high: 3.0,
         cc_sigma: 3.0,
         force_cpu: table.cpu,
-        ram_budget_bytes: 16usize << 30,
+        ram_budget_bytes: stack_ram_budget(),
         mosaic: table.mosaic,
         focal: table.focal,
         pixel: table.pixel,
@@ -1060,4 +1060,16 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
         a.work.display()
     );
     Ok(())
+}
+
+
+/// RAM for caching calibrated frames before the stack spills them to a scratch file next to
+/// the output: 16 GB, or DARKROOM_STACK_RAM_GB.
+fn stack_ram_budget() -> usize {
+    std::env::var("DARKROOM_STACK_RAM_GB")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|g| g.is_finite() && *g >= 0.0)
+        .map(|g| (g * 1e9) as usize)
+        .unwrap_or(16_000_000_000)
 }

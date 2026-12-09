@@ -14,7 +14,7 @@ usage: ./setup.sh [--skill-dir DIR]... [--no-skill] [--replace-skill] [--no-tool
                       at this one (without this flag such a link is left alone)
   --no-tools          skip downloading AI models & SPCC database; only run `darkroom doctor`
   --starnet-dir DIR   passed to `darkroom doctor` (else $DARKROOM_STARNET_DIR)
-  --offline           no downloads: build offline and skip catalogue checks
+  --offline           no downloads: build with `cargo --offline` and skip fetching models
 USAGE
 }
 
@@ -49,7 +49,7 @@ while [ $# -gt 0 ]; do
             val="${1#*=}"
             [ -n "$val" ] || { echo "setup: --skill-dir needs a directory" >&2; exit 2; }
             skill_dirs+=("$(expand_dir "$val")") ;;
-        --offline) offline=1; doctor_args+=("--offline") ;;
+        --offline) offline=1 ;;
         --starnet-dir)
             [ $# -ge 2 ] && [ -n "$2" ] || { echo "setup: --starnet-dir needs a directory" >&2; exit 2; }
             doctor_args+=("--starnet-dir" "$(expand_dir "$2")"); shift ;;
@@ -115,7 +115,7 @@ fi
 rc=0
 if [ "$tools" -eq 1 ] && [ "$offline" -eq 0 ]; then
     echo "== fetching AI models and SPCC database"
-    "$bin" fetch-models --bge --denoise --spcc-db || rc=$?
+    "$bin" fetch-models || rc=$?
 fi
 
 echo "== darkroom doctor"

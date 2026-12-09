@@ -6,30 +6,28 @@ This page takes you from a new machine to a first finished image. The example is
 
 ## What you need
 
-- A Mac with Python 3.11 or later. darkroom has been tested on Apple Silicon only. On Linux or Windows, use the [Docker image](docker.md) instead.
+- A Mac, Windows or Linux machine with Rust 1.86 or later. darkroom has been run on Apple Silicon only. On Linux or Windows without a GPU, the [Docker image](docker.md) is an option, but it runs on the CPU.
 - A folder of subs of one target, as FITS files. Use the same exposure, gain and filter for all of them.
 - A master dark that matches the exposure and gain of the subs. The Seestar keeps its own master darks. A cooled camera usually has folders of raw darks, bias frames and flats instead (see [calibration frames](usage.md#calibration-frames)).
-- Free disk space. On Seestar data the `stack` stage writes about 80 MB for each sub.
+- Free disk space for the stack. darkroom keeps the calibrated frames in RAM, up to 16 GB, and writes a temporary file next to the output beyond that.
 
 ## Install
 
 ```sh
 git clone https://github.com/tks98/darkroom.git
 cd darkroom
-bash setup.sh
-source .venv/bin/activate
+cargo build --release
+./target/release/darkroom fetch-models
 ```
 
 1. Clone the repository.
 2. Change to the `darkroom` folder.
-3. Run `bash setup.sh`.
-4. Activate the environment with `source .venv/bin/activate`. This puts `darkroom` on the PATH.
+3. Build the program. It is `target/release/darkroom`. Put it on your `PATH` with `cargo install --path .`, or run it by its path.
+4. Download the AI models and the SPCC database.
 
-`setup.sh` installs darkroom into `.venv`. It downloads Siril, GraXpert and the denoise model if they are missing. You can run it again at any time. [Installing](install.md) describes each step.
+`bash setup.sh` does the build, links the agent skill, downloads the models and runs `darkroom doctor`. [Installing](install.md) describes each step.
 
-GraXpert's Mac build is not notarized by Apple. macOS blocks it until you allow it in System Settings, Privacy & Security. darkroom never removes that block for you.
-
-`setup.sh` also offers to install StarNet2 with `darkroom get-starnet`. That command prints StarNet2's licence in full. The decision to accept the licence is yours, and darkroom never accepts it for you. It installs StarNet2 only after you type `accept`. If you say no, you can run `darkroom get-starnet` later.
+StarNet is the one program that darkroom does not include. `darkroom get-starnet` prints StarNet2's licence in full. The decision to accept the licence is yours, and darkroom never accepts it for you. It installs StarNet2 only after you type `accept`. You can skip StarNet and use the `cluster` look or `darkroom star-reduce` instead.
 
 ## Check the installation
 
@@ -37,7 +35,7 @@ GraXpert's Mac build is not notarized by Apple. macOS blocks it until you allow 
 darkroom doctor
 ```
 
-`doctor` checks Siril, GraXpert, the denoise model, the GPU, StarNet and the catalogue servers. It prints a fix for each problem. A `WARN` is information. Fix every `FAIL` before you process anything.
+`doctor` checks the GPU, ONNX Runtime, the AI models, the SPCC database, the Gaia star store and StarNet. It prints a fix for each problem. A `WARN` is information. Fix every `FAIL` before you process anything.
 
 ## Describe the target
 
@@ -56,12 +54,6 @@ Other ways to give the dark:
 The default look is `galaxy`. Use `--look cluster` for a star cluster and `--look nebula` for an emission nebula (see [looks](tuning.md#looks)).
 
 `init` prints a summary. Read it before you continue. It gives the frame count, the total integration time, the sensor temperature range and any warning. A warning about the dark temperature is explained in [troubleshooting](troubleshooting.md#the-master-dark-does-not-match-the-subs).
-
-Now check the disk space for the stack:
-
-```sh
-darkroom doctor --work m31 --subs path/to/lights
-```
 
 ## Read darkroom.toml
 
@@ -86,7 +78,7 @@ darkroom run --work m31 --to starnet
 darkroom run --work m31 --to finish
 ```
 
-The files up to `denoised.fits` are linear and look almost black. Open them in Siril with an autostretch display. Each stage writes its files in the work directory and its log in `m31/logs/`:
+The files up to `denoised.fits` are linear and look almost black. Open them in a FITS viewer that can stretch the display, or look at the later stages instead. Each stage writes its files in the work directory and its log in `m31/logs/`:
 
 1. [`stack`](pipeline.md#stack) writes `stack.fit`. `logs/stack.log` should show that most frames were kept. Stars should be round all the way into the corners.
 2. [`bge`](pipeline.md#bge) writes `bge.fits` and `bge_background.fits`. The sky in `bge.fits` should be even. The background model should be a smooth gradient with no trace of the target.
@@ -98,7 +90,7 @@ The files up to `denoised.fits` are linear and look almost black. Open them in S
 
 With the `cluster` look, darkroom keeps the stars and skips `starnet`.
 
-The optional [`deconv`](pipeline.md#deconv) stage runs between `denoise` and `stretch`. It is off by default. To try it, set `[deconv] strength = 0.5`. Then run `--to deconv`. It writes `deconvolved.fits`, and `stretch` then reads that file. The first time, it downloads GraXpert's deconvolution model. Too much strength shows as dark rings around bright stars and a grainy sky.
+The optional [`deconv`](pipeline.md#deconv) stage runs between `denoise` and `stretch`. It is off by default. To try it, set `[deconv] strength = 0.5`. Then run `--to deconv`. It writes `deconvolved.fits`, and `stretch` then reads that file. The first time, it downloads GraXpert's deconvolution model, unless you ran `darkroom fetch-models --deconv`. Too much strength shows as dark rings around bright stars and a grainy sky.
 
 If a stage fails, read its log first. Then see [Troubleshooting](troubleshooting.md). [How it works](pipeline.md) has a longer list of checks for each stage.
 
@@ -127,6 +119,6 @@ Each command writes a `.tif` and a `.jpg` with the name you give to `--out`. It 
 
 ## Clean up and share
 
-The `stack` stage keeps its calibrated and registered frames in `m31/process`. You need them only to stack again. When you are satisfied with the stack, delete that folder. Keep `darkroom.toml` and the linear files from `stack.fit` to `denoised.fits`.
+`stack` keeps no calibrated frames in the work folder, so there is nothing big to delete. Keep `darkroom.toml` and the linear files from `stack.fit` to `denoised.fits`. Reprocessing from them is fast.
 
 Seestar FITS and TIFF headers contain the latitude and longitude of the site. Share only the JPG files. [Sharing results](usage.md#sharing-results) has the details.

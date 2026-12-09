@@ -24,7 +24,7 @@ darkroom starnet --work m31
 darkroom finish  --work m31 --out ghs_final
 ```
 
-`--method ghs` uses Siril's generalised hyperbolic stretch instead of the arcsinh one. `--ghs-d`, `--ghs-b`, `--ghs-hp` and `--ghs-sp` set its parameters. `--ghs-sp auto` (the default) centres it on the sky level of the linear image. `--balance R,G,B` multiplies the colour channels before the stretch.
+`--method ghs` uses a generalised hyperbolic stretch instead of the `asinh` one. `--ghs-d`, `--ghs-b`, `--ghs-hp` and `--ghs-sp` set its parameters. `--ghs-sp auto` (the default) centres it on the sky level of the linear image. `--balance R,G,B` multiplies the colour channels before the stretch.
 
 When you decide, put the settings in `[stretch]` in `darkroom.toml`. If you do not, the next `run` uses the settings in the file again. [Configuration](configuration.md#stretch) has the settings and what they did on M31.
 
@@ -79,13 +79,13 @@ The Seestar re-centres the target during a session, so the frames do not line up
 - `cog` keeps a full sensor frame centred on where the frames were on average. On M31 it was 2160×3840 instead of 1710×3632, and its edge strips were about 20% noisier.
 - `max` keeps the bounding box of all frames (2609×4050). Its edges are ragged and much noisier, and about 1% of it is never covered at all. Its brightness scale differs from the other two, and it always needs cropping.
 
-To compare framings without restacking from scratch:
+To compare framings, stack again with another `--out` name. Each run starts from the subs:
 
 ```sh
-darkroom stack --work m31 --reuse-registration --framing cog --out stack_cog
+darkroom stack --work m31 --framing cog --out stack_cog
 ```
 
-To adopt one, set `[stack] framing` and restack.
+That writes `stack_cog.fit` and leaves `stack.fit` alone. To adopt one, set `[stack] framing` and run `stack` again.
 
 With `mosaic = true` the framing is always `max`. See [configuration](configuration.md#stack) for how darkroom crops a mosaic.
 
@@ -162,7 +162,7 @@ A look is a preset for `[stretch]` and `[finish]` (and the SPCC white reference)
   - gentler sharpening (0.5)
   - `core = 0.2`
 
-I made each look from one or two images, and the cluster look from only 7.5 minutes of data. The nebula look's colour calibration used Siril's normal (broadband) mode with the LP filter's curve. It is not yet tuned for a dual-band filter. If you are not sure which look a target needs, run the galaxy look once and open `starless.tif`. If the target is missing from it, use `stars = "keep"`.
+I made each look from one or two images, and the cluster look from only 7.5 minutes of data. The nebula look's colour calibration used SPCC's normal (broadband) mode with the LP filter's curve. It is not yet tuned for a dual-band filter. If you are not sure which look a target needs, run the galaxy look once and open `starless.tif`. If the target is missing from it, use `stars = "keep"`.
 
 
 With `stars = "keep"`, StarNet does not run, and `gamma`, `star_strength`, `yb`, `core`, `sharpen` and `erode` have no effect.
@@ -184,7 +184,7 @@ To make your own look:
 darkroom ships three camera presets:
 
 - `seestar-s30-pro` (160 mm, Sony IMX585)
-- `seestar-s30` for the original S30 (150 mm, Siril's `ZWO Seestar S30` sensor entry)
+- `seestar-s30` for the original S30 (150 mm, the `ZWO Seestar S30` sensor entry in the SPCC database)
 - `zwo-asi294mc-pro`, a cooled colour camera (Sony IMX294, 4.63 µm pixels, Bayer RGGB)
 
 `init` detects the Seestars from the `CREATOR` keyword in the FITS header, and the ASI294MC Pro from `INSTRUME`. A preset whose text equals the header value wins. If no preset equals it, the longest matching text wins. So S30 Pro subs never get the S30 preset.

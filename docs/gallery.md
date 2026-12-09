@@ -2,6 +2,8 @@
 
 Targets processed with darkroom, with the settings that differ from the defaults. Every image here is a JPEG rebuilt from pixel data, with no metadata.
 
+I made these images with the earlier Python version of darkroom, which stacked with Siril. I have not remade them with the Rust version, so a Rust run on the same subs will differ in detail. The finishing settings listed here still exist under the same names.
+
 I took M31 and M42 from the same suburban site, under a Bortle 6 sky. A light-pollution atlas puts its brightness at about 19.3 mag/arcsec². I did not measure it. The scope is a ZWO Seestar S30 Pro in equatorial mode: 160 mm focal length and a Sony IMX585 one-shot-colour sensor. Calibration used its own 5-frame master dark, with no flats or bias.
 
 ## M31, the Andromeda Galaxy
@@ -47,7 +49,7 @@ From one 30 s sub to the stack and the finished image. The middle panel is the s
 
 The first night (15 November) gave 404 subs of 30 s under a dark sky, all of them usable. The second night (20 November) gave 827 subs under an 84% Moon, 34° from M31. The sky was 1.6 to 2 times brighter, each frame was about 30% noisier, and stars were about 15% wider (5.2 against 4.5 pixels).
 
-I scored every sub for M31's altitude, the Sun's altitude, sky level, noise, star count and star size. All 404 subs from the first night went into one folder. So did the 487 from the second night taken before M31 dropped below 35°. After that the star count halved, and the last frames were in dawn light. Siril kept 734 of the 891, 6 h 7 min in total.
+I scored every sub for M31's altitude, the Sun's altitude, sky level, noise, star count and star size. All 404 subs from the first night went into one folder. So did the 487 from the second night taken before M31 dropped below 35°. After that the star count halved, and the last frames were in dawn light. The stack kept 734 of the 891, 6 h 7 min in total.
 
 Against the first night alone, the signal-to-noise ratio of the stack rose by about 18%. It went from 5.6 to 6.6 in the faint outer disk and from 19.5 to 23.2 in the bright disk. The moonlit frames add less than dark ones, so the gain is less than the 30% that the sky noise alone predicted. The outer disk is a little smoother, with less colour mottling. At the size of the image above, the two versions are hard to tell apart.
 
@@ -55,7 +57,7 @@ Colour calibration matched the first night's (factors 0.715 / 1.000 / 0.956). Th
 
 ### Three nights
 
-A third night (7 December) gave 576 subs of 30 s with a 4% Moon below the horizon. M31 stayed between 36° and 90° and the Sun was below −23° for every frame, so all of them went into the folder. The sky level in the raw frames was about 8% above the first night's, far below the moonlit second night's. Siril kept 1,207 of the 1,467 subs, 10 h 4 min in total. The settings were the same as above.
+A third night (7 December) gave 576 subs of 30 s with a 4% Moon below the horizon. M31 stayed between 36° and 90° and the Sun was below −23° for every frame, so all of them went into the folder. The sky level in the raw frames was about 8% above the first night's, far below the moonlit second night's. The stack kept 1,207 of the 1,467 subs, 10 h 4 min in total. The settings were the same as above.
 
 ![Two versions of M31 side by side. Left, "two nights, 6 h 7 min". Right, "three nights, 10 h 4 min": the faint outer disk reaches further, the star clouds along the disk are more distinct, and the frame is slightly tighter around the galaxy.](images/m31_three_nights.jpg)
 
@@ -75,7 +77,7 @@ Colour calibration moved little (factors 0.737 / 1.000 / 0.932). The area all th
 
 ![The Orion Nebula: a pink and white cloud with dark lanes, the four Trapezium stars visible in its bright centre, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. Siril kept 714 of the 816, 5 h 57 min in total.
+ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. The stack kept 714 of the 816, 5 h 57 min in total.
 
 The second night more than doubled the integration. Against the one-night stack (262 frames, 2 h 11 min), the sky noise in the linear stack fell from 0.000175 to 0.000112, and the signal-to-noise of the bright nebula rose by 1.61 times. The square root of the frame ratio predicts 1.65. In the image, the sky is smoother and the brown dust at the edges of the frame shows more clearly. The bright nebula changed little.
 
@@ -118,7 +120,7 @@ The nebula keeps the 0.6 version's colour and contrast: 44.9 and 51 before, 45.0
 
 ![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
 
-On the left is the Seestar app's own stack of both nights. After each night the app had a stack of that session only (430 and 497 frames). Its Deep Sky Stack tool (Post-Processing in the app) then restacked all 947 saved subs on the telescope in about an hour, and kept 946. That includes the 131 low subs from the first night that darkroom left out. The app's stack has no plate solution, so Siril solved it, and it is resampled onto darkroom's field through the two solutions.
+On the left is the Seestar app's own stack of both nights. After each night the app had a stack of that session only (430 and 497 frames). Its Deep Sky Stack tool (Post-Processing in the app) then restacked all 947 saved subs on the telescope in about an hour, and kept 946. That includes the 131 low subs from the first night that darkroom left out. The app's stack has no plate solution, so I plate-solved it with Siril, and it is resampled onto darkroom's field through the two solutions.
 
 What was not fixed:
 

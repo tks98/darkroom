@@ -6,6 +6,7 @@ pub mod config;
 pub mod darks;
 pub mod doctor;
 pub mod error;
+pub mod framestore;
 pub mod finish;
 pub mod fits;
 pub mod gaia_xp;

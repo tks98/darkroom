@@ -17,7 +17,7 @@ If your agent loads skills from a folder, link `skill/` into that folder. Use `b
 - **Pure-Rust single crate**: darkroom v2 is a single Rust binary (`Cargo.toml`, MSRV 1.86) with zero Python, Siril, or GraXpert CLI dependencies.
 - Build and test with `cargo test` and `cargo build --release`. The unit tests use synthetic arrays and need no image data, external tools, ONNX models, or network; they run in under a second.
 - GitHub runs `cargo test --locked` and `cargo build --release --locked` on every pull request and push to `main` across `ubuntu-latest`, `macos-latest`, and `windows-latest` (`.github/workflows/tests.yml`).
-- `darkroom doctor` shows whether the `wgpu` GPU, `ort` ONNX execution providers, ONNX models, SPCC database, Gaia XP cache, and optional StarNet are usable on this machine. The full pipeline needs real subs and takes 1-2 minutes. Do not run it to check a code change, unless the change is to a stage.
+- `darkroom doctor` shows whether the `wgpu` GPU, `ort` ONNX execution providers, ONNX models, SPCC database, Gaia XP cache, and optional StarNet are usable on this machine. The full pipeline needs real subs, the models and a while to run. Do not run it to check a code change, unless the change is to a stage.
 - Layout:
   - `src/`:
     - `cli.rs` and `pipeline.rs` parse arguments, resolve stages, manage skip records, and orchestrate the pipeline.
@@ -38,7 +38,7 @@ If your agent loads skills from a folder, link `skill/` into that folder. Use `b
   - a line in [docs/configuration.md](docs/configuration.md)
 
   The built-in defaults must stay equal to the shipped presets. A test checks this.
-- The skip logic records the settings of each stage in `.darkroom/<stage>.json`. Record a new setting only when it differs from its default so existing work directories stay up to date.
+- The skip logic records the settings of each stage in `<work>/logs/<stage>.params.json`. Record a new setting only when it differs from its default so existing work directories stay up to date.
 - Each stage has an algorithm version in `pipeline::algorithm_version`. Changes that alter the output of a stage for the same inputs and settings must bump the algorithm version of that stage.
 - Changes to the image maths should keep the M31 and M42 results consistent, unless the change is a deliberate fix. For a fix, state how much it moves the output in the commit and in [docs/history.md](docs/history.md).
 

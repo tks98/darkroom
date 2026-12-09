@@ -229,58 +229,89 @@ pub fn check_gatekeeper(backend: &StarNetBackend) -> GatekeeperVerdict {
     }
     #[cfg(target_os = "macos")]
     {
-        let exe = backend.exe();
-        let mut files = vec![exe.clone()];
-        if let Ok(rd) = fs::read_dir(&backend.dir) {
-            for e in rd.flatten() {
-                let p = e.path();
-                if p.extension().and_then(|s| s.to_str()) == Some("dylib") && p.is_file() {
-                    files.push(p);
-                }
+        // As in the Python version: run only when every quarantine flag could be read and
+        // Gatekeeper accepts every quarantined file the user has not already allowed. Anything
+        // that cannot be checked counts as blocked, never as fine.
+        let mut files = vec![backend.exe()];
+        for d in [backend.dir.clone(), backend.dir.join("lib")] {
+            if let Ok(rd) = fs::read_dir(&d) {
+                let mut libs: Vec<PathBuf> = rd
+                    .flatten()
+                    .map(|e| e.path())
+                    .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("dylib") && p.is_file())
+                    .collect();
+                libs.sort();
+                files.extend(libs);
             }
         }
+        let name = |f: &Path| f.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let unknown = |f: &Path, why: String| GatekeeperVerdict {
+            problem: Some(format!(
+                "could not tell whether macOS has quarantined {} ({why}), so darkroom did not run it",
+                name(f)
+            )),
+            fix: Some(format!("check that `xattr -p {QUARANTINE_ATTR} '{}'` works in Terminal, then try again", f.display())),
+            note: None,
+        };
+        let mut notes = Vec::new();
         for f in &files {
-            let out = Command::new("xattr")
-                .args(["-p", QUARANTINE_ATTR])
-                .arg(f)
-                .output();
-            let Ok(o) = out else { continue };
+            let o = match Command::new("xattr").args(["-p", QUARANTINE_ATTR]).arg(f).output() {
+                Ok(o) => o,
+                Err(e) => return unknown(f, format!("could not run xattr: {e}")),
+            };
             if !o.status.success() {
-                continue; // Not quarantined
+                let err = String::from_utf8_lossy(&o.stderr).to_lowercase();
+                if err.contains("no such xattr") {
+                    continue; // not quarantined
+                }
+                let last = err.trim().lines().last().unwrap_or("no output").chars().take(160).collect::<String>();
+                return unknown(f, format!("xattr -p exited {}: {last}", o.status.code().unwrap_or(-1)));
             }
             let val = String::from_utf8_lossy(&o.stdout);
-            // If bit 0x0040 is set in the first hex field, user already allowed it via Gatekeeper
-            if let Some(flags_hex) = val.trim().split(';').next() {
-                if let Ok(flags) = u32::from_str_radix(flags_hex, 16) {
-                    if (flags & 0x0040) != 0 {
-                        continue;
-                    }
-                }
+            // Bit 0x0040 in the first field: the user already allowed it in Gatekeeper
+            let approved = val
+                .trim()
+                .split(';')
+                .next()
+                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                .is_some_and(|flags| flags & 0x0040 != 0);
+            if approved {
+                notes.push("quarantined, allowed by you".to_string());
+                continue;
             }
-            // Ask spctl whether Gatekeeper accepts it
+            // `-t exec` rejects every bare executable; assess its own signature instead, as
+            // Gatekeeper does when a quarantined command-line program starts
             let sp = Command::new("spctl")
-                .args(["-a", "-v", "--type", "execute"])
+                .args(["-a", "-t", "open", "--context", "context:primary-signature", "-vv"])
                 .arg(f)
                 .output();
-            if let Ok(so) = sp {
-                if so.status.success() {
-                    continue;
-                }
-                let detail = String::from_utf8_lossy(&so.stderr).trim().to_string();
-                return GatekeeperVerdict {
-                    problem: Some(format!(
-                        "quarantined by macOS ({}) and not notarized ({detail}); Gatekeeper will block it; darkroom did not execute it",
-                        f.file_name().unwrap_or_default().to_string_lossy()
-                    )),
-                    fix: Some(format!(
-                        "allowing it is your decision; this clears the flag for the folder: xattr -dr {QUARANTINE_ATTR} '{}'",
-                        backend.dir.display()
-                    )),
-                    note: None,
-                };
+            let (ok, detail) = match sp {
+                Ok(so) => (so.status.success(), {
+                    let txt = format!("{}{}", String::from_utf8_lossy(&so.stdout), String::from_utf8_lossy(&so.stderr));
+                    txt.lines()
+                        .find_map(|l| l.trim().strip_prefix("source=").map(str::to_string))
+                        .unwrap_or_else(|| txt.trim().lines().last().unwrap_or("rejected").to_string())
+                }),
+                Err(e) => (false, format!("spctl failed: {e}")),
+            };
+            if ok {
+                notes.push(format!("quarantined, accepted by Gatekeeper: {detail}"));
+                continue;
             }
+            return GatekeeperVerdict {
+                problem: Some(format!(
+                    "{} is quarantined by macOS and not accepted by Gatekeeper ({detail}); darkroom did not execute it",
+                    name(f)
+                )),
+                fix: Some(format!(
+                    "allowing it is your decision; this clears the flag for the folder: xattr -dr {QUARANTINE_ATTR} '{}'",
+                    backend.dir.display()
+                )),
+                note: None,
+            };
         }
-        GatekeeperVerdict::default()
+        notes.dedup();
+        GatekeeperVerdict { problem: None, fix: None, note: (!notes.is_empty()).then(|| notes.join("; ")) }
     }
 }
 

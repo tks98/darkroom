@@ -4,11 +4,11 @@ Terms that the darkroom docs use, in alphabetical order. Where darkroom has a se
 
 ### Arcsinh stretch
 
-A stretch that uses the inverse hyperbolic sine curve. It brightens faint parts strongly and bright parts less, and it keeps the colour ratios of stars. darkroom's default stretch is Siril's `asinh -human` (see [stretch](pipeline.md#stretch) and [`[stretch]`](configuration.md#stretch)).
+A stretch that uses the inverse hyperbolic sine curve. It brightens faint parts strongly and bright parts less, and it keeps the colour ratios of stars. darkroom's default stretch is `asinh` (see [stretch](pipeline.md#stretch) and [`[stretch]`](configuration.md#stretch)).
 
 ### Autostretch
 
-A stretch that Siril calculates from the image itself. It sets the black point from the sky noise and moves the sky to a target brightness. The `stretch` stage applies it after the arcsinh or GHS step.
+A stretch that darkroom calculates from the image itself. It sets the black point from the sky noise and moves the sky to a target brightness. The `stretch` stage applies it after the arcsinh or GHS step.
 
 ### Background extraction
 
@@ -36,7 +36,7 @@ A folder of master darks for different exposures, gains and temperatures. With `
 
 ### Debayer
 
-The conversion of raw colour-sensor data to a full RGB image. Each pixel records only one colour, so the other two are calculated from its neighbours. Siril does this in the [`stack`](pipeline.md#stack) stage, before registration.
+The conversion of raw colour-sensor data to a full RGB image. Each pixel records only one colour, so the other two are calculated from its neighbours. darkroom does this in the [`stack`](pipeline.md#stack) stage, before registration, with a two-pass RCD method.
 
 ### Deconvolution
 
@@ -64,7 +64,7 @@ The third data release of the European Space Agency's Gaia mission. It gives pos
 
 ### GHS
 
-Generalised hyperbolic stretch, Siril's `ght` command. Its parameters let you place the strongest part of the stretch at one brightness level. darkroom uses it with `[stretch] method = "ghs"` (see [stretch](pipeline.md#stretch) and [comparing variants](tuning.md#comparing-variants)).
+Generalised hyperbolic stretch. Its parameters let you place the strongest part of the stretch at one brightness level. darkroom uses it with `[stretch] method = "ghs"` (see [stretch](pipeline.md#stretch) and [comparing variants](tuning.md#comparing-variants)).
 
 ### Gradient
 
@@ -72,7 +72,7 @@ A slow change in sky brightness across the frame. See [background extraction](#b
 
 ### HEALPix
 
-A way to divide the sky into pixels of equal area, at several levels of detail. Siril stores its Gaia spectra catalogue by HEALPix pixel. darkroom's local copy of those spectra holds only the pixels that it has fetched.
+A way to divide the sky into pixels of equal area, at several levels of detail. Siril publishes its Gaia spectra catalogue by HEALPix pixel. darkroom's local copy of those spectra holds only the pixels that it has fetched.
 
 ### Integration time
 
@@ -112,7 +112,7 @@ A camera with a Bayer filter on its sensor, so that one exposure records all thr
 
 ### Plate solve
 
-The match of the star pattern in an image against a star catalogue. It gives the exact sky position, pixel scale and rotation of the image. The [`color`](pipeline.md#color) stage plate-solves before SPCC (see [when the catalogue server is down](troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down)).
+The match of the star pattern in an image against a star catalogue. It gives the exact sky position, pixel scale and rotation of the image. The [`color`](pipeline.md#color) stage plate-solves before SPCC, against a local copy of Gaia DR3 (see [the star catalogue](troubleshooting.md#color-cannot-get-the-star-catalogue)).
 
 ### PSF
 
@@ -120,7 +120,7 @@ Point spread function: the shape into which the optics and the atmosphere spread
 
 ### Registration
 
-The alignment of all subs to one reference frame before they are stacked. Siril registers in two passes in the [`stack`](pipeline.md#stack) stage. A mosaic uses a plate solve of each frame instead.
+The alignment of all subs to one reference frame before they are stacked. darkroom registers in the [`stack`](pipeline.md#stack) stage, against the best reference frame. A mosaic uses a plate solve of each frame instead.
 
 ### SNR
 
@@ -128,7 +128,7 @@ Signal-to-noise ratio: the signal of the target divided by the noise. A higher S
 
 ### SPCC
 
-Spectrophotometric colour calibration, a Siril tool. It compares the colours of the stars in the image with their Gaia DR3 spectra, through the sensor and filter curves. The [`color`](pipeline.md#color) stage runs it. `[color] sensor`, `filter` and `whiteref` control it (see [`[color]`](configuration.md#color)).
+Spectrophotometric colour calibration. It compares the colours of the stars in the image with their Gaia DR3 spectra, through the sensor and filter curves from Siril's SPCC database. The [`color`](pipeline.md#color) stage runs it. `[color] sensor`, `filter` and `whiteref` control it (see [`[color]`](configuration.md#color)).
 
 ### SQM
 
@@ -160,8 +160,8 @@ One exposure of the target, short for sub-frame. Also called a light. A stack co
 
 ### WCS
 
-World Coordinate System: FITS header keywords that map each pixel to a position on the sky. A plate solve writes them. `darkroom catalog fetch --work` uses the plate-solved field of `spcc.fit`.
+World Coordinate System: FITS header keywords that map each pixel to a position on the sky. A plate solve writes them. `darkroom catalog fetch` takes a sky position and radius, and fetches the stars for that field.
 
 ### Work directory
 
-The folder that holds one target's `darkroom.toml`, the output of every stage and the logs. You name it with `--work`. It also holds `process/` (the frames of the last stack) and `masters/` (masters built from raw calibration frames).
+The folder that holds one target's `darkroom.toml`, the output of every stage and the logs. You name it with `--work`. It also holds `masters/` (masters built from raw calibration frames).

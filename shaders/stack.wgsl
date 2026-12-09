@@ -14,8 +14,8 @@ struct DebayerParams {
     band_y0: u32,
     band_h: u32,
     bayer: u32, // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
-    _pad0: u32,
-    _pad1: u32,
+    cfa_y0: u32, // first frame row held in the bound CFA buffer (the band plus a margin)
+    cfa_h: u32,  // rows held
     _pad2: u32,
 };
 
@@ -80,7 +80,8 @@ fn cfa_color(x: i32, y: i32, bayer: u32) -> u32 {
 fn sample_cfa_p1(x: i32, y: i32, w: i32, h: i32) -> f32 {
     let cx = clamp(x, 0, w - 1);
     let cy = clamp(y, 0, h - 1);
-    let idx = u32(cy * w + cx);
+    let ly = clamp(cy - i32(dp1.cfa_y0), 0, i32(dp1.cfa_h) - 1);
+    let idx = u32(ly * w + cx);
     let pair = unpack2x16float(src_cfa_p1[idx >> 1u]);
     return select(pair.y, pair.x, (idx & 1u) == 0u);
 }
@@ -145,7 +146,8 @@ fn rcd_green_band(@builtin(global_invocation_id) gid: vec3<u32>) {
 fn sample_cfa_p2(x: i32, y: i32, w: i32, h: i32) -> f32 {
     let cx = clamp(x, 0, w - 1);
     let cy = clamp(y, 0, h - 1);
-    let idx = u32(cy * w + cx);
+    let ly = clamp(cy - i32(dp2.cfa_y0), 0, i32(dp2.cfa_h) - 1);
+    let idx = u32(ly * w + cx);
     let pair = unpack2x16float(src_cfa_p2[idx >> 1u]);
     return select(pair.y, pair.x, (idx & 1u) == 0u);
 }

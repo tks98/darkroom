@@ -7,7 +7,8 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 
-use crate::calib::{debayer_rcd_band_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
+use crate::calib::{debayer_rcd_rows_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
+use crate::framestore::FrameStore;
 use crate::error::{Result, StageError};
 use crate::fits::{read_fits, write_rgb_f32_fits, FitsHeader};
 use crate::gpu::GpuStacker;
@@ -199,7 +200,7 @@ fn sample_warped_rgb_band(
 
 #[allow(clippy::too_many_arguments)]
 fn cpu_stack_strip(
-    frames_cfa: &[&[u16]],
+    frames: &FrameStore,
     src_w: usize,
     src_h: usize,
     bayer: BayerPattern,
@@ -215,8 +216,8 @@ fn cpu_stack_strip(
     out_r: &mut [f32],
     out_g: &mut [f32],
     out_b: &mut [f32],
-) {
-    let n_frames = frames_cfa.len();
+) -> Result<()> {
+    let n_frames = frames.len();
     let out_w = canvas.width;
     let strip_h = out_r.len() / out_w;
     let wf = (src_w - 1) as f64;
@@ -224,12 +225,15 @@ fn cpu_stack_strip(
 
     let bands: Vec<(usize, usize, Vec<[f32; 3]>)> = (0..n_frames)
         .into_par_iter()
-        .map(|f| {
+        .map(|f| -> Result<(usize, usize, Vec<[f32; 3]>)> {
             let (by0, bh) = source_band_for_strip(src_h, canvas, y0, strip_h, &homographies[f]);
-            let rgb = debayer_rcd_band_f16(frames_cfa[f], src_w, src_h, by0, bh, bayer);
-            (by0, bh, rgb)
+            let lo = by0.saturating_sub(CFA_MARGIN);
+            let hi = (by0 + bh + CFA_MARGIN).min(src_h);
+            let rows = frames.read_rows(f, lo, hi - lo)?;
+            let rgb = debayer_rcd_rows_f16(&rows, lo, src_w, src_h, by0, bh, bayer);
+            Ok((by0, bh, rgb))
         })
-        .collect();
+        .collect::<Result<Vec<_>>>()?;
 
     out_r
         .par_chunks_mut(out_w)
@@ -270,7 +274,11 @@ fn cpu_stack_strip(
                 row_b[x] = winsorized_weighted_mean(&vals_b, &vals_w, sigma_low, sigma_high);
             }
         });
+    Ok(())
 }
+
+/// Source rows read above and below each band (see `gpu::CFA_MARGIN`).
+const CFA_MARGIN: usize = 8;
 
 fn winsorized_weighted_mean(vals: &[f32], weights: &[f32], sigma_low: f32, sigma_high: f32) -> f32 {
     let n = vals.len();
@@ -384,13 +392,17 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     let per_frame_bytes = w * h * 2;
     let total_cfa_bytes = per_frame_bytes.saturating_mul(cfg.subs.len());
     let cache_in_ram = total_cfa_bytes <= cfg.ram_budget_bytes;
+    let cache_dir = cfg.out.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
+    let mut store = FrameStore::new(cfg.subs.len(), w, h, cache_in_ram, &cache_dir)?;
 
     // Pass 1: parallel read + calibrate + star detection (+ optional f16 CFA cache)
     let t_p1 = Instant::now();
+    let store_ref = &store;
     let pass1: Vec<Result<(FrameMetrics, Option<Vec<u16>>)>> = cfg
         .subs
         .par_iter()
-        .map(|path| {
+        .enumerate()
+        .map(|(slot, path)| {
             let mut img = read_fits(path)?;
             if img.header.width != w || img.header.height != h || img.header.channels != 1 {
                 return Err(StageError::new(format!(
@@ -405,9 +417,11 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             }
             calib.calibrate_cfa(&mut img.data);
             let m = analyze_cfa(&img.data, w, h, bayer, 200);
+            let packed = pack_cfa_f16(&img.data);
             let cached = if cache_in_ram {
-                Some(pack_cfa_f16(&img.data))
+                Some(packed)
             } else {
+                store_ref.put_shared(slot, &packed)?;
                 None
             };
             Ok((m, cached))
@@ -415,11 +429,12 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         .collect();
 
     let mut metrics = Vec::with_capacity(cfg.subs.len());
-    let mut cached_cfa: Vec<Option<Vec<u16>>> = Vec::with_capacity(cfg.subs.len());
-    for res in pass1 {
+    for (slot, res) in pass1.into_iter().enumerate() {
         let (m, c) = res?;
         metrics.push(m);
-        cached_cfa.push(c);
+        if let Some(c) = c {
+            store.put(slot, c)?;
+        }
     }
     compute_wfwhm(&mut metrics);
     let pass1_secs = t_p1.elapsed().as_secs_f64();
@@ -429,7 +444,12 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         if cache_in_ram {
             format!("cached {:.2} GB f16 CFA in RAM", total_cfa_bytes as f64 / 1e9)
         } else {
-            "streaming mode".to_string()
+            format!(
+                "{:.2} GB f16 CFA over the {:.0} GB RAM budget: cached on disk in {}",
+                total_cfa_bytes as f64 / 1e9,
+                cfg.ram_budget_bytes as f64 / 1e9,
+                cache_dir.display()
+            )
         }
     ));
 
@@ -534,6 +554,24 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     if reg_indices.is_empty() {
         return Err(StageError::new("no frames could be registered"));
     }
+    // The reference always "registers" to itself, so one registered frame out of many means
+    // nothing matched it: stacking it alone would quietly give a one-frame result.
+    if cfg.subs.len() > 1 && reg_indices.len() < 2 {
+        return Err(StageError::new(format!(
+            "only the reference frame registered (of {} subs; reference #{} has {} stars): cloud, \
+             trailing or a defocused session? Check the subs",
+            cfg.subs.len(),
+            ref_idx_num,
+            metrics[ref_idx_num].nbstars
+        )));
+    }
+    if reg_indices.len() * 2 < cfg.subs.len() {
+        log(&format!(
+            "WARNING: only {} of {} subs registered; look at the subs before trusting this stack",
+            reg_indices.len(),
+            cfg.subs.len()
+        ));
+    }
 
     let kept_indices = filter_frames(
         &reg_indices,
@@ -597,25 +635,8 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         weights.push((1.0 / m.wfwhm.max(0.5).powi(2)) as f32);
     }
 
-    // Collect kept f16 CFA frames (dropping unkept frames to free RAM!)
-    let mut kept_cfa: Vec<Vec<u16>> = Vec::with_capacity(kept_indices.len());
-    if cache_in_ram {
-        for &i in &kept_indices {
-            if let Some(buf) = cached_cfa[i].take() {
-                kept_cfa.push(buf);
-            }
-        }
-        drop(cached_cfa);
-    } else {
-        kept_cfa = kept_indices
-            .par_iter()
-            .map(|&i| -> Result<Vec<u16>> {
-                let mut img = read_fits(&cfg.subs[i])?;
-                calib.calibrate_cfa(&mut img.data);
-                Ok(pack_cfa_f16(&img.data))
-            })
-            .collect::<Result<Vec<_>>>()?;
-    }
+    // Keep only the selected frames (frees the RAM held by the others)
+    store.keep(&kept_indices);
 
     // Pass 3: GPU (wgpu) or Rayon CPU strip stacking
     let t_stack = Instant::now();
@@ -634,10 +655,8 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
         let label = gpu.label();
         log(&format!("stack: {label} backend"));
-        let bufs = gpu.upload_frames(&kept_cfa);
-        drop(kept_cfa);
         let (r, g, b) = gpu.stack_all_strips(
-            &bufs,
+            &store,
             w,
             h,
             bayer,
@@ -657,15 +676,25 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         let mut r = vec![0.0f32; npix];
         let mut g = vec![0.0f32; npix];
         let mut b = vec![0.0f32; npix];
-        let refs: Vec<&[u16]> = kept_cfa.iter().map(|v| v.as_slice()).collect();
-        let strip_h_max = 128usize.min(canvas.height);
+        // Strip height so the debayered bands of all frames for one strip (12 B/px) stay
+        // within about 2 GB; field rotation makes the bands taller than the strip.
+        let mut strip_h_max = 128usize.min(canvas.height);
+        let band_bytes = |sh: usize| -> usize {
+            homographies
+                .iter()
+                .map(|hm| source_band_for_strip(h, canvas, canvas.height / 2, sh, hm).1 * w * 12)
+                .sum()
+        };
+        while strip_h_max > 8 && band_bytes(strip_h_max) > (2usize << 30) {
+            strip_h_max /= 2;
+        }
         let mut y0 = 0usize;
         while y0 < canvas.height {
             let sh = strip_h_max.min(canvas.height - y0);
             let off = y0 * canvas.width;
             let len = sh * canvas.width;
             cpu_stack_strip(
-                &refs,
+                &store,
                 w,
                 h,
                 bayer,
@@ -681,7 +710,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 &mut r[off..off + len],
                 &mut g[off..off + len],
                 &mut b[off..off + len],
-            );
+            )?;
             y0 += sh;
         }
         ("Rayon CPU".to_string(), r, g, b)
@@ -781,56 +810,123 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
 mod tests {
     use super::*;
 
+    fn synthetic_frames(n: usize, w: usize, h: usize) -> Vec<Vec<u16>> {
+        (0..n)
+            .map(|f| {
+                let mut cfa = vec![0.05f32; w * h];
+                for y in 0..h {
+                    for x in 0..w {
+                        let mut v = 0.05 + 0.001 * f as f32 + 0.0002 * ((x * 7 + y * 13) % 11) as f32;
+                        for &(sx, sy) in &[(32.0f32, 40.0f32), (90.0, 150.0), (20.0, 170.0)] {
+                            let (dx, dy) = (x as f32 - sx, y as f32 - sy);
+                            v += 0.4 * (-(dx * dx + dy * dy) / 6.0).exp();
+                        }
+                        cfa[y * w + x] = v;
+                    }
+                }
+                pack_cfa_f16(&cfa)
+            })
+            .collect()
+    }
+
+    /// Small rotations and shifts, so each strip needs only part of each frame.
+    fn turned(n: usize, w: usize, h: usize) -> Vec<Homography> {
+        (0..n)
+            .map(|f| {
+                let a = 0.01 * f as f64;
+                let (c, s) = (a.cos(), a.sin());
+                let (cx, cy) = (w as f64 / 2.0, h as f64 / 2.0);
+                Homography {
+                    m: [c, -s, cx - c * cx + s * cy + 0.3 * f as f64, s, c, cy - s * cx - c * cy - 0.2 * f as f64, 0.0, 0.0, 1.0],
+                }
+            })
+            .collect()
+    }
+
+    fn cpu_stack(store: &FrameStore, w: usize, h: usize, canvas: Canvas, homs: &[Homography], strip: usize) -> Vec<f32> {
+        let n = store.len();
+        let (scales, offsets, weights) = (vec![[1.0f32; 3]; n], vec![[0.0f32; 3]; n], vec![1.0f32; n]);
+        let npix = canvas.width * canvas.height;
+        let (mut r, mut g, mut b) = (vec![0.0f32; npix], vec![0.0f32; npix], vec![0.0f32; npix]);
+        let mut y0 = 0;
+        while y0 < canvas.height {
+            let sh = strip.min(canvas.height - y0);
+            let (o, l) = (y0 * canvas.width, sh * canvas.width);
+            cpu_stack_strip(
+                store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, y0, homs, &scales, &offsets,
+                &weights, 3.0, 3.0, &mut r[o..o + l], &mut g[o..o + l], &mut b[o..o + l],
+            )
+            .unwrap();
+            y0 += sh;
+        }
+        [r, g, b].concat()
+    }
+
+    fn store_of(frames: &[Vec<u16>], w: usize, h: usize, in_ram: bool, dir: &std::path::Path) -> FrameStore {
+        let mut st = FrameStore::new(frames.len(), w, h, in_ram, dir).unwrap();
+        for (i, f) in frames.iter().enumerate() {
+            st.put(i, f.clone()).unwrap();
+        }
+        st
+    }
+
+    #[test]
+    fn row_windows_match_the_whole_frame_ram_and_disk() {
+        let (w, h, n) = (128usize, 200usize, 6usize);
+        let frames = synthetic_frames(n, w, h);
+        let homs = turned(n, w, h);
+        let canvas = Canvas { ox: 4, oy: 6, width: w - 12, height: h - 16 };
+        let dir = std::env::temp_dir().join(format!("darkroom-fs-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let ram = store_of(&frames, w, h, true, &dir);
+        let disk = store_of(&frames, w, h, false, &dir);
+        // one strip covering the canvas reads (nearly) whole frames: the reference
+        let whole = cpu_stack(&ram, w, h, canvas, &homs, canvas.height);
+        let ram_strips = cpu_stack(&ram, w, h, canvas, &homs, 16);
+        let disk_strips = cpu_stack(&disk, w, h, canvas, &homs, 16);
+        assert_eq!(whole, ram_strips, "16-row strips differ from one strip");
+        assert_eq!(ram_strips, disk_strips, "disk cache differs from RAM");
+        drop(disk);
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "disk cache file left behind");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn keep_selects_and_orders_frames() {
+        let (w, h) = (16usize, 8usize);
+        let frames: Vec<Vec<u16>> = (0..4).map(|i| vec![i as u16; w * h]).collect();
+        let dir = std::env::temp_dir();
+        for in_ram in [true, false] {
+            let mut st = store_of(&frames, w, h, in_ram, &dir);
+            st.keep(&[3, 1]);
+            assert_eq!(st.len(), 2);
+            assert_eq!(st.read_rows(0, 2, 3).unwrap(), vec![3u16; w * 3]);
+            assert_eq!(st.read_rows(1, 0, 1).unwrap(), vec![1u16; w]);
+            assert!(st.read_rows(0, 6, 3).is_err());
+        }
+    }
+
     #[test]
     fn wgpu_and_cpu_stack_match_on_synthetic_frames() {
-        // Synthetic 64x64 GRBG Bayer frames with a bright star + sky
-        let w = 64;
-        let h = 64;
-        let bayer = BayerPattern::Grbg;
-        let mut frames = Vec::new();
-        for f in 0..5 {
-            let mut cfa = vec![0.05f32; w * h];
-            for y in 0..h {
-                for x in 0..w {
-                    let dx = x as f32 - 32.0;
-                    let dy = y as f32 - 32.0;
-                    let star = 0.4 * (-(dx * dx + dy * dy) / 6.0).exp();
-                    cfa[y * w + x] = 0.05 + star + 0.001 * (f as f32);
-                }
-            }
-            frames.push(pack_cfa_f16(&cfa));
-        }
-        let canvas = Canvas { ox: 0, oy: 0, width: w, height: h };
-        let homs = vec![Homography::identity(); 5];
-        let scales = vec![[1.0f32; 3]; 5];
-        let offsets = vec![[0.0f32; 3]; 5];
-        let weights = vec![1.0f32; 5];
-
-        let mut cr = vec![0.0f32; w * h];
-        let mut cg = vec![0.0f32; w * h];
-        let mut cb = vec![0.0f32; w * h];
-        let refs: Vec<&[u16]> = frames.iter().map(|v| v.as_slice()).collect();
-        cpu_stack_strip(
-            &refs, w, h, bayer, Interp::Bicubic, canvas, 0, &homs, &scales, &offsets, &weights,
-            3.0, 3.0, &mut cr, &mut cg, &mut cb,
-        );
-
+        let (w, h, n) = (128usize, 200usize, 6usize);
+        let frames = synthetic_frames(n, w, h);
+        let homs = turned(n, w, h);
+        let canvas = Canvas { ox: 4, oy: 6, width: w - 12, height: h - 16 };
+        let dir = std::env::temp_dir();
+        let store = store_of(&frames, w, h, true, &dir);
+        let cpu = cpu_stack(&store, w, h, canvas, &homs, 16);
         if let Ok(gpu) = GpuStacker::try_new() {
-            let bufs = gpu.upload_frames(&frames);
+            let (scales, offsets, weights) = (vec![[1.0f32; 3]; n], vec![[0.0f32; 3]; n], vec![1.0f32; n]);
             let (gr, gg, gb) = gpu
                 .stack_all_strips(
-                    &bufs, w, h, bayer, Interp::Bicubic, canvas, &homs, &scales, &offsets,
-                    &weights, 3.0, 3.0,
+                    &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs, &scales,
+                    &offsets, &weights, 3.0, 3.0,
                 )
                 .unwrap();
-            let mut max_diff = 0.0f32;
-            for i in 0..w * h {
-                max_diff = max_diff
-                    .max((cr[i] - gr[i]).abs())
-                    .max((cg[i] - gg[i]).abs())
-                    .max((cb[i] - gb[i]).abs());
-            }
+            let g = [gr, gg, gb].concat();
+            let max_diff = cpu.iter().zip(&g).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
             assert!(max_diff < 1e-4, "wgpu vs CPU max_diff = {max_diff}");
+            assert!(g.iter().any(|&v| v > 0.2), "GPU stack lost the stars");
         }
     }
 }

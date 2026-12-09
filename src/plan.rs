@@ -8,7 +8,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, Offset, TimeZone, Utc};
 use chrono_tz::Tz;
 use rand::Rng;
 use regex::Regex;
@@ -453,16 +453,9 @@ pub fn run_plan_check(
         for m in mins {
             let naive: NaiveDateTime = midnight + chrono::Duration::minutes(m);
             let utc: DateTime<Utc> = if let Some(z) = tz {
-                z.from_local_datetime(&naive)
-                    .earliest()
-                    .ok_or_else(|| StageError::new("ambiguous local time"))?
-                    .with_timezone(&Utc)
+                local_to_utc(&z, &naive)?
             } else {
-                Local
-                    .from_local_datetime(&naive)
-                    .earliest()
-                    .ok_or_else(|| StageError::new("ambiguous local time"))?
-                    .with_timezone(&Utc)
+                local_to_utc(&Local, &naive)?
             };
             let jd = julian_day(utc);
             let alt = eq_to_alt_deg(t.ra_hours * 15.0, t.dec_deg, lat, lon, jd);
@@ -576,14 +569,7 @@ pub fn run_plan_qr(file: &Path, out: &Path, yes: bool) -> Result<()> {
 }
 
 pub fn run_plan_import(link: &str, out: Option<&Path>) -> Result<()> {
-    let sid = if link.contains("://") {
-        let re = Regex::new(r"[?&]id=([A-Za-z0-9_-]+)").unwrap();
-        re.captures(link)
-            .map(|c| c[1].to_string())
-            .ok_or_else(|| StageError::new(format!("not a Seestar plan link: {link:?}")))?
-    } else {
-        link.trim().to_string()
-    };
+    let sid = share_id(link)?;
     let data = zwo_request("GET", &format!("/v1/share/plan/{sid}"), None)?;
     let item_str = data
         .get("payload")
@@ -633,4 +619,50 @@ pub fn run_plan_import(link: &str, out: Option<&Path>) -> Result<()> {
         print!("{text}");
     }
     Ok(())
+}
+
+
+/// A plan's local clock time as UTC. A time repeated when clocks go back takes the first
+/// (earlier) instant; a time skipped when clocks go forward is read with the offset in force
+/// just before the change, as Python's zoneinfo does, so `plan check` never fails on it.
+pub fn local_to_utc<Z: TimeZone>(z: &Z, naive: &NaiveDateTime) -> Result<DateTime<Utc>> {
+    if let Some(t) = z.from_local_datetime(naive).earliest() {
+        return Ok(t.with_timezone(&Utc));
+    }
+    let before = *naive - chrono::Duration::hours(3);
+    let off = z
+        .from_local_datetime(&before)
+        .earliest()
+        .ok_or_else(|| StageError::new(format!("cannot place local time {naive} in the time zone")))?
+        .offset()
+        .fix()
+        .local_minus_utc();
+    Ok(Utc.from_utc_datetime(&(*naive - chrono::Duration::seconds(off as i64))))
+}
+
+const LINK_HOSTS: [&str; 3] = ["app.zwoastro.com", "test-app.zwoastro.com", "zwo.biz"];
+
+/// The share id in a Seestar plan link (https://app.zwoastro.com/Seestar/plan?id=...), or a
+/// bare id. Other hosts and paths are refused, so a pasted link cannot steer the request.
+pub fn share_id(link: &str) -> Result<String> {
+    let link = link.trim();
+    let ok_id = |s: &str| !s.is_empty() && s.len() <= 128 && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+    let Some(rest) = link.strip_prefix("https://").or_else(|| link.strip_prefix("http://")) else {
+        if link.contains("://") || !ok_id(link) {
+            return Err(StageError::new(format!("not a share link or ID: {link:?}")));
+        }
+        return Ok(link.to_string());
+    };
+    let bad = || StageError::new(format!("not a Seestar plan link: {link:?}"));
+    let (hostpath, query) = rest.split_once('?').ok_or_else(bad)?;
+    let (host, path) = hostpath.split_once('/').map(|(h, p)| (h, format!("/{p}"))).unwrap_or((hostpath, String::new()));
+    if !LINK_HOSTS.contains(&host.to_ascii_lowercase().as_str()) || path != "/Seestar/plan" {
+        return Err(bad());
+    }
+    let query = query.split('#').next().unwrap_or("");
+    let sid = query.split('&').find_map(|kv| kv.strip_prefix("id=")).ok_or_else(bad)?;
+    if !ok_id(sid) {
+        return Err(bad());
+    }
+    Ok(sid.to_string())
 }

@@ -2,7 +2,7 @@
 
 Fast, pure-Rust astrophotography editing from the command line, with cross-platform GPU acceleration. Use it directly or through an agent.
 
-Point it at a folder of sub-frames from a night of imaging. **darkroom** calibrates, registers, and stacks them on the GPU (`wgpu`: Metal on macOS, DirectX 12 on Windows, Vulkan on Windows/Linux, with automatic multi-core CPU fallback), removes the sky gradient and noise with [GraXpert](https://graxpert.com)'s ONNX models (CoreML / DirectML / CUDA / CPU via `ort`), plate-solves and calibrates colour locally against ESA Gaia star spectra, stretches the linear data, optionally separates stars with [StarNet](https://www.starnetastro.com), and finishes the image — all in a single native binary with **zero Python, Siril, or GraXpert CLI dependencies**.
+Point it at a folder of sub-frames from a night of imaging. **darkroom** calibrates, registers, and stacks them on the GPU (`wgpu`: Metal on macOS, DirectX 12 on Windows, Vulkan on Windows/Linux, with automatic multi-core CPU fallback), removes the sky gradient and noise with [GraXpert](https://graxpert.com)'s ONNX models (CoreML / DirectML / CUDA / CPU via `ort`), plate-solves and calibrates colour locally against ESA Gaia star spectra, stretches the linear data, optionally separates stars with [StarNet](https://www.starnetastro.com), and finishes the image It is a single native binary with **no Python, Siril, or GraXpert program to install**.
 
 ![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-white core, blue outer arms and brown dust lanes. Right: M42, the Orion Nebula, a pink and white cloud with dark lanes and the four Trapezium stars in its centre, with the blue Running Man Nebula above it.](docs/images/m31_m42.jpg)
 
@@ -14,7 +14,7 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 
 ![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (946 frames, 2 nights)": a faint nebula with a white, blown-out centre and little outer gas. Right, labelled "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
 
-The M31 comparison sets the app's stack of one night against darkroom's three. The M42 one uses two nights on both sides, because the app's Deep Sky Stack can restack saved subs from several sessions. Most of the difference comes from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
+The M31 comparison sets the app's stack of one night against darkroom's three. The M42 one uses two nights on both sides, because the app's Deep Sky Stack can restack saved subs from several sessions. Most of the difference came from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
 
 ## How it works
 
@@ -22,13 +22,13 @@ darkroom runs seven stages. Each stage reads the previous stage's output from a 
 
 1. `stack`: Native Rust + `wgpu` GPU stacker (Metal / DX12 / Vulkan, or Rayon CPU fallback) calibrates, RCD-debayers, aligns and Winsorized-sigma stacks the subs (plus native multi-pointing mosaic stacking).
 2. `bge`: Direct ONNX inference with GraXpert's background-extraction model removes the sky gradient.
-3. `color`: Native local TAN-WCS plate solver + spectrophotometric colour calibration (SPCC) against locally cached ESA Gaia DR3 XP star spectra.
+3. `color`: Native local TAN-WCS plate solver + spectrophotometric colour calibration (SPCC) against ESA Gaia DR3 XP star spectra that darkroom fetches once for each part of the sky and keeps (`darkroom catalog`), with Siril's SPCC database of sensor and filter curves.
 4. `denoise`: Direct ONNX inference with GraXpert's denoise model (CoreML on macOS, DirectML on Windows, optional CUDA on NVIDIA, or CPU).
 5. `stretch`: Native `asinh` or Generalized Hyperbolic Stretch (`ghs`) + linked autostretch and HSL saturation.
 6. `starnet`: Optional external [StarNet](https://www.starnetastro.com) CLI separates the stars from the target.
 7. `finish`: Native Rust star reduction, core compression, sharpening, sky neutralisation, cropping, and Oklab colour grading.
 
-An optional `deconv` stage sharpens the linear image with GraXpert's deconvolution ONNX model. darkroom skips a stage when its output is up to date. A change to a finishing setting therefore reruns in under a second. [How it works](docs/pipeline.md) has the details.
+An optional `deconv` stage sharpens the linear image with GraXpert's deconvolution ONNX model. darkroom skips a stage when its output is up to date. A change to a finishing setting therefore reruns only the last stage or two. [How it works](docs/pipeline.md) has the details.
 
 ## Quick start
 
@@ -42,7 +42,7 @@ cargo build --release
 # cargo build --release --features cuda
 
 # Download GraXpert ONNX models + SPCC database (SHA-256 verified):
-./target/release/darkroom fetch-models --bge --denoise --spcc-db
+./target/release/darkroom fetch-models
 # Check GPU, ONNX backends, models, and optional StarNet:
 ./target/release/darkroom doctor
 
@@ -73,7 +73,7 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 
 ## Limitations
 
-darkroom v2 has been validated end-to-end on macOS Apple Silicon (Metal + CoreML) and compiles cross-platform for Windows (DX12 + DirectML) and Linux (Vulkan + CPU/CUDA). It has processed one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. darkroom does not support mono or LRGB data.
+I develop darkroom on macOS with Apple Silicon (Metal and CoreML). It compiles for Windows (DirectX 12 and DirectML) and Linux (Vulkan, and CPU or CUDA), but I have not run the pipeline on them. The images above and in the gallery come from the earlier Python version, which stacked with Siril. I have not remade them with the Rust version. The Python version processed one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. darkroom does not support mono or LRGB data.
 
 ## Licence
 

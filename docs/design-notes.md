@@ -1,6 +1,8 @@
 # Design notes
 
-These notes are for people who work on darkroom's code. They record internals, Siril behaviour that I found while I built darkroom, and the checks behind some decisions. Users do not need them. [History](history.md) gives the dated record of each change.
+These notes are for people who work on darkroom's code. Users do not need them. [History](history.md) gives the dated record of each change.
+
+Most of this page describes the Python version, which drove Siril and GraXpert. It is kept as history. The sections on Siril, the AppImage, mosaics (the Siril parts), SPCC downloads and SPCC's local catalogue files, and the stack records describe code that the Rust version replaced. The Rust version has its own native stacker, plate solver and SPCC (see the module comments in `src/`). The sections on the mosaic crop, the deconvolution port, maths on empty images and StarNet alternatives still describe ideas that the Rust version keeps, but I have not re-measured their numbers with it.
 
 ## Siril behaviour
 

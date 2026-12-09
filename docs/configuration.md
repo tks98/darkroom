@@ -8,7 +8,7 @@ Each work directory has a `darkroom.toml`, written by `darkroom init`. A setting
 4. the camera preset (`[target] camera`)
 5. the built-in default
 
-Unknown keys and bad values are errors that name the file and the key. Relative paths are relative to the config file.
+Unknown keys and bad values are errors that name the file and the key. The old keys `backend` (in `[stack]`, `[bge]`, `[color]` and `[stretch]`), `spcc_mode`, `catalog_fallback` and `spcc_local` (in `[color]`), and `batch` and `threads` (in `[denoise]`) belong to the Python version. darkroom ignores them without a message. There is only one backend now, so they have no effect. Relative paths are relative to the config file.
 
 `examples/m31.toml` is the configuration behind the first one-night M31 image, and `examples/m13.toml` is the one the `cluster` look came from.
 
@@ -17,7 +17,7 @@ Unknown keys and bad values are errors that name the file and the key. Relative 
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | from the FITS `OBJECT` | target name, for your own reference |
-| `subs` | none | folder with the light subs: the FITS files (`.fit`, `.fits` or `.fts`, any case) that match the camera preset's `sub_glob` (`Light_*.fit` for the shipped presets), or every FITS file there when none matches. darkroom ignores other files. It links the chosen subs into `<work>/process/subs` and Siril works there, so nothing is written to this folder |
+| `subs` | none | folder with the light subs: the FITS files (`.fit`, `.fits` or `.fts`, any case) that match the camera preset's `sub_glob` (`Light_*.fit` for the shipped presets), or every FITS file there when none matches. darkroom ignores other files. darkroom never writes into this folder |
 | `dark` | none | `"auto"` to pick from `dark_library`, `"none"`, the path of a master dark, or a folder of raw darks |
 | `dark_library` | none | folder of master darks, used when `dark = "auto"` |
 | `bias` | `"none"` | the path of a master bias, or a folder of raw bias frames (flag `--bias`) |
@@ -54,10 +54,10 @@ darkroom records these settings only when they are set, so work directories made
 | `keep_round` | 90 | percent of frames kept, roundest stars first |
 | `keep_bkg` | 100 (off) | percent of frames kept, darkest sky first |
 | `keep_stars` | 100 (off) | percent of frames kept, most stars first |
-| `clean` | false | delete `<work>/process` after a successful stack |
+| `clean` | false | accepted, but it does nothing: `stack` keeps no scratch folder (it deletes its own temporary file by itself) |
+| `cpu` | false | stack on the CPU instead of the GPU (flag `--cpu`) |
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
 | `mosaic_crop` | `rotate` | how a mosaic's canvas is cropped: `rotate`, `rect` or `none` (see below) |
-| `backend` | `siril` | `siril` (default), `rust` (native Rust/Metal `darkroom-stack`, 0 B temp disk), or `auto` (`rust` when built/installed, else `siril`) |
 
 `framing` decides what to do with the edges when the frames do not line up exactly. See [tuning](tuning.md#framing).
 
@@ -69,19 +69,19 @@ With `mosaic = true`, the framing is always `max`, and darkroom then crops to th
 - `rect` always crops upright and keeps the orientation. This is what darkroom did before `rotate` existed.
 - `none` leaves the whole canvas, empty parts and all. The later stages do not expect this, so use it only to crop by hand.
 
-Work directories stacked before this setting existed count as up to date. To re-crop one with `rotate`, restack it (`darkroom stack --reuse-registration` is enough).
+To re-crop a mosaic with another `mosaic_crop`, run `darkroom stack` again.
 
 ### Frame selection
 
 `keep_fwhm` and `keep_round` drop the blurriest frames and the ones with the most elongated stars. Frames that are fully clouded fail registration, so they drop from the stack automatically. `keep_bkg` and `keep_stars` can also drop frames with a bright sky or few stars. Thin cloud gives a frame both.
 
-Compare before you rely on them. In the M13 data, thin cloud crossed several frames. I dropped the 3 stacked frames with the brightest sky and fewest stars (15 down to 12). The gradient did not change, and the stack was 6% noisier. Siril's rejection and normalisation had already handled the cloud.
+Compare before you rely on them. In the M13 data, thin cloud crossed several frames. With the earlier Python version, I dropped the 3 stacked frames with the brightest sky and fewest stars (15 down to 12). The gradient did not change, and the stack was 6% noisier. The rejection and normalisation had already handled the cloud.
 
 ## [bge]
 
 | Key | Default | Meaning |
 |---|---|---|
-| `smoothing` | 0.1 | GraXpert background smoothing |
+| `smoothing` | 0.1 | background smoothing of GraXpert's model |
 | `cpu` | false | run on the CPU instead of the GPU |
 
 If `bge_background.fits` shows the outline of the target, the model has taken real signal with it. Then raise `smoothing`.
@@ -90,44 +90,39 @@ If `bge_background.fits` shows the outline of the target, the model has taken re
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sensor` | `Sony IMX585` | sensor name as Siril's SPCC lists it |
-| `filter` | `UV/IR Block` | filter name as Siril's SPCC lists it |
+| `sensor` | `Sony IMX585` | sensor name as Siril's SPCC database lists it |
+| `filter` | `UV/IR Block` | filter name as Siril's SPCC database lists it |
 | `focal` | 160 | focal length in mm, for plate solving |
 | `pixel` | 2.9 | pixel size in µm, for plate solving |
-| `catalog` | `gaia` | Siril's plate-solve catalogue |
+| `catalog` | `gaia` | accepted, but it does nothing: `color` always solves against the local Gaia XP catalogue |
 | `whiteref` | `Average Spiral Galaxy` | SPCC white reference |
-| `catalog_fallback` | true | fetch Gaia DR3 from ESA when Siril's catalogue server is down |
 | `narrowband` | `"none"` | SPCC narrowband mode: wavelength/bandwidth in nm for red, green and blue, for example `"656.28/12,500.7/12,500.7/12"`. It replaces `filter` |
-| `spcc_local` | true | keep a local copy of the star spectra that SPCC needs for the field (fetched once), and run SPCC on it. Otherwise Siril downloads them each time |
-| `backend` | `siril` | `siril` (default) or `native` (local Gaia XP plate solve + SPCC without Siril) |
 
-The camera preset sets `sensor`, `filter`, `focal` and `pixel`, and `init` writes the values from the FITS header. The Seestar's IRCUT filter maps to `UV/IR Block` and its LP filter to `ZWO Seestar LP`.
+The camera preset sets `sensor`, `filter`, `focal` and `pixel`, and `init` writes the values from the FITS header. The Seestar's IRCUT filter maps to `UV/IR Block` and its LP filter to `ZWO Seestar LP`. The flags are `--sensor`, `--filter`, `--focal`, `--pixel`, `--whiteref` and `--narrowband`.
 
 ### Dual-band filters: `narrowband`
 
-SPCC models the filter with a transmission curve from Siril's database. If a dual-band filter is not in that database (an "HaO3" filter on an ASIAIR, for example), you can describe it by its bands. `narrowband` switches SPCC to its narrowband mode. It gives the wavelength and bandwidth of the band that each colour channel sees. For hydrogen-alpha and oxygen III on a colour camera, red sees Hα at 656.28 nm, and green and blue both see OIII at 500.7 nm:
+SPCC models the filter with a transmission curve from Siril's SPCC database. If a dual-band filter is not in that database (an "HaO3" filter on an ASIAIR, for example), you can describe it by its bands. `narrowband` switches SPCC to its narrowband mode. It gives the wavelength and bandwidth of the band that each colour channel sees. For hydrogen-alpha and oxygen III on a colour camera, red sees Hα at 656.28 nm, and green and blue both see OIII at 500.7 nm:
 
 ```toml
 [color]
 narrowband = "656.28/12,500.7/12,500.7/12"
 ```
 
-If you know your filter's bandwidths, use them. The result depends little on them. The flag is `--narrowband`, and `"none"` switches it off. When it is set, darkroom ignores `filter`. On the Seestar's LP filter, narrowband mode and the filter curve gave the same colour to within 0.3% (see [history](history.md#colour-through-the-lp-filter)).
+If you know your filter's bandwidths, use them. The result depends little on them. The flag is `--narrowband`, and `"none"` switches it off. When it is set, darkroom ignores `filter`. Each wavelength must be from 300 to 1100 nm and each bandwidth above 0 and at most 200 nm.
 
-Tested on:
+Tested with the earlier Python version, which used Siril for SPCC:
 
-- The Rosette mosaic, through the Seestar's LP filter. I compared the filter curve that the camera presets use ("ZWO Seestar LP") with narrowband mode. Narrowband mode used 656.3 nm and 20 nm for red, and 500.7 nm and 30 nm for green and blue. The colour factors were 0.896 / 1 / 0.914 and 0.896 / 1 / 0.911. That is a 0.3% difference in blue, and the images looked identical. Both fits used 1,241 stars, and both gave Siril's "imprecise solution" warning.
-- NGC 2264 from a ZWO ASI294MC Pro behind a dual-band Hα/OIII filter, with `narrowband = "656.28/12,500.7/12,500.7/12"`. The bandwidths of this filter are not known. SPCC fitted 1,376 stars with factors 0.808 / 0.788 / 1, and it gave the "imprecise solution" warning too. The stretched image has red hydrogen, dark sky and blue-green around the cluster.
+- The Rosette mosaic, through the Seestar's LP filter. I compared the filter curve that the camera presets use ("ZWO Seestar LP") with narrowband mode. The colour factors were 0.896 / 1 / 0.914 and 0.896 / 1 / 0.911. That is a 0.3% difference in blue, and the images looked identical (see [history](history.md#colour-through-the-lp-filter)).
+- NGC 2264 from a ZWO ASI294MC Pro behind a dual-band Hα/OIII filter, with `narrowband = "656.28/12,500.7/12,500.7/12"`. The bandwidths of this filter are not known. The stretched image has red hydrogen, dark sky and blue-green around the cluster.
 
-### SPCC's star spectra: `spcc_local`
+I have not repeated these checks with the native SPCC of the Rust version.
 
-SPCC needs the Gaia DR3 spectra of the stars in the field. Siril downloads them from its own servers on every run, Zenodo first. Siril 1.4.5 crashes when that server answers with an error (see [troubleshooting](troubleshooting.md#colour-calibration-stops-with-siril-could-not-download-the-star-spectra)).
+### The star catalogue
 
-With `spcc_local = true`, the default, the `color` stage first makes sure that darkroom's local copy covers the field. It fetches what is missing from the same servers, with retries, and it tries the next server when one fails. Then it runs SPCC on that copy, offline. darkroom fetches a field once. Later runs, and other targets in the same part of the sky, use what is there. A Seestar field takes about 15 MB.
+`color` solves against darkroom's local copy of the Gaia DR3 XP spectra and runs SPCC on the same stars. It fetches the part of the sky it needs the first time, with retries, from Siril's public mirrors. A Seestar field takes about 15 MB. Later runs, and other targets in the same part of the sky, use what is there.
 
-The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `~/.cache/darkroom` on Linux, `$DARKROOM_CACHE` when that is set). It holds Siril's catalogue files, `siril_cat1_healpix8_xpsamp_<n>.dat`, with only the parts of the sky that darkroom has fetched. `coverage.json` lists them. You can safely delete the folder, because darkroom fetches it again when needed. darkroom points Siril at it for the run only, through a throwaway copy of Siril's settings, so your own Siril settings do not change.
-
-If the fetch fails on every server, Siril downloads the spectra itself, as it does with `spcc_local = false` (flag `--no-spcc-local`). The colour is the same either way: on M31 both gave the same factors and the same `spcc.fit`, pixel for pixel.
+The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `~/.cache/darkroom` on Linux, `$DARKROOM_CACHE` when that is set). `darkroom catalog status` shows how much of the sky it holds. You can safely delete it (`darkroom catalog clear`), because darkroom fetches it again when needed.
 
 ## [denoise]
 
@@ -135,13 +130,13 @@ If the fetch fails on every server, Siril downloads the spectra itself, as it do
 |---|---|---|
 | `strength` | 0.6 | 0 to 1 |
 | `sky_strength` | 0 (off) | 0 to 1: a second strength for the sky, blended in after the stretch. `strength` then sets the target. See below |
-| `cpu` | false | run on the CPU instead of the Apple GPU (about 15 times slower) |
+| `cpu` | false | run on the CPU instead of the GPU (CoreML / DirectML / CUDA) |
 
 `sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
 ## [deconv]
 
-This stage is an optional deconvolution with GraXpert's object deconvolution model, between `denoise` and `stretch`. It is off by default. It needs GraXpert's model (1.0.1, 279 MB). The first time, `darkroom deconv` has GraXpert download it. You can also download it with `darkroom fetch-models --deconv`. If the file is somewhere else, set `DARKROOM_DECONV_MODEL`.
+This stage is an optional deconvolution with GraXpert's object deconvolution model, between `denoise` and `stretch`. It is off by default. It needs GraXpert's model (1.0.1, 279 MB). The first time, `darkroom deconv` downloads it. You can also download it ahead with `darkroom fetch-models --deconv`. If the file is somewhere else, set `DARKROOM_DECONV_MODEL`.
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -157,8 +152,8 @@ Start at about 0.3 to 0.5, and compare 1:1 crops before and after. Dark rings ar
 
 | Key | Default | Meaning |
 |---|---|---|
-| `method` | `asinh` | the first stretch: `asinh` (Siril's `asinh -human`) or `ghs` (Siril's generalised hyperbolic stretch, `ght`) |
-| `asinh` | 25 | Siril arcsinh stretch factor (`asinh` method only) |
+| `method` | `asinh` | the first stretch: `asinh` or `ghs` (generalised hyperbolic stretch) |
+| `asinh` | 25 | `asinh` stretch factor (`asinh` method only) |
 | `ghs_d` | 4 | `ghs` stretch strength, 0 to 10 |
 | `ghs_b` | 12 | `ghs` local intensity, -5 to 15. Higher values concentrate the stretch around `ghs_sp` |
 | `ghs_hp` | 0.9 | `ghs` highlight protection, 0 to 1. Above this level the stretch is linear |
@@ -166,16 +161,15 @@ Start at about 0.3 to 0.5, and compare 1:1 crops before and after. Dark rings ar
 | `balance` | `"1,1,1"` | R,G,B multipliers on the linear image before the stretch, each 0.5 to 2 |
 | `shadows` | -2.5 | autostretch shadow clipping, in sigma |
 | `target_bg` | 0.10 | autostretch target background level |
-| `sat` | 0.35 | Siril saturation amount |
-| `backend` | `siril` | `siril` (default) or `native` (in-process NumPy stretch without Siril) |
+| `sat` | 0.35 | HSL saturation amount |
 
-A low `asinh` gives a softer, flatter image with a brighter core. Higher values keep the core resolved and the star colours visible, but a value that is too high mottles the sky with colour noise. The galaxy and nebula looks use 25. The cluster look uses 100.
+A low `asinh` factor gives a softer, flatter image with a brighter core. Higher values keep the core resolved and the star colours visible, but a value that is too high mottles the sky with colour noise. The galaxy and nebula looks use 25. The cluster look uses 100.
 
-`method = "ghs"` replaces the arcsinh step with `ght -D= -B= -SP= -HP= -human`. The autostretch, saturation and saves after it are the same. I tried GHS on the two-night M31 stack with SPCC colour (D 4, b 12, HP 0.9, SP at the sky level of 0.0023). The core did not saturate to white, and the dust lanes showed all the way to the centre.
+`method = "ghs"` replaces the `asinh` step with a generalised hyperbolic stretch (parameters D, b, SP and HP). The autostretch and saturation after it are the same. With the earlier Python version, I tried GHS on the two-night M31 stack with SPCC colour (D 4, b 12, HP 0.9, SP at the sky level of 0.0023). The core did not saturate to white, and the dust lanes showed all the way to the centre.
 
-With `ghs_sp = "auto"`, darkroom measures the sky level of the linear input before the script runs. The sky level is the median of the mean of R, G and B (after `balance`), over the pixels that are not 0 in every channel. darkroom prints the value and writes it to `logs/stretch.log`.
+With `ghs_sp = "auto"`, darkroom measures the sky level of the linear input before it stretches. The sky level is the median of the mean of R, G and B (after `balance`), over the pixels that are not 0 in every channel. darkroom prints the value and writes it to `logs/stretch.log`.
 
-`balance` multiplies R, G and B before the stretch (a Siril `ccm` line, which darkroom leaves out at 1,1,1). It is a cosmetic shift on top of SPCC, not measured colour. On the same M31 stack, `"0.92,0.90,1.18"` gave a blue-lavender outer disk. Pushed further, it goes wrong. `"0.78,1,1.32"` gave a teal cast. `"0.88,0.86,1.26"` with a higher `[finish] sat` and `yb` gave a hard purple edge where the finish galaxy mask ends.
+`balance` multiplies R, G and B before the stretch (nothing happens at 1,1,1). It is a cosmetic shift on top of SPCC, not measured colour. On the same M31 stack (earlier Python version), `"0.92,0.90,1.18"` gave a blue-lavender outer disk. Pushed further, it goes wrong. `"0.78,1,1.32"` gave a teal cast. `"0.88,0.86,1.26"` with a higher `[finish] sat` and `yb` gave a hard purple edge where the finish galaxy mask ends.
 
 The `galaxy` look keeps `asinh` and `balance = "1,1,1"`. For a galaxy with a bright core, `method = "ghs"` with `balance = "0.92,0.90,1.18"` is worth trying as a variant. Changing `method`, `balance` or a `ghs_*` setting (while `method = "ghs"`) reruns `stretch` and everything after it. Work directories stretched before these settings existed stay up to date while `method = "asinh"` and `balance = "1,1,1"`.
 
