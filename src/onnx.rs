@@ -1,0 +1,1086 @@
+//! Native ONNX Runtime (`ort`) AI stages:
+//!   - `bge`: GraXpert AI background extraction (model 1.0.1)
+//!   - `denoise`: GraXpert AI denoise (model 3.0.2, batch 8, optional sky_strength dual output)
+//!   - `deconv`: GraXpert AI object deconvolution (model 1.0.1, auto-PSF FWHM measurement)
+//!
+//! Uses CoreML on macOS, DirectML on Windows, optional CUDA via `--features cuda`, and CPU fallback.
+
+use std::path::Path;
+use std::time::Instant;
+
+use ort::session::builder::GraphOptimizationLevel;
+use ort::session::Session;
+use ort::value::TensorRef;
+
+use crate::error::{Result, StageError};
+use crate::fits::{read_fits, write_hwc_f32_fits};
+use crate::image_io::{
+    bilinear_resize_hwc, check_finite, gaussian_blur_2d, gaussian_blur_hwc3, maximum_filter_box,
+    median_f32, median_filter_3x3, BorderMode,
+};
+use crate::models::{
+    fetch_bge_model, fetch_deconv_model, fetch_denoise_model, BGE_VERSION, DECONV_VERSION,
+    DENOISE_VERSION,
+};
+
+const MIN_MAD: f32 = 1e-6;
+
+// ---------------------------------------------------------------- session builder
+
+#[allow(unused_variables)]
+fn build_session(
+    model_path: &Path,
+    cpu_only: bool,
+    skip_coreml: bool,
+    dim_override: Option<(&str, i64)>,
+) -> Result<(Session, &'static str)> {
+    let mut builder = Session::builder()
+        .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
+        .with_optimization_level(GraphOptimizationLevel::Level3)
+        .map_err(|e| StageError::new(format!("ort opt level: {e}")))?;
+
+    if let Some((name, val)) = dim_override {
+        builder = builder
+            .with_dimension_override(name, val)
+            .map_err(|e| StageError::new(format!("ort dim override {name}={val}: {e}")))?;
+    }
+
+    if cpu_only {
+        let sess = builder
+            .commit_from_file(model_path)
+            .map_err(|e| StageError::new(format!("ort load {}: {e}", model_path.display())))?;
+        return Ok((sess, "CPU"));
+    }
+
+    #[cfg(feature = "cuda")]
+    {
+        use ort::execution_providers::CUDAExecutionProvider;
+        let b2 = builder.with_execution_providers([CUDAExecutionProvider::default().build()]);
+        if let Ok(b) = b2 {
+            if let Ok(sess) = b.commit_from_file(model_path) {
+                return Ok((sess, "CUDA"));
+            }
+        }
+        // Rebuild fresh builder for CPU fallback
+        builder = Session::builder()
+            .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| StageError::new(format!("ort opt level: {e}")))?;
+        if let Some((name, val)) = dim_override {
+            builder = builder
+                .with_dimension_override(name, val)
+                .map_err(|e| StageError::new(format!("ort dim override: {e}")))?;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if !skip_coreml {
+        use ort::execution_providers::coreml::{
+            CoreMLComputeUnits, CoreMLExecutionProvider, CoreMLModelFormat,
+        };
+        let ep = CoreMLExecutionProvider::default()
+            .with_model_format(CoreMLModelFormat::MLProgram)
+            .with_compute_units(CoreMLComputeUnits::All)
+            .build();
+        if let Ok(b) = builder.with_execution_providers([ep]) {
+            if let Ok(sess) = b.commit_from_file(model_path) {
+                return Ok((sess, "CoreML"));
+            }
+        }
+        builder = Session::builder()
+            .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| StageError::new(format!("ort opt level: {e}")))?;
+        if let Some((name, val)) = dim_override {
+            builder = builder
+                .with_dimension_override(name, val)
+                .map_err(|e| StageError::new(format!("ort dim override: {e}")))?;
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use ort::execution_providers::DirectMLExecutionProvider;
+        let ep = DirectMLExecutionProvider::default().build();
+        if let Ok(b) = builder.with_execution_providers([ep]) {
+            if let Ok(sess) = b.commit_from_file(model_path) {
+                return Ok((sess, "DirectML"));
+            }
+        }
+        builder = Session::builder()
+            .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
+            .with_optimization_level(GraphOptimizationLevel::Level3)
+            .map_err(|e| StageError::new(format!("ort opt level: {e}")))?;
+        if let Some((name, val)) = dim_override {
+            builder = builder
+                .with_dimension_override(name, val)
+                .map_err(|e| StageError::new(format!("ort dim override: {e}")))?;
+        }
+    }
+
+    let sess = builder
+        .commit_from_file(model_path)
+        .map_err(|e| StageError::new(format!("ort load {}: {e}", model_path.display())))?;
+    Ok((sess, "CPU"))
+}
+
+// ---------------------------------------------------------------- shared tile padding
+
+struct PaddedTiles {
+    data: Vec<f32>,
+    pad_w: usize,
+    ith: usize,
+    itw: usize,
+    off: usize,
+}
+
+fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> Result<PaddedTiles> {
+    let off = (win - stride) / 2;
+    let ith = h / stride + 1;
+    let itw = w / stride + 1;
+    let dh = ith * stride - h;
+    let dw = itw * stride - w;
+    if dh > h || dw > w || off > h + dh || off > w + dw {
+        return Err(StageError::new(format!(
+            "image {w}x{h} is too small for {win}-pixel tiles"
+        )));
+    }
+    let h1 = h + dh;
+    let w1 = w + dw;
+    let pad_h = h1 + 2 * off;
+    let pad_w = w1 + 2 * off;
+
+    // Step 1: extend bottom by repeating last dh rows, right by repeating last dw cols
+    let mut mid = vec![0.0f32; h1 * w1 * 3];
+    for y in 0..h1 {
+        let sy = if y < h { y } else { h - dh + (y - h) };
+        for x in 0..w1 {
+            let sx = if x < w { x } else { w - dw + (x - w) };
+            let si = (sy * w + sx) * 3;
+            let di = (y * w1 + x) * 3;
+            mid[di..di + 3].copy_from_slice(&img[si..si + 3]);
+        }
+    }
+    // Step 2: pad by `off` on all 4 sides repeating the first/last `off` rows/cols
+    let mut out = vec![0.0f32; pad_h * pad_w * 3];
+    for y in 0..pad_h {
+        let sy = if y < off {
+            y
+        } else if y < off + h1 {
+            y - off
+        } else {
+            h1 - off + (y - off - h1)
+        };
+        for x in 0..pad_w {
+            let sx = if x < off {
+                x
+            } else if x < off + w1 {
+                x - off
+            } else {
+                w1 - off + (x - off - w1)
+            };
+            let si = (sy * w1 + sx) * 3;
+            let di = (y * pad_w + x) * 3;
+            out[di..di + 3].copy_from_slice(&mid[si..si + 3]);
+        }
+    }
+    Ok(PaddedTiles {
+        data: out,
+        pad_w,
+        ith,
+        itw,
+        off,
+    })
+}
+
+fn channel_median_mad<F: FnMut(&str)>(
+    hwc: &[f32],
+    w: usize,
+    h: usize,
+    step: usize,
+    stage: &str,
+    mut log: F,
+) -> ([f32; 3], [f32; 3]) {
+    let mut med = [0.0f32; 3];
+    let mut mad = [MIN_MAD; 3];
+    for c in 0..3 {
+        let mut vals = Vec::with_capacity((w / step + 1) * (h / step + 1));
+        for y in (0..h).step_by(step) {
+            for x in (0..w).step_by(step) {
+                vals.push(hwc[(y * w + x) * 3 + c]);
+            }
+        }
+        let m = median_f32(&mut vals);
+        med[c] = m;
+        let mut devs: Vec<f32> = vals.iter().map(|&v| (v - m).abs()).collect();
+        let d = median_f32(&mut devs);
+        if d.is_finite() && d > 0.0 {
+            mad[c] = d;
+        } else {
+            mad[c] = MIN_MAD;
+            log(&format!(
+                "{stage}: WARNING: more than half of channel {c} is at one level ({m:.6}); using minimum spread"
+            ));
+        }
+    }
+    (med, mad)
+}
+
+// ---------------------------------------------------------------- BGE
+
+const BGE_MODEL_SIZE: usize = 256;
+const BGE_PAD: usize = 8;
+const BGE_INNER: usize = BGE_MODEL_SIZE - 2 * BGE_PAD; // 240
+
+fn bge_gaussian_blur(hwc: &[f32], w: usize, h: usize, sigma: f64) -> Vec<f32> {
+    if sigma <= 0.0 {
+        return hwc.to_vec();
+    }
+    let mut k = (sigma * 4.0).round() as isize;
+    if k % 2 == 0 {
+        k -= 1;
+    }
+    if k <= 1 {
+        return hwc.to_vec();
+    }
+    gaussian_blur_hwc3(hwc, w, h, sigma, BorderMode::Mirror, Some((k / 2) as usize))
+}
+
+pub fn run_bge<F: FnMut(&str)>(
+    src: &Path,
+    dst: &Path,
+    bg_dst: &Path,
+    smoothing: f64,
+    cpu: bool,
+    mut log: F,
+) -> Result<()> {
+    let model = fetch_bge_model(&mut log)?;
+    let img_fits = read_fits(src)?;
+    let w = img_fits.header.width;
+    let h = img_fits.header.height;
+    let img = img_fits.to_hwc()?;
+
+    // Single-pass 256x256: skip CoreML on macOS (avoids ~1.8s compile for 0.1s inference)
+    let t_load = Instant::now();
+    let (mut sess, backend) = build_session(&model, cpu, true, None)?;
+    log(&format!(
+        "bge backend: {backend}{}  (load {:.2}s)",
+        if cpu { " (--cpu)" } else { "" },
+        t_load.elapsed().as_secs_f64()
+    ));
+
+    let t0 = Instant::now();
+    let shrunk = bilinear_resize_hwc(&img, w, h, 3, BGE_INNER, BGE_INNER);
+    // Edge-pad by 8 px on each side -> 256x256
+    let mut padded = vec![0.0f32; BGE_MODEL_SIZE * BGE_MODEL_SIZE * 3];
+    for y in 0..BGE_MODEL_SIZE {
+        let sy = (y as isize - BGE_PAD as isize).clamp(0, (BGE_INNER - 1) as isize) as usize;
+        for x in 0..BGE_MODEL_SIZE {
+            let sx = (x as isize - BGE_PAD as isize).clamp(0, (BGE_INNER - 1) as isize) as usize;
+            let si = (sy * BGE_INNER + sx) * 3;
+            let di = (y * BGE_MODEL_SIZE + x) * 3;
+            padded[di..di + 3].copy_from_slice(&shrunk[si..si + 3]);
+        }
+    }
+
+    let (med, mad) = channel_median_mad(&padded, BGE_MODEL_SIZE, BGE_MODEL_SIZE, 1, "bge", &mut log);
+    let mut normed = vec![0.0f32; padded.len()];
+    for i in 0..(BGE_MODEL_SIZE * BGE_MODEL_SIZE) {
+        for c in 0..3 {
+            normed[i * 3 + c] = ((padded[i * 3 + c] - med[c]) / mad[c] * 0.04).clamp(-1.0, 1.0);
+        }
+    }
+
+    let input_tensor = TensorRef::from_array_view((
+        [1usize, BGE_MODEL_SIZE, BGE_MODEL_SIZE, 3],
+        normed.as_slice(),
+    ))
+    .map_err(|e| StageError::new(format!("bge tensor: {e}")))?;
+
+    let outputs = sess
+        .run(ort::inputs!["gen_input_image" => input_tensor])
+        .map_err(|e| StageError::new(format!("bge inference: {e}")))?;
+    let (_, out_slice) = outputs[0]
+        .try_extract_tensor::<f32>()
+        .map_err(|e| StageError::new(format!("bge output extract: {e}")))?;
+
+    let mut bg_small: Vec<f32> = vec![0.0f32; BGE_MODEL_SIZE * BGE_MODEL_SIZE * 3];
+    for i in 0..(BGE_MODEL_SIZE * BGE_MODEL_SIZE) {
+        for c in 0..3 {
+            bg_small[i * 3 + c] = out_slice[i * 3 + c] / 0.04 * mad[c] + med[c];
+        }
+    }
+
+    if smoothing > 0.0 {
+        bg_small = bge_gaussian_blur(&bg_small, BGE_MODEL_SIZE, BGE_MODEL_SIZE, smoothing * 20.0);
+    }
+
+    // Unpad 256 -> 240
+    let mut unpadded = vec![0.0f32; BGE_INNER * BGE_INNER * 3];
+    for y in 0..BGE_INNER {
+        let src_off = ((y + BGE_PAD) * BGE_MODEL_SIZE + BGE_PAD) * 3;
+        let dst_off = y * BGE_INNER * 3;
+        unpadded[dst_off..dst_off + BGE_INNER * 3]
+            .copy_from_slice(&bg_small[src_off..src_off + BGE_INNER * 3]);
+    }
+    let unpadded = bge_gaussian_blur(&unpadded, BGE_INNER, BGE_INNER, 3.0);
+    let bg = bilinear_resize_hwc(&unpadded, BGE_INNER, BGE_INNER, 3, w, h);
+
+    let mean: f64 = bg.iter().map(|&v| v as f64).sum::<f64>() / bg.len().max(1) as f64;
+    let mean_f32 = mean as f32;
+    let mut corrected = vec![0.0f32; img.len()];
+    for i in 0..img.len() {
+        let v = img[i] - bg[i] + mean_f32;
+        corrected[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+    }
+
+    log(&format!(
+        "bge done in {:.2}s (model {BGE_VERSION}, smoothing {smoothing})",
+        t0.elapsed().as_secs_f64()
+    ));
+    check_finite(&corrected, "bge")?;
+    check_finite(&bg, "bge")?;
+
+    write_hwc_f32_fits(
+        dst,
+        w,
+        h,
+        &corrected,
+        Some(&img_fits.header),
+        &[format!(
+            "GraXpert BGE {BGE_VERSION} smoothing {smoothing} via ort {backend}"
+        )],
+    )?;
+    write_hwc_f32_fits(
+        bg_dst,
+        w,
+        h,
+        &bg,
+        Some(&img_fits.header),
+        &[format!(
+            "GraXpert BGE {BGE_VERSION} background model smoothing {smoothing}"
+        )],
+    )?;
+    Ok(())
+}
+
+// ---------------------------------------------------------------- DENOISE
+
+const DN_BATCH: usize = 8;
+const DN_WIN: usize = 256;
+const DN_STRIDE: usize = 128;
+const DN_THR: f32 = 10.0;
+
+pub fn run_denoise<F: FnMut(&str)>(
+    src: &Path,
+    dst: &Path,
+    strength: f64,
+    cpu: bool,
+    sky: Option<(&Path, f64)>,
+    mut log: F,
+) -> Result<()> {
+    let model = fetch_denoise_model(&mut log)?;
+    let img_fits = read_fits(src)?;
+    let w = img_fits.header.width;
+    let h = img_fits.header.height;
+    let img = img_fits.to_hwc()?;
+    if w.min(h) < DN_STRIDE / 2 {
+        return Err(StageError::new(format!(
+            "{}: the image is {w}x{h}; denoise needs at least {} pixels on each side",
+            src.display(),
+            DN_STRIDE / 2
+        )));
+    }
+
+    let t_load = Instant::now();
+    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", DN_BATCH as i64)))?;
+    log(&format!(
+        "denoise backend: {backend}{}  (load {:.1}s)",
+        if cpu { " (--cpu)" } else { "" },
+        t_load.elapsed().as_secs_f64()
+    ));
+
+    let t0 = Instant::now();
+    let (med, mad) = channel_median_mad(&img, w, h, 4, "denoise", &mut log);
+    let pt = pad_for_tiles(&img, w, h, DN_WIN, DN_STRIDE)?;
+    let mut output_pad = vec![0.0f32; pt.data.len()];
+    let n = pt.ith * pt.itw;
+    let tile_len = DN_WIN * DN_WIN * 3;
+    let mut batch_in = vec![0.0f32; DN_BATCH * tile_len];
+    let mut raw_tiles = vec![0.0f32; DN_BATCH * tile_len];
+
+    let mut b = 0usize;
+    while b < n {
+        let count = (n - b).min(DN_BATCH);
+        batch_in.fill(0.0);
+        for m in 0..count {
+            let k = b + m;
+            let i = k % pt.ith;
+            let j = k / pt.ith;
+            let y_start = DN_STRIDE * i;
+            let x_start = DN_STRIDE * j;
+            let dst_off = m * tile_len;
+            for ty in 0..DN_WIN {
+                let src_row = ((y_start + ty) * pt.pad_w + x_start) * 3;
+                let dst_row = dst_off + ty * DN_WIN * 3;
+                for tx in 0..DN_WIN {
+                    for c in 0..3 {
+                        let v = (pt.data[src_row + tx * 3 + c] - med[c]) / mad[c] * 0.04;
+                        raw_tiles[dst_row + tx * 3 + c] = v;
+                        batch_in[dst_row + tx * 3 + c] = v.clamp(-DN_THR, DN_THR);
+                    }
+                }
+            }
+        }
+
+        let input_tensor = TensorRef::from_array_view((
+            [DN_BATCH, DN_WIN, DN_WIN, 3],
+            batch_in.as_slice(),
+        ))
+        .map_err(|e| StageError::new(format!("denoise tensor: {e}")))?;
+        let outputs = sess
+            .run(ort::inputs!["gen_input_image" => input_tensor])
+            .map_err(|e| StageError::new(format!("denoise inference: {e}")))?;
+        let (_, res) = outputs[0]
+            .try_extract_tensor::<f32>()
+            .map_err(|e| StageError::new(format!("denoise output extract: {e}")))?;
+
+        for m in 0..count {
+            let k = b + m;
+            let i = k % pt.ith;
+            let j = k / pt.ith;
+            let oy_start = DN_STRIDE * i + pt.off;
+            let ox_start = DN_STRIDE * j + pt.off;
+            let tile_off = m * tile_len;
+            for sy in 0..DN_STRIDE {
+                let ty = pt.off + sy;
+                let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
+                let t_row = tile_off + (ty * DN_WIN + pt.off) * 3;
+                for sx in 0..DN_STRIDE {
+                    for c in 0..3 {
+                        let rv = raw_tiles[t_row + sx * 3 + c];
+                        let mv = if rv < DN_THR { res[t_row + sx * 3 + c] } else { rv };
+                        output_pad[out_row + sx * 3 + c] = mv / 0.04 * mad[c] + med[c];
+                    }
+                }
+            }
+        }
+        if (b / DN_BATCH) % 50 == 0 {
+            log(&format!(
+                "  {}/{n} tiles  {:.1}s",
+                (b + count).min(n),
+                t0.elapsed().as_secs_f64()
+            ));
+        }
+        b += DN_BATCH;
+    }
+
+    // Crop back to H x W and apply upper-threshold blend
+    let thr = [
+        DN_THR / 0.04 * mad[0] + med[0],
+        DN_THR / 0.04 * mad[1] + med[1],
+        DN_THR / 0.04 * mad[2] + med[2],
+    ];
+    let mut blend = vec![0.0f32; w * h * 3];
+    for y in 0..h {
+        let src_row = ((y + pt.off) * pt.pad_w + pt.off) * 3;
+        let dst_row = y * w * 3;
+        for x in 0..w {
+            for c in 0..3 {
+                let orig = img[dst_row + x * 3 + c];
+                blend[dst_row + x * 3 + c] = if orig < thr[c] {
+                    output_pad[src_row + x * 3 + c]
+                } else {
+                    orig
+                };
+            }
+        }
+    }
+    log(&format!("denoise done in {:.1}s", t0.elapsed().as_secs_f64()));
+
+    let mut jobs: Vec<(&Path, f64)> = vec![(dst, strength)];
+    if let Some((sp, sk)) = sky {
+        jobs.push((sp, sk));
+    }
+    for (out_path, k) in jobs {
+        let kf = k as f32;
+        let inv_k = 1.0 - kf;
+        let mut out = vec![0.0f32; blend.len()];
+        for i in 0..blend.len() {
+            let v = blend[i] * kf + img[i] * inv_k;
+            out[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+        }
+        check_finite(&out, "denoise")?;
+        write_hwc_f32_fits(
+            out_path,
+            w,
+            h,
+            &out,
+            Some(&img_fits.header),
+            &[format!(
+                "GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}"
+            )],
+        )?;
+        if sky.is_some() {
+            log(&format!(
+                "wrote {} (strength {k})",
+                out_path.file_name().unwrap_or_default().to_string_lossy()
+            ));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------- DECONV + AUTO PSF
+
+const DC_WIN: usize = 512;
+const DC_STRIDE: usize = 448;
+const DC_MIN_STD: f32 = 1e-6;
+const DC_STRENGTH_SCALE: f32 = 0.95;
+const FWHM_PER_SIGMA: f64 = 2.3548200450309493;
+
+pub fn psf_param(fwhm_px: f64) -> f32 {
+    ((fwhm_px / 2.355 - 0.5) / 5.5).clamp(0.05, 0.95) as f32
+}
+
+fn block_background(lum: &[f32], w: usize, h: usize, block: usize) -> Vec<f32> {
+    let nh = ((h + block - 1) / block).max(1);
+    let nw = ((w + block - 1) / block).max(1);
+    let mut med = vec![0.0f32; nh * nw];
+    for by in 0..nh {
+        for bx in 0..nw {
+            let mut vals = Vec::with_capacity(block * block);
+            for dy in 0..block {
+                let sy = (by * block + dy).min(h - 1);
+                for dx in 0..block {
+                    let sx = (bx * block + dx).min(w - 1);
+                    vals.push(lum[sy * w + sx]);
+                }
+            }
+            med[by * nw + bx] = median_f32(&mut vals);
+        }
+    }
+    let med = median_filter_3x3(&med, nw, nh);
+    // Bilinear upsample back to (h, w)
+    let mut out = vec![0.0f32; w * h];
+    for y in 0..h {
+        let fy = ((y as f64 + 0.5) / block as f64 - 0.5).clamp(0.0, (nh - 1) as f64);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(nh - 1);
+        let wy = (fy - y0 as f64) as f32;
+        for x in 0..w {
+            let fx = ((x as f64 + 0.5) / block as f64 - 0.5).clamp(0.0, (nw - 1) as f64);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(nw - 1);
+            let wx = (fx - x0 as f64) as f32;
+            let v00 = med[y0 * nw + x0];
+            let v10 = med[y0 * nw + x1];
+            let v01 = med[y1 * nw + x0];
+            let v11 = med[y1 * nw + x1];
+            let top = v00 * (1.0 - wx) + v10 * wx;
+            let bot = v01 * (1.0 - wx) + v11 * wx;
+            out[y * w + x] = top * (1.0 - wy) + bot * wy;
+        }
+    }
+    out
+}
+
+/// Fit an axis-aligned 2D Gaussian on a tilted plane using damped Gauss-Newton (LM).
+fn fit_star_gaussian(box_data: &[f32], n: usize, guess_sigma: f64) -> Option<(f64, f64, f64, f64, f64)> {
+    let c = (n as f64 - 1.0) * 0.5;
+    let mut edge = Vec::with_capacity(4 * n);
+    for i in 0..n {
+        edge.push(box_data[i]);
+        edge.push(box_data[(n - 1) * n + i]);
+        edge.push(box_data[i * n]);
+        edge.push(box_data[i * n + (n - 1)]);
+    }
+    let b0 = median_f32(&mut edge) as f64;
+    let center_v = box_data[(n / 2) * n + (n / 2)] as f64;
+    let mut p = [
+        (center_v - b0).max(1e-6),
+        0.0,
+        0.0,
+        guess_sigma,
+        guess_sigma,
+        b0,
+        0.0,
+        0.0,
+    ];
+    let mut lambda = 1e-3f64;
+
+    let eval_cost = |p: &[f64; 8]| -> f64 {
+        let mut s = 0.0;
+        for y in 0..n {
+            let dy = y as f64 - c - p[2];
+            let ey = (dy / p[4]).powi(2);
+            for x in 0..n {
+                let dx = x as f64 - c - p[1];
+                let ex = (dx / p[3]).powi(2);
+                let g = p[0] * (-0.5 * (ex + ey)).exp() + p[5] + p[6] * (x as f64 - c) + p[7] * (y as f64 - c);
+                let r = g - box_data[y * n + x] as f64;
+                s += r * r;
+            }
+        }
+        s
+    };
+
+    let mut cost = eval_cost(&p);
+    for _ in 0..35 {
+        let mut jtj = [[0.0f64; 8]; 8];
+        let mut jtr = [0.0f64; 8];
+        for y in 0..n {
+            let yy = y as f64 - c;
+            let dy = yy - p[2];
+            let inv_sy = 1.0 / p[4];
+            let ey = (dy * inv_sy).powi(2);
+            for x in 0..n {
+                let xx = x as f64 - c;
+                let dx = xx - p[1];
+                let inv_sx = 1.0 / p[3];
+                let ex = (dx * inv_sx).powi(2);
+                let e = (-0.5 * (ex + ey)).exp();
+                let ae = p[0] * e;
+                let g = ae + p[5] + p[6] * xx + p[7] * yy;
+                let r = g - box_data[y * n + x] as f64;
+                let jac = [
+                    e,
+                    ae * dx * inv_sx * inv_sx,
+                    ae * dy * inv_sy * inv_sy,
+                    ae * ex * inv_sx,
+                    ae * ey * inv_sy,
+                    1.0,
+                    xx,
+                    yy,
+                ];
+                for i in 0..8 {
+                    jtr[i] -= jac[i] * r;
+                    for j in i..8 {
+                        jtj[i][j] += jac[i] * jac[j];
+                    }
+                }
+            }
+        }
+        for i in 0..8 {
+            for j in 0..i {
+                jtj[i][j] = jtj[j][i];
+            }
+            jtj[i][i] *= 1.0 + lambda;
+            jtj[i][i] += 1e-12;
+        }
+        let Some(step) = crate::register::solve_linear::<8>(jtj, jtr) else {
+            lambda *= 10.0;
+            continue;
+        };
+        let mut cand = p;
+        for i in 0..8 {
+            cand[i] += step[i];
+        }
+        cand[0] = cand[0].max(0.0);
+        cand[1] = cand[1].clamp(-c, c);
+        cand[2] = cand[2].clamp(-c, c);
+        cand[3] = cand[3].clamp(0.2, n as f64);
+        cand[4] = cand[4].clamp(0.2, n as f64);
+        let new_cost = eval_cost(&cand);
+        if new_cost < cost {
+            let rel = (cost - new_cost) / cost.max(1e-15);
+            p = cand;
+            cost = new_cost;
+            lambda = (lambda * 0.3).max(1e-7);
+            if rel < 1e-7 {
+                break;
+            }
+        } else {
+            lambda *= 5.0;
+            if lambda > 1e8 {
+                break;
+            }
+        }
+    }
+    if p[0].is_finite() && p[3].is_finite() && p[4].is_finite() {
+        Some((p[1], p[2], p[3], p[4], p[0]))
+    } else {
+        None
+    }
+}
+
+pub fn measure_fwhm<F: FnMut(&str)>(hwc: &[f32], w: usize, h: usize, mut log: F) -> Result<(f64, usize)> {
+    let npix = w * h;
+    let mut lum = vec![0.0f32; npix];
+    let mut top = vec![0.0f32; npix];
+    let mut max_top = 0.0f32;
+    for i in 0..npix {
+        let r = hwc[i * 3];
+        let g = hwc[i * 3 + 1];
+        let b = hwc[i * 3 + 2];
+        lum[i] = (r + g + b) * (1.0 / 3.0);
+        let t = r.max(g).max(b);
+        top[i] = t;
+        if t > max_top {
+            max_top = t;
+        }
+    }
+    let bg = block_background(&lum, w, h, 64);
+    let resid: Vec<f32> = lum.iter().zip(bg.iter()).map(|(&l, &b)| l - b).collect();
+
+    let mut diffs = Vec::with_capacity(npix / 4);
+    for y in (0..h).step_by(2) {
+        for x in (0..w.saturating_sub(2)).step_by(2) {
+            diffs.push((resid[y * w + x + 2] - resid[y * w + x]).abs());
+        }
+    }
+    let mut noise = 1.4826 * median_f32(&mut diffs) as f64 / std::f64::consts::SQRT_2;
+    if noise <= 0.0 || !noise.is_finite() {
+        noise = 1e-6;
+    }
+
+    let sm = gaussian_blur_2d(&resid, w, h, 1.0, BorderMode::Reflect, None);
+    let sm_max = maximum_filter_box(&sm, w, h, 2);
+
+    let mut faint: Vec<(usize, usize)> = Vec::new();
+    let mut strong: Vec<(f32, usize, usize)> = Vec::new();
+    for y in 0..h {
+        for x in 0..w {
+            let idx = y * w + x;
+            if sm[idx] == sm_max[idx] {
+                if sm[idx] as f64 > 5.0 * noise {
+                    faint.push((x, y));
+                }
+                if resid[idx] as f64 > 20.0 * noise {
+                    strong.push((resid[idx], x, y));
+                }
+            }
+        }
+    }
+    strong.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let sat_level = 0.95 * max_top;
+
+    let measure_half = |half: usize| -> Vec<f64> {
+        let iso2 = (1.5 * half as f64).powi(2);
+        let mut fwhms = Vec::new();
+        let n = 2 * half + 1;
+        let mut box_buf = vec![0.0f32; n * n];
+        for &(_pk, x, y) in &strong {
+            if fwhms.len() >= 300 {
+                break;
+            }
+            if x < half || x + half >= w || y < half || y + half >= h {
+                continue;
+            }
+            // Isolation check against all faint sources
+            let mut isolated = true;
+            for &(fx, fy) in &faint {
+                if fx == x && fy == y {
+                    continue;
+                }
+                let dx = fx as f64 - x as f64;
+                let dy = fy as f64 - y as f64;
+                if dx * dx + dy * dy <= iso2 {
+                    isolated = false;
+                    break;
+                }
+            }
+            if !isolated {
+                continue;
+            }
+            // Saturation & flat-top check
+            let mut local_max_top = 0.0f32;
+            let mut flat_cnt = 0usize;
+            let center_lum = lum[y * w + x];
+            for dy in -1isize..=1 {
+                for dx in -1isize..=1 {
+                    let idx = (y as isize + dy) as usize * w + (x as isize + dx) as usize;
+                    if top[idx] > local_max_top {
+                        local_max_top = top[idx];
+                    }
+                    if lum[idx] >= 0.99 * center_lum {
+                        flat_cnt += 1;
+                    }
+                }
+            }
+            if local_max_top >= sat_level || flat_cnt > 2 {
+                continue;
+            }
+            for dy in 0..n {
+                let sy = y - half + dy;
+                let src_off = sy * w + (x - half);
+                box_buf[dy * n..(dy + 1) * n].copy_from_slice(&lum[src_off..src_off + n]);
+            }
+            let guess = (half as f64 / 6.0).max(1.0);
+            let Some((dx, dy, sx, sy, a)) = fit_star_gaussian(&box_buf, n, guess) else {
+                continue;
+            };
+            if dx.abs() > 1.5 || dy.abs() > 1.5 || a < 10.0 * noise {
+                continue;
+            }
+            if !(sx > 0.3 && sx < half as f64 * 0.5 && sy > 0.3 && sy < half as f64 * 0.5) {
+                continue;
+            }
+            let ratio = sx / sy;
+            if !(0.5..=2.0).contains(&ratio) {
+                continue;
+            }
+            fwhms.push(FWHM_PER_SIGMA * (sx * sy).sqrt());
+        }
+        fwhms
+    };
+
+    let clipped_median = |v: &[f64]| -> (f64, usize) {
+        let mut keep = vec![true; v.len()];
+        for _ in 0..5 {
+            let mut sub: Vec<f64> = v.iter().zip(&keep).filter(|(_, &k)| k).map(|(&x, _)| x).collect();
+            let med = crate::image_io::median_f64(&mut sub);
+            let mut devs: Vec<f64> = sub.iter().map(|&x| (x - med).abs()).collect();
+            let s = 1.4826 * crate::image_io::median_f64(&mut devs);
+            if s == 0.0 {
+                break;
+            }
+            let new_keep: Vec<bool> = v.iter().map(|&x| (x - med).abs() <= 3.0 * s).collect();
+            let cnt = new_keep.iter().filter(|&&k| k).count();
+            if cnt < 3 || new_keep == keep {
+                break;
+            }
+            keep = new_keep;
+        }
+        let mut sub: Vec<f64> = v.iter().zip(&keep).filter(|(_, &k)| k).map(|(&x, _)| x).collect();
+        let cnt = sub.len();
+        (crate::image_io::median_f64(&mut sub), cnt)
+    };
+
+    let mut half = 8usize;
+    let mut best: Option<(f64, usize, usize, usize)> = None;
+    for _ in 0..3 {
+        let v = measure_half(half);
+        if v.len() < 10 {
+            if let Some(b) = best {
+                let (fwhm, kept, total, hbox) = b;
+                log(&format!(
+                    "psf auto: median star FWHM {fwhm:.2} px from {kept} of {total} stars (fit box {} px)",
+                    2 * hbox + 1
+                ));
+                return Ok((fwhm, kept));
+            }
+            if half < 30 {
+                half = (half * 2).min(30);
+                continue;
+            }
+            return Err(StageError::new(format!(
+                "psf auto: only {} isolated, unsaturated stars could be measured (need 10); set [deconv] psf to the star FWHM in pixels",
+                v.len()
+            )));
+        }
+        let (fwhm, kept) = clipped_median(&v);
+        best = Some((fwhm, kept, v.len(), half));
+        let want = (2.5 * fwhm).ceil() as usize;
+        if want <= half || half >= 30 {
+            break;
+        }
+        half = want.min(30);
+    }
+    let (fwhm, kept, total, hbox) = best.unwrap();
+    log(&format!(
+        "psf auto: median star FWHM {fwhm:.2} px from {kept} of {total} stars (fit box {} px)",
+        2 * hbox + 1
+    ));
+    Ok((fwhm, kept))
+}
+
+fn deconvolve_hwc<F: FnMut(&str)>(
+    img: &[f32],
+    w: usize,
+    h: usize,
+    sess: &mut Session,
+    strength: f64,
+    fwhm_px: f64,
+    mut log: F,
+) -> Result<Vec<f32>> {
+    let cond_p = psf_param(fwhm_px);
+    let cond_s = strength as f32 * DC_STRENGTH_SCALE;
+    let conds = [cond_p, cond_s, cond_p, cond_s, cond_p, cond_s];
+    let pt = pad_for_tiles(img, w, h, DC_WIN, DC_STRIDE)?;
+    let mut output_pad = pt.data.clone();
+    let n = pt.ith * pt.itw;
+    let t0 = Instant::now();
+    let mut flat = 0usize;
+    let mut tile_log = vec![0.0f32; DC_WIN * DC_WIN * 3];
+    let mut inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
+
+    for idx in 0..n {
+        let i = idx % pt.ith;
+        let j = idx / pt.ith;
+        let y_start = DC_STRIDE * i;
+        let x_start = DC_STRIDE * j;
+
+        let mut mn = [f32::INFINITY; 3];
+        for ty in 0..DC_WIN {
+            let row = ((y_start + ty) * pt.pad_w + x_start) * 3;
+            for tx in 0..DC_WIN {
+                for c in 0..3 {
+                    let v = pt.data[row + tx * 3 + c];
+                    if v < mn[c] {
+                        mn[c] = v;
+                    }
+                }
+            }
+        }
+        let mut sum = 0.0f64;
+        for ty in 0..DC_WIN {
+            let row = ((y_start + ty) * pt.pad_w + x_start) * 3;
+            let trow = ty * DC_WIN * 3;
+            for tx in 0..DC_WIN {
+                for c in 0..3 {
+                    let lv = (pt.data[row + tx * 3 + c] - mn[c] + 1e-5).ln();
+                    tile_log[trow + tx * 3 + c] = lv;
+                    sum += lv as f64;
+                }
+            }
+        }
+        let mean = (sum / tile_log.len() as f64) as f32;
+        let var: f64 = tile_log
+            .iter()
+            .map(|&v| {
+                let d = (v - mean) as f64;
+                d * d
+            })
+            .sum::<f64>()
+            / tile_log.len() as f64;
+        let std = var.sqrt() as f32;
+
+        if std > DC_MIN_STD {
+            for ty in 0..DC_WIN {
+                for tx in 0..DC_WIN {
+                    for c in 0..3 {
+                        let v = (tile_log[(ty * DC_WIN + tx) * 3 + c] - mean) / std * 0.1;
+                        inp[c * DC_WIN * DC_WIN + ty * DC_WIN + tx] = v;
+                    }
+                }
+            }
+            let img_t = TensorRef::from_array_view(([3usize, 1, DC_WIN, DC_WIN], inp.as_slice()))
+                .map_err(|e| StageError::new(format!("deconv tensor: {e}")))?;
+            let cond_t = TensorRef::from_array_view(([3usize, 2], conds.as_slice()))
+                .map_err(|e| StageError::new(format!("deconv cond tensor: {e}")))?;
+            let outputs = sess
+                .run(ort::inputs!["gen_input_image" => img_t, "params" => cond_t])
+                .map_err(|e| StageError::new(format!("deconv inference: {e}")))?;
+            let (_, pred) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| StageError::new(format!("deconv output extract: {e}")))?;
+
+            let oy_start = DC_STRIDE * i + pt.off;
+            let ox_start = DC_STRIDE * j + pt.off;
+            for sy in 0..DC_STRIDE {
+                let ty = pt.off + sy;
+                let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
+                for sx in 0..DC_STRIDE {
+                    let tx = pt.off + sx;
+                    for c in 0..3 {
+                        let idx_p = c * DC_WIN * DC_WIN + ty * DC_WIN + tx;
+                        let r = inp[idx_p] - pred[idx_p];
+                        let val = (r * std / 0.1 + mean).exp() + mn[c] - 1e-5;
+                        output_pad[out_row + sx * 3 + c] = val;
+                    }
+                }
+            }
+        } else {
+            flat += 1;
+        }
+        if idx % 10 == 0 || idx + 1 == n {
+            log(&format!(
+                "  {}/{n} tiles  {:.1}s",
+                idx + 1,
+                t0.elapsed().as_secs_f64()
+            ));
+        }
+    }
+    if flat > 0 {
+        log(&format!(
+            "  {flat} of {n} tiles are of one level and were left as they are"
+        ));
+    }
+
+    let mut out = vec![0.0f32; w * h * 3];
+    for y in 0..h {
+        let src_row = ((y + pt.off) * pt.pad_w + pt.off) * 3;
+        let dst_row = y * w * 3;
+        for i in 0..w * 3 {
+            let v = output_pad[src_row + i];
+            out[dst_row + i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+        }
+    }
+    Ok(out)
+}
+
+pub fn run_deconv<F: FnMut(&str)>(
+    src: &Path,
+    dst: &Path,
+    strength: f64,
+    psf: Option<f64>,
+    cpu: bool,
+    sky: Option<(&Path, &Path)>,
+    mut log: F,
+) -> Result<()> {
+    let model = fetch_deconv_model(&mut log)?;
+    let img_fits = read_fits(src)?;
+    let w = img_fits.header.width;
+    let h = img_fits.header.height;
+    let img = img_fits.to_hwc()?;
+    if w.min(h) < DC_WIN / 2 {
+        return Err(StageError::new(format!(
+            "{}: the image is {w}x{h}; deconvolution needs at least {} pixels on each side",
+            src.display(),
+            DC_WIN / 2
+        )));
+    }
+
+    let fwhm = match psf {
+        Some(v) => {
+            log(&format!("psf: star FWHM {v} px (given)"));
+            v
+        }
+        None => {
+            let t = Instant::now();
+            let (f, _) = measure_fwhm(&img, w, h, &mut log)?;
+            log(&format!("  (measured in {:.1}s)", t.elapsed().as_secs_f64()));
+            f
+        }
+    };
+    log(&format!(
+        "strength {strength}; model inputs: psf {:.4}, strength {:.4}",
+        psf_param(fwhm),
+        strength as f32 * DC_STRENGTH_SCALE
+    ));
+
+    let t_load = Instant::now();
+    let (mut sess, backend) = build_session(&model, cpu, false, None)?;
+    log(&format!(
+        "deconvolution backend: {backend}{}  (load {:.1}s)",
+        if cpu { " (--cpu)" } else { "" },
+        t_load.elapsed().as_secs_f64()
+    ));
+
+    let history = format!(
+        "GraXpert object deconvolution {DECONV_VERSION} strength {strength} psf {fwhm:.2}px via ort {backend}"
+    );
+    let t0 = Instant::now();
+    let out = deconvolve_hwc(&img, w, h, &mut sess, strength, fwhm, &mut log)?;
+    log(&format!("deconvolution done in {:.1}s", t0.elapsed().as_secs_f64()));
+    check_finite(&out, "deconv")?;
+    write_hwc_f32_fits(dst, w, h, &out, Some(&img_fits.header), &[history.clone()])?;
+
+    if let Some((sky_src, sky_dst)) = sky {
+        let sf = read_fits(sky_src)?;
+        let sw = sf.header.width;
+        let sh = sf.header.height;
+        let simg = sf.to_hwc()?;
+        log(&format!(
+            "deconvolving {} (the sky version) with the same strength and PSF",
+            sky_src.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        let t1 = Instant::now();
+        let sout = deconvolve_hwc(&simg, sw, sh, &mut sess, strength, fwhm, &mut log)?;
+        log(&format!("deconvolution done in {:.1}s", t1.elapsed().as_secs_f64()));
+        check_finite(&sout, "deconv")?;
+        write_hwc_f32_fits(sky_dst, sw, sh, &sout, Some(&sf.header), &[history])?;
+    }
+    Ok(())
+}

@@ -1,0 +1,530 @@
+//! Native image stretch stage (ccm balance, asinh -human, GHS/ght -human, linked MTF
+//! autostretch, HSL saturation, sky_strength blend, and FITS/TIFF/JPEG export).
+
+use std::path::Path;
+use std::time::Instant;
+
+use rayon::prelude::*;
+
+use crate::config::{parse_balance, AutoNum};
+use crate::error::{Result, StageError};
+use crate::fits::{read_fits, write_rgb_f32_fits};
+use crate::image_io::{
+    bilinear_resize_hwc, check_finite, gaussian_blur_2d, median_f32, percentile_f32,
+    write_jpeg_gray, write_jpeg_rgb, write_tiff_u16_rgb, BorderMode, RgbImage,
+};
+use crate::mosaic::valid_mask_planes;
+
+const MAD_NORM: f64 = 1.4826;
+const LUM_R: f32 = 0.2126;
+const LUM_G: f32 = 0.7152;
+const LUM_B: f32 = 0.0722;
+
+const SKY_MASK_LO: f32 = 0.08;
+const SKY_MASK_HI: f32 = 0.35;
+const SKY_MASK_BLUR: f64 = 6.0;
+
+#[inline]
+fn rgbblend(sf: [f32; 3], tf: [f32; 3]) -> [f32; 3] {
+    let sfmax = sf[0].max(sf[1]).max(sf[2]);
+    let tfmax = tf[0].max(tf[1]).max(tf[2]);
+    let d = sfmax - tfmax;
+    let k = if tfmax + d > 1.0 && d != 0.0 {
+        ((1.0 - tfmax) / d).min(1.0)
+    } else {
+        1.0
+    };
+    let ik = 1.0 - k;
+    [
+        (ik * tf[0] + k * sf[0]).clamp(0.0, 1.0),
+        (ik * tf[1] + k * sf[1]).clamp(0.0, 1.0),
+        (ik * tf[2] + k * sf[2]).clamp(0.0, 1.0),
+    ]
+}
+
+pub fn apply_asinh_human(r: &mut [f32], g: &mut [f32], b: &mut [f32], beta: f64) {
+    if beta <= 0.0 {
+        for plane in [r, g, b] {
+            plane.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        }
+        return;
+    }
+    let bf = beta as f32;
+    let asinh_beta = bf.asinh();
+    r.par_iter_mut()
+        .zip(g.par_iter_mut())
+        .zip(b.par_iter_mut())
+        .for_each(|((rv, gv), bv)| {
+            let pr = rv.max(0.0);
+            let pg = gv.max(0.0);
+            let pb = bv.max(0.0);
+            let x = LUM_R * pr + LUM_G * pg + LUM_B * pb;
+            let k = if x > 0.0 {
+                (bf * x).asinh() / (x * asinh_beta)
+            } else {
+                0.0
+            };
+            let sf = [(pr * k).max(0.0), (pg * k).max(0.0), (pb * k).max(0.0)];
+            let tf = [
+                if pr > 0.0 { (bf * pr).asinh() / asinh_beta } else { 0.0 },
+                if pg > 0.0 { (bf * pg).asinh() / asinh_beta } else { 0.0 },
+                if pb > 0.0 { (bf * pb).asinh() / asinh_beta } else { 0.0 },
+            ];
+            let out = rgbblend(sf, tf);
+            *rv = out[0];
+            *gv = out[1];
+            *bv = out[2];
+        });
+}
+
+struct GhtCoeffs {
+    d_eff: f64,
+    b_val: f64,
+    lp: f64,
+    sp: f64,
+    hp: f64,
+    b1: f64,
+    a2: f64, b2: f64, c2: f64, d2: f64, e2: f64,
+    a3: f64, b3: f64, c3: f64, d3: f64, e3: f64,
+    a4: f64, b4: f64,
+}
+
+impl GhtCoeffs {
+    fn new(d_eff: f64, b_val: f64, lp: f64, sp: f64, hp: f64) -> Self {
+        if b_val == -1.0 {
+            let qlp = -(d_eff * (sp - lp)).ln_1p();
+            let q0 = qlp - d_eff * lp / (1.0 + d_eff * (sp - lp));
+            let qwp = (d_eff * (hp - sp)).ln_1p();
+            let q1 = qwp + d_eff * (1.0 - hp) / (1.0 + d_eff * (hp - sp));
+            let q = 1.0 / (q1 - q0);
+            Self {
+                d_eff, b_val, lp, sp, hp,
+                b1: d_eff * q / (1.0 + d_eff * (sp - lp)),
+                a2: -q0 * q, b2: -q, c2: 1.0 + d_eff * sp, d2: -d_eff, e2: 0.0,
+                a3: -q0 * q, b3: q, c3: 1.0 - d_eff * sp, d3: d_eff, e3: 0.0,
+                a4: (qwp - q0 - d_eff * hp / (1.0 + d_eff * (hp - sp))) * q,
+                b4: q * d_eff / (1.0 + d_eff * (hp - sp)),
+            }
+        } else if b_val < 0.0 {
+            let b = -b_val;
+            let e = (b - 1.0) / b;
+            let qlp = (1.0 - (1.0 + d_eff * b * (sp - lp)).powf(e)) / (b - 1.0);
+            let q0 = qlp - d_eff * lp * (1.0 + d_eff * b * (sp - lp)).powf(-1.0 / b);
+            let qwp = ((1.0 + d_eff * b * (hp - sp)).powf(e) - 1.0) / (b - 1.0);
+            let q1 = qwp + d_eff * (1.0 - hp) * (1.0 + d_eff * b * (hp - sp)).powf(-1.0 / b);
+            let q = 1.0 / (q1 - q0);
+            Self {
+                d_eff, b_val, lp, sp, hp,
+                b1: d_eff * (1.0 + d_eff * b * (sp - lp)).powf(-1.0 / b) * q,
+                a2: (1.0 / (b - 1.0) - q0) * q, b2: -q / (b - 1.0), c2: 1.0 + d_eff * b * sp, d2: -d_eff * b, e2: e,
+                a3: (-1.0 / (b - 1.0) - q0) * q, b3: q / (b - 1.0), c3: 1.0 - d_eff * b * sp, d3: d_eff * b, e3: e,
+                a4: (qwp - q0 - d_eff * hp * (1.0 + d_eff * b * (hp - sp)).powf(-1.0 / b)) * q,
+                b4: d_eff * (1.0 + d_eff * b * (hp - sp)).powf(-1.0 / b) * q,
+            }
+        } else if b_val == 0.0 {
+            let qlp = (-d_eff * (sp - lp)).exp();
+            let q0 = qlp - d_eff * lp * qlp;
+            let qwp = 2.0 - (-d_eff * (hp - sp)).exp();
+            let q1 = qwp + d_eff * (1.0 - hp) * (-d_eff * (hp - sp)).exp();
+            let q = 1.0 / (q1 - q0);
+            Self {
+                d_eff, b_val, lp, sp, hp,
+                b1: d_eff * qlp * q,
+                a2: -q0 * q, b2: q, c2: -d_eff * sp, d2: d_eff, e2: 0.0,
+                a3: (2.0 - q0) * q, b3: -q, c3: d_eff * sp, d3: -d_eff, e3: 0.0,
+                a4: (qwp - q0 - d_eff * hp * (-d_eff * (hp - sp)).exp()) * q,
+                b4: d_eff * (-d_eff * (hp - sp)).exp() * q,
+            }
+        } else {
+            let b = b_val;
+            let qlp = (1.0 + d_eff * b * (sp - lp)).powf(-1.0 / b);
+            let q0 = qlp - d_eff * lp * (1.0 + d_eff * b * (sp - lp)).powf(-(1.0 + b) / b);
+            let qwp = 2.0 - (1.0 + d_eff * b * (hp - sp)).powf(-1.0 / b);
+            let q1 = qwp + d_eff * (1.0 - hp) * (1.0 + d_eff * b * (hp - sp)).powf(-(1.0 + b) / b);
+            let q = 1.0 / (q1 - q0);
+            Self {
+                d_eff, b_val, lp, sp, hp,
+                b1: d_eff * (1.0 + d_eff * b * (sp - lp)).powf(-(1.0 + b) / b) * q,
+                a2: -q0 * q, b2: q, c2: 1.0 + d_eff * b * sp, d2: -d_eff * b, e2: -1.0 / b,
+                a3: (2.0 - q0) * q, b3: -q, c3: 1.0 - d_eff * b * sp, d3: d_eff * b, e3: -1.0 / b,
+                a4: (qwp - q0 - d_eff * hp * (1.0 + d_eff * b * (hp - sp)).powf(-(b + 1.0) / b)) * q,
+                b4: d_eff * (1.0 + d_eff * b * (hp - sp)).powf(-(b + 1.0) / b) * q,
+            }
+        }
+    }
+
+    #[inline]
+    fn eval(&self, x_in: f32) -> f32 {
+        let x = (x_in as f64).clamp(0.0, 1.0);
+        if self.d_eff == 0.0 {
+            return x as f32;
+        }
+        let v = if x < self.lp {
+            self.b1 * x
+        } else if x < self.sp {
+            if self.b_val == -1.0 {
+                self.a2 + self.b2 * (self.c2 + self.d2 * x).max(1e-30).ln()
+            } else if self.b_val == 0.0 {
+                self.a2 + self.b2 * (self.c2 + self.d2 * x).exp()
+            } else {
+                self.a2 + self.b2 * (self.c2 + self.d2 * x).max(1e-30).powf(self.e2)
+            }
+        } else if x < self.hp {
+            if self.b_val == -1.0 {
+                self.a3 + self.b3 * (self.c3 + self.d3 * x).max(1e-30).ln()
+            } else if self.b_val == 0.0 {
+                self.a3 + self.b3 * (self.c3 + self.d3 * x).exp()
+            } else {
+                self.a3 + self.b3 * (self.c3 + self.d3 * x).max(1e-30).powf(self.e3)
+            }
+        } else {
+            self.a4 + self.b4 * x
+        };
+        v.clamp(0.0, 1.0) as f32
+    }
+}
+
+pub fn apply_ght_human(r: &mut [f32], g: &mut [f32], b: &mut [f32], d: f64, b_val: f64, sp: f64, hp: f64) {
+    if d <= 0.0 {
+        for plane in [r, g, b] {
+            plane.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+        }
+        return;
+    }
+    let d_eff = d.exp_m1();
+    let coeffs = GhtCoeffs::new(d_eff, b_val, 0.0, sp, hp);
+    r.par_iter_mut()
+        .zip(g.par_iter_mut())
+        .zip(b.par_iter_mut())
+        .for_each(|((rv, gv), bv)| {
+            let cr = rv.clamp(0.0, 1.0);
+            let cg = gv.clamp(0.0, 1.0);
+            let cb = bv.clamp(0.0, 1.0);
+            let fbar = LUM_R * cr + LUM_G * cg + LUM_B * cb;
+            let sfbar = coeffs.eval(fbar);
+            let factor = sfbar / fbar.max(1e-30);
+            let sf = [cr * factor, cg * factor, cb * factor];
+            let tf = [coeffs.eval(cr), coeffs.eval(cg), coeffs.eval(cb)];
+            let out = rgbblend(sf, tf);
+            *rv = out[0];
+            *gv = out[1];
+            *bv = out[2];
+        });
+}
+
+#[inline]
+fn mtf_scalar(x: f64, m: f64) -> f64 {
+    if x <= 0.0 { return 0.0; }
+    if x >= 1.0 { return 1.0; }
+    ((m - 1.0) * x) / ((2.0 * m - 1.0) * x - m)
+}
+
+pub fn apply_linked_autostretch(r: &mut [f32], g: &mut [f32], b: &mut [f32], shadows_clip: f64, target_bg: f64) {
+    let mut meds = [0.0f64; 3];
+    let mut mads = [0.0f64; 3];
+    for (c, plane) in [&*r, &*g, &*b].iter().enumerate() {
+        let mut copy: Vec<f32> = plane.to_vec();
+        let m = median_f32(&mut copy) as f64;
+        let mut devs: Vec<f32> = plane.iter().map(|&v| (v - m as f32).abs()).collect();
+        let mut d = MAD_NORM * median_f32(&mut devs) as f64;
+        if d == 0.0 {
+            d = 0.001;
+        }
+        meds[c] = m;
+        mads[c] = d;
+    }
+    let c0 = (((meds[0] + shadows_clip * mads[0])
+        + (meds[1] + shadows_clip * mads[1])
+        + (meds[2] + shadows_clip * mads[2]))
+        / 3.0)
+        .max(0.0);
+    let m2 = (meds[0] + meds[1] + meds[2]) / 3.0 - c0;
+    let mid = mtf_scalar(m2, target_bg) as f32;
+    let c0f = c0 as f32;
+    let inv_range = (1.0 / (1.0 - c0).max(1e-12)) as f32;
+
+    for plane in [r, g, b] {
+        plane.par_iter_mut().for_each(|v| {
+            let xp = ((*v - c0f) * inv_range).clamp(0.0, 1.0);
+            let out = ((mid - 1.0) * xp) / ((2.0 * mid - 1.0) * xp - mid);
+            *v = out.clamp(0.0, 1.0);
+        });
+    }
+}
+
+pub fn apply_saturation(r: &mut [f32], g: &mut [f32], b: &mut [f32], amount: f64, bg_factor: f64) {
+    if amount == 0.0 {
+        return;
+    }
+    let bg = if bg_factor > 0.0 {
+        let mut gcopy = g.to_vec();
+        let med = median_f32(&mut gcopy) as f64;
+        let mean = g.iter().map(|&v| v as f64).sum::<f64>() / g.len().max(1) as f64;
+        let var = g.iter().map(|&v| { let d = v as f64 - mean; d * d }).sum::<f64>() / g.len().max(1) as f64;
+        ((med + var.sqrt()) * bg_factor) as f32
+    } else {
+        0.0
+    };
+    let mult = (1.0 + amount) as f32;
+    r.par_iter_mut()
+        .zip(g.par_iter_mut())
+        .zip(b.par_iter_mut())
+        .for_each(|((rv, gv), bv)| {
+            let (rc, gc, bc) = (*rv, *gv, *bv);
+            let cmax = rc.max(gc).max(bc);
+            let cmin = rc.min(gc).min(bc);
+            let delta = cmax - cmin;
+            let lum = 0.5 * (cmax + cmin);
+            if lum > bg && delta > 1e-7 && lum > 1e-7 && lum < 1.0 - 1e-7 {
+                let denom = (1.0 - (2.0 * lum - 1.0).abs()).max(1e-7);
+                let s_old = delta / denom;
+                if s_old > 1e-7 {
+                    let s_new = (s_old * mult).clamp(0.0, 1.0);
+                    let scale = s_new / s_old;
+                    *rv = (lum + scale * (rc - lum)).clamp(0.0, 1.0);
+                    *gv = (lum + scale * (gc - lum)).clamp(0.0, 1.0);
+                    *bv = (lum + scale * (bc - lum)).clamp(0.0, 1.0);
+                }
+            }
+        });
+}
+
+pub fn sky_level_planes(r: &[f32], g: &[f32], b: &[f32], w: usize, h: usize, bal: [f64; 3]) -> Result<f64> {
+    let valid = valid_mask_planes(&[r, g, b], w, h, 0);
+    let mut vals = Vec::with_capacity(w * h);
+    let (br, bg, bb) = (bal[0] as f32, bal[1] as f32, bal[2] as f32);
+    for i in 0..w * h {
+        if valid[i] {
+            let m = (r[i] * br + g[i] * bg + b[i] * bb) * (1.0 / 3.0);
+            if m.is_finite() {
+                vals.push(m);
+            }
+        }
+    }
+    if vals.is_empty() {
+        return Err(StageError::new(
+            "every pixel is 0; cannot measure the sky level for ghs_sp = \"auto\"",
+        ));
+    }
+    Ok(median_f32(&mut vals) as f64)
+}
+
+pub struct StretchParams {
+    pub asinh: f64,
+    pub shadows: f64,
+    pub target_bg: f64,
+    pub sat: f64,
+    pub method: String,
+    pub ghs_d: f64,
+    pub ghs_b: f64,
+    pub ghs_hp: f64,
+    pub ghs_sp: AutoNum,
+    pub balance: String,
+}
+
+fn stretch_one<F: FnMut(&str)>(
+    src: &Path,
+    work: &Path,
+    output: &str,
+    p: &StretchParams,
+    mut log: F,
+) -> Result<(usize, usize, Vec<f32>, Vec<f32>, Vec<f32>, bool, crate::fits::FitsHeader)> {
+    let t0 = Instant::now();
+    let bal = parse_balance(&p.balance)?;
+    let img = read_fits(src)?;
+    if img.header.channels != 3 {
+        return Err(StageError::new(format!(
+            "{}: expected 3-channel RGB FITS, got {} channels",
+            src.display(),
+            img.header.channels
+        )));
+    }
+    let w = img.header.width;
+    let h = img.header.height;
+    let npix = w * h;
+    let mut r = img.data[0..npix].to_vec();
+    let mut g = img.data[npix..2 * npix].to_vec();
+    let mut b = img.data[2 * npix..3 * npix].to_vec();
+
+    if bal != [1.0, 1.0, 1.0] {
+        let (br, bg, bb) = (bal[0] as f32, bal[1] as f32, bal[2] as f32);
+        r.par_iter_mut().for_each(|v| *v = (*v * br).clamp(0.0, 1.0));
+        g.par_iter_mut().for_each(|v| *v = (*v * bg).clamp(0.0, 1.0));
+        b.par_iter_mut().for_each(|v| *v = (*v * bb).clamp(0.0, 1.0));
+    }
+
+    if p.method == "ghs" {
+        let sp = match p.ghs_sp {
+            AutoNum::Auto => {
+                let s = sky_level_planes(&r, &g, &b, w, h, [1.0, 1.0, 1.0])?;
+                if !(0.0..=p.ghs_hp).contains(&s) {
+                    return Err(StageError::new(format!(
+                        "the sky level of {} is {s:.4}, outside 0 to [stretch] ghs_hp ({})",
+                        src.file_name().unwrap_or_default().to_string_lossy(),
+                        p.ghs_hp
+                    )));
+                }
+                log(&format!(
+                    "[darkroom] ghs SP = {s:.6} (auto: sky median of {})",
+                    src.file_name().unwrap_or_default().to_string_lossy()
+                ));
+                s
+            }
+            AutoNum::Num(s) => {
+                log(&format!("[darkroom] ghs SP = {s} (set)"));
+                s
+            }
+        };
+        apply_ght_human(&mut r, &mut g, &mut b, p.ghs_d, p.ghs_b, sp, p.ghs_hp);
+    } else if p.method == "asinh" {
+        apply_asinh_human(&mut r, &mut g, &mut b, p.asinh);
+    } else {
+        return Err(StageError::new(format!(
+            "[stretch] method should be \"asinh\" or \"ghs\", got {:?}",
+            p.method
+        )));
+    }
+
+    apply_linked_autostretch(&mut r, &mut g, &mut b, p.shadows, p.target_bg);
+    if p.sat != 0.0 {
+        apply_saturation(&mut r, &mut g, &mut b, p.sat, 1.5);
+    }
+    check_finite(&r, "stretch")?;
+    check_finite(&g, "stretch")?;
+    check_finite(&b, "stretch")?;
+
+    let top_down = img.header.is_top_down();
+    let mut hdr = img.header.clone();
+    hdr.add_history(format!("darkroom v2 stretch ({})", p.method));
+
+    write_rgb_f32_fits(
+        &work.join(format!("{output}.fit")),
+        w,
+        h,
+        &r,
+        &g,
+        &b,
+        Some(&hdr),
+        None,
+        &[],
+    )?;
+
+    let rgb = RgbImage::from_planes(w, h, &r, &g, &b);
+    let disp = if top_down { rgb } else { rgb.flip_vertical() };
+    write_tiff_u16_rgb(&work.join(format!("{output}.tif")), &disp)?;
+    write_jpeg_rgb(&work.join(format!("{output}.jpg")), &disp, 95)?;
+
+    log(&format!(
+        "stretch: native ({}) done in {:.2}s",
+        p.method,
+        t0.elapsed().as_secs_f64()
+    ));
+    Ok((w, h, r, g, b, top_down, hdr))
+}
+
+pub fn sky_blend_mask(sky_disp: &RgbImage) -> Vec<f32> {
+    let lum = sky_disp.mean_luminance();
+    let blurred = gaussian_blur_2d(
+        &lum,
+        sky_disp.width,
+        sky_disp.height,
+        SKY_MASK_BLUR,
+        BorderMode::Reflect,
+        None,
+    );
+    let mut copy = blurred.clone();
+    let sky = median_f32(&mut copy);
+    let top = percentile_f32(&mut copy, 99.9);
+    let span = (top - sky).max(1e-6);
+    blurred
+        .into_par_iter()
+        .map(|v| {
+            let z = (v - sky) / span;
+            let m = ((z - SKY_MASK_LO) / (SKY_MASK_HI - SKY_MASK_LO)).clamp(0.0, 1.0);
+            m * m * (3.0 - 2.0 * m)
+        })
+        .collect()
+}
+
+pub fn run_stretch<F: FnMut(&str)>(
+    src: &Path,
+    work: &Path,
+    sky_src: Option<&Path>,
+    p: &StretchParams,
+    mut log: F,
+) -> Result<()> {
+    let Some(sky_path) = sky_src else {
+        stretch_one(src, work, "stretched", p, &mut log)?;
+        return Ok(());
+    };
+
+    let (w, h, tr, tg, tb, top_down, mut hdr) =
+        stretch_one(src, work, "stretched_target", p, &mut log)?;
+    let (sw, sh, sr, sg, sb, _, _) =
+        stretch_one(sky_path, work, "stretched_sky", p, &mut log)?;
+    if (w, h) != (sw, sh) {
+        return Err(StageError::new(format!(
+            "stretch: target ({w}x{h}) and sky ({sw}x{sh}) sizes do not match"
+        )));
+    }
+
+    let t_rgb = RgbImage::from_planes(w, h, &tr, &tg, &tb);
+    let s_rgb = RgbImage::from_planes(w, h, &sr, &sg, &sb);
+    let t_disp = if top_down { t_rgb } else { t_rgb.flip_vertical() };
+    let s_disp = if top_down { s_rgb } else { s_rgb.flip_vertical() };
+    let mask_disp = sky_blend_mask(&s_disp);
+
+    // Blend display orientation -> TIFF/JPEG
+    let mut disp_out = vec![0.0f32; w * h * 3];
+    for i in 0..w * h {
+        let m = mask_disp[i];
+        let im = 1.0 - m;
+        for c in 0..3 {
+            disp_out[i * 3 + c] = (m * t_disp.data[i * 3 + c] + im * s_disp.data[i * 3 + c]).clamp(0.0, 1.0);
+        }
+    }
+    let out_img = RgbImage::new(w, h, disp_out);
+    write_tiff_u16_rgb(&work.join("stretched.tif"), &out_img)?;
+    write_jpeg_rgb(&work.join("stretched.jpg"), &out_img, 95)?;
+
+    // Blend FITS orientation (flip mask if FITS is bottom-up)
+    let mut fr = vec![0.0f32; w * h];
+    let mut fg = vec![0.0f32; w * h];
+    let mut fb = vec![0.0f32; w * h];
+    for y in 0..h {
+        let my = if top_down { y } else { h - 1 - y };
+        for x in 0..w {
+            let idx = y * w + x;
+            let m = mask_disp[my * w + x];
+            let im = 1.0 - m;
+            fr[idx] = m * tr[idx] + im * sr[idx];
+            fg[idx] = m * tg[idx] + im * sg[idx];
+            fb[idx] = m * tb[idx] + im * sb[idx];
+        }
+    }
+    hdr.add_history(format!(
+        "darkroom: target from {}, sky from {}, blended after the stretch",
+        src.file_name().unwrap_or_default().to_string_lossy(),
+        sky_path.file_name().unwrap_or_default().to_string_lossy()
+    ));
+    write_rgb_f32_fits(&work.join("stretched.fit"), w, h, &fr, &fg, &fb, Some(&hdr), None, &[])?;
+
+    // Save 1/3-size mask preview JPEG
+    let mw = (w / 3).max(1);
+    let mh = (h / 3).max(1);
+    let small_mask = bilinear_resize_hwc(&mask_disp, w, h, 1, mw, mh);
+    write_jpeg_gray(&work.join("stretched_mask.jpg"), mw, mh, &small_mask, 90)?;
+
+    // Clean up temporary per-version .fit/.tif (keep their .jpg previews)
+    for stem in ["stretched_target", "stretched_sky"] {
+        let _ = std::fs::remove_file(work.join(format!("{stem}.fit")));
+        let _ = std::fs::remove_file(work.join(format!("{stem}.tif")));
+    }
+
+    let mean_m = mask_disp.iter().sum::<f32>() / mask_disp.len().max(1) as f32;
+    let pct_hi = 100.0 * mask_disp.iter().filter(|&&v| v > 0.5).count() as f64 / mask_disp.len().max(1) as f64;
+    log(&format!(
+        "[darkroom] blended after the stretch: mask mean {mean_m:.3}, {pct_hi:.1}% above 0.5 (preview stretched_mask.jpg)"
+    ));
+    Ok(())
+}

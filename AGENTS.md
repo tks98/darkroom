@@ -14,34 +14,33 @@ If your agent loads skills from a folder, link `skill/` into that folder. Use `b
 
 ## Working on the code
 
-- To prepare the environment, run `bash setup.sh --no-skill`. It installs the package and its test dependencies into `.venv`. To install only these, run `.venv/bin/pip install -e '.[dev]'` in a `.venv` with Python 3.11 or later. You can also build the Docker image instead (see [docs/docker.md](docs/docker.md)).
-- Run the tests with `.venv/bin/pytest -q`. The tests use synthetic arrays and fakes. They need no image data, external tools or network, and take about a second.
-- GitHub runs the tests on every pull request and every push to `main`. It runs them on Linux with Python 3.11 and 3.13, and on macOS with Python 3.12 (`.github/workflows/tests.yml`).
-- `darkroom doctor` shows whether Siril, GraXpert, StarNet and the GPU are usable on this machine. The full pipeline needs real subs and takes minutes. Do not run it to check a code change, unless the change is to a stage.
+- **Pure-Rust single crate**: darkroom v2 is a single Rust binary (`Cargo.toml`, MSRV 1.86) with zero Python, Siril, or GraXpert CLI dependencies.
+- Build and test with `cargo test` and `cargo build --release`. The unit tests use synthetic arrays and need no image data, external tools, ONNX models, or network; they run in under a second.
+- GitHub runs `cargo test --locked` and `cargo build --release --locked` on every pull request and push to `main` across `ubuntu-latest`, `macos-latest`, and `windows-latest` (`.github/workflows/tests.yml`).
+- `darkroom doctor` shows whether the `wgpu` GPU, `ort` ONNX execution providers, ONNX models, SPCC database, Gaia XP cache, and optional StarNet are usable on this machine. The full pipeline needs real subs and takes 1-2 minutes. Do not run it to check a code change, unless the change is to a stage.
 - Layout:
-  - `darkroom/` is the package:
-    - `cli.py` and `stages.py` run the stages.
-    - `config.py` resolves settings.
-    - `siril.py` renders and runs the Siril scripts.
-    - `tools.py` finds the external tools.
-    - `gaia_xp.py` handles the local copy of SPCC's star spectra.
-    - `calib.py` handles bias, flats and masters from raw frames.
-    - `plan.py` reads plan files and talks to ZWO's plan-sharing service (`darkroom plan`).
-    - `finish.py`, `denoise.py`, `deconv.py`, `star_reduce.py`, `catalog.py`, `darks.py` and `doctor.py` do what their names say.
-  - `siril/` holds the Siril script templates.
-  - `presets/` holds the camera and look presets.
+  - `src/`:
+    - `cli.rs` and `pipeline.rs` parse arguments, resolve stages, manage skip records, and orchestrate the pipeline.
+    - `config.rs` resolves settings and embeds `presets/cameras/*.toml` and `presets/looks/*.toml` via `include_str!`.
+    - `fits.rs` and `image_io.rs` handle FITS, 16-bit TIFF, JPEG, Gaussian blur, morphology, and connected components.
+    - `calib.rs`, `darks.rs`, `stars.rs`, `register.rs`, `gpu.rs`, `stack.rs`, and `mosaic.rs` handle calibration, master dark/bias/flat stacking, star detection, registration, `wgpu` GPU + CPU stacking, and mosaic plate-solving/cropping.
+    - `models.rs` and `onnx.rs` handle SHA-256-verified ONNX model + SPCC DB downloads and `ort` inference for `bge`, `denoise`, and `deconv`.
+    - `gaia_xp.rs` and `color.rs` handle the local HEALPix Gaia XP spectra cache, TAN-WCS local plate solving, and SPCC.
+    - `stretch.rs`, `starnet.rs`, `star_reduce.rs`, and `finish.rs` handle `asinh`/`ghs` stretching, external StarNet invocation, star reduction, and final grading/cropping.
+    - `plan.rs`, `archive.rs`, `get_starnet.rs`, `doctor.rs`, and `paths.rs` handle auxiliary commands and cross-platform cache paths.
+  - `shaders/stack.wgsl` holds the cross-platform WGSL compute shader (Metal / DX12 / Vulkan) for 2-pass RCD debayering, clamped Catmull-Rom bicubic warping, and Winsorized sigma stacking.
+  - `presets/` holds the camera and look presets (embedded into the binary at compile time).
   - `docs/` holds the user documentation.
-  - `plans/` holds Seestar plan files for nights already shot. A test loads each one.
+  - `plans/` holds Seestar plan files for nights already shot. A unit test loads each one.
 - Settings have five sources. In order of priority, highest first, they are: flag, `darkroom.toml`, look preset, camera preset, built-in default. A new setting needs three things:
-  - an entry in `config.SCHEMA`
-  - a flag in `cli.py`
+  - an entry in `config::schema()`
+  - a flag in `cli.rs`
   - a line in [docs/configuration.md](docs/configuration.md)
 
   The built-in defaults must stay equal to the shipped presets. A test checks this.
-- The skip logic records the settings of each stage. Record a new setting only when it differs from its default. This way, existing work directories stay up to date. Some keys are in every new record, for example the stack's `subs_digest`. Add each such key to `stages._OPTIONAL_KEYS`. The skip logic then compares the key only when the old record also has it.
-- Each stage has an algorithm version in `stages.ALGORITHM`. The record of the stage stores this version, and the skip logic compares it. A record without an algorithm version counts as version 1. Some changes alter the output of a stage for the same inputs and settings. Such a change must increase the algorithm version of that stage. Work directories made before the change then rerun the stage. A change does not need a new algorithm version if it only adds a setting, fixes a crash or keeps the output identical.
-- Every Siril script runs on a temporary copy of the user's Siril settings. `siril.run_script` makes this copy. The copy is necessary because siril-cli saves its settings when a script ends. Keep this behaviour. Never run siril-cli without `-i`.
-- Changes to the image maths should keep the M31 result, unless the change is a deliberate fix. For a fix, state how much it moves the output. State this in the commit and in [docs/history.md](docs/history.md).
+- The skip logic records the settings of each stage in `.darkroom/<stage>.json`. Record a new setting only when it differs from its default so existing work directories stay up to date.
+- Each stage has an algorithm version in `pipeline::algorithm_version`. Changes that alter the output of a stage for the same inputs and settings must bump the algorithm version of that stage.
+- Changes to the image maths should keep the M31 and M42 results consistent, unless the change is a deliberate fix. For a fix, state how much it moves the output in the commit and in [docs/history.md](docs/history.md).
 
 ## Privacy
 
@@ -80,10 +79,8 @@ StarNet's licence allows darkroom to run the StarNet command line. The licence a
 
 ## macOS security checks
 
-`darkroom setup` and `darkroom get-starnet` mark their downloads as quarantined, as a browser does, so that Gatekeeper judges them. Keep this behaviour:
+`darkroom get-starnet` marks its download as quarantined, as a browser does, so that Gatekeeper judges it. Keep this behaviour:
 
 - Never remove a quarantine flag.
 - Never change Gatekeeper settings.
 - Never run a quarantined binary that is not notarized. Such a run shows a system dialog.
-
-GraXpert's Mac build is not notarized. The user decides whether to install it (`--allow-unnotarized` or typing `yes`). The user also decides whether to allow it to run. These are the user's decisions, not yours.

@@ -39,6 +39,7 @@ runs/
 !docs/images/*.png
 
 # Rust build artifacts
+/target/
 rust/*/target/
 
 # QR codes from `darkroom plan qr` (the plan file is the record)
