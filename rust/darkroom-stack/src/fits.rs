@@ -246,11 +246,10 @@ pub fn write_rgb_f32_fits(
     push_card(&mut hdr, "BZERO   =                  0.0 / offset data range");
     push_card(&mut hdr, "BSCALE  =                  1.0 / default scaling factor");
     push_card(&mut hdr, &fmt_int_card("STACKCNT", stack_count));
-    push_card(&mut hdr, &fmt_str_card("ROWORDER", "BOTTOM-UP"));
 
     // Privacy-safe allowlist of observational keywords copied from reference frame
     if let Some(rh) = ref_header {
-        for key in ["OBJECT", "FILTER", "DATE-OBS"] {
+        for key in ["ROWORDER", "OBJECT", "FILTER", "DATE-OBS"] {
             if let Some(v) = rh.get_str(key) {
                 push_card(&mut hdr, &fmt_str_card(key, v));
             }

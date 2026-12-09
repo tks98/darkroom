@@ -816,17 +816,38 @@ pub fn run_stack(cfg: &StackConfig) -> Result<StackSummary, String> {
         }
     }
 
-    let max_val = out_r
-        .par_iter()
-        .chain(out_g.par_iter())
-        .chain(out_b.par_iter())
-        .copied()
-        .reduce(|| 0.0f32, f32::max);
-    if max_val > 1.0 {
-        let inv = 1.0 / max_val;
-        out_r.par_iter_mut().for_each(|v| *v = (*v * inv).clamp(0.0, 1.0));
-        out_g.par_iter_mut().for_each(|v| *v = (*v * inv).clamp(0.0, 1.0));
-        out_b.par_iter_mut().for_each(|v| *v = (*v * inv).clamp(0.0, 1.0));
+    // Output normalization (matching Siril -output_norm): rescale [min, max] of populated
+    // pixels into [0, 1] so downstream BGE / SPCC / stretch see the same dynamic range.
+    let (min_val, max_val) = (0..out_npix)
+        .into_par_iter()
+        .map(|i| {
+            let (r, g, b) = (out_r[i], out_g[i], out_b[i]);
+            if r == 0.0 && g == 0.0 && b == 0.0 {
+                (f32::INFINITY, f32::NEG_INFINITY)
+            } else {
+                let lo = r.min(g).min(b);
+                let hi = r.max(g).max(b);
+                (lo, hi)
+            }
+        })
+        .reduce(
+            || (f32::INFINITY, f32::NEG_INFINITY),
+            |(a_lo, a_hi), (b_lo, b_hi)| (a_lo.min(b_lo), a_hi.max(b_hi)),
+        );
+    if min_val.is_finite() && max_val.is_finite() && max_val > min_val {
+        let inv = 1.0 / (max_val - min_val);
+        out_r
+            .par_iter_mut()
+            .zip(out_g.par_iter_mut())
+            .zip(out_b.par_iter_mut())
+            .for_each(|((r, g), b)| {
+                if *r == 0.0 && *g == 0.0 && *b == 0.0 {
+                    return;
+                }
+                *r = ((*r - min_val) * inv).clamp(0.0, 1.0);
+                *g = ((*g - min_val) * inv).clamp(0.0, 1.0);
+                *b = ((*b - min_val) * inv).clamp(0.0, 1.0);
+            });
     } else {
         out_r.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
         out_g.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
