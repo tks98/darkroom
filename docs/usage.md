@@ -191,7 +191,7 @@ FITS and TIFF headers from the Seestar contain the observing site's latitude and
 
 darkroom has run end to end only on macOS on Apple Silicon, with this data:
 
-- Seestar S30 Pro: three targets (M31, M42 and M13).
+- Seestar S30 Pro: four targets (M31, M42, M81/M82 and M13).
 - Original Seestar S30: two mosaics.
 - ZWO ASI294MC Pro: two targets, calibrated with raw darks, bias frames and flats.
 
