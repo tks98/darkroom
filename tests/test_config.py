@@ -49,7 +49,8 @@ def test_precedence_flag_config_look_camera_builtin(tmp_path):
                     '[color]\nsensor = "T"\n')
     s = settings(tmp_path, "stretch", "--shadows", "-3")
     assert s["stretch"] == {"asinh": 50, "shadows": -3.0, "target_bg": 0.10, "sat": 0.7, "method": "asinh",
-                            "ghs_d": 4.0, "ghs_b": 12.0, "ghs_hp": 0.9, "ghs_sp": "auto", "balance": "1,1,1"}
+                            "ghs_d": 4.0, "ghs_b": 12.0, "ghs_hp": 0.9, "ghs_sp": "auto", "balance": "1,1,1",
+                            "backend": "siril"}
     assert s.sources[("stretch", "asinh")] == "look preset mylook"
     assert s.sources[("stretch", "shadows")] == "flag"
     assert s.sources[("stretch", "sat")] == "darkroom.toml"

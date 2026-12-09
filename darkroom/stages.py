@@ -466,16 +466,27 @@ def _local_spcc_needs_more(text: str, say=print) -> bool:
 
 def color(work: Path, sensor="Sony IMX585", filt="UV/IR Block", focal=160.0, pixel=2.9,
           catalog="gaia", whiteref="Average Spiral Galaxy", catalog_fallback=True,
-          narrowband: str = "none", spcc_local: bool = True) -> None:
+          narrowband: str = "none", spcc_local: bool = True, backend: str = "siril") -> None:
     """``narrowband`` ("R/bw,G/bw,B/bw" in nm, or "none") uses SPCC's narrowband mode instead of
     the ``filt`` filter curve, for a dual- or tri-band filter that Siril's database does not list.
 
     ``spcc_local``: SPCC reads its Gaia star spectra from darkroom's local copy (see gaia_xp),
     which is fetched for the field first, instead of downloading them inside Siril. If that
-    fetch fails, Siril downloads them itself as before."""
+    fetch fails, Siril downloads them itself as before.
+
+    ``backend``: "siril" (default) or "native" (local Gaia XP plate solve + SPCC without Siril)."""
     from . import catalog as cat
     work = _abs(work)
     tools.require_file(work / BGE, "background-extracted image (run `darkroom bge` first)")
+    if backend == "native":
+        from . import color as native_color
+        with tools.StageLog(work, "color") as log:
+            native_color.run(work / BGE, work / SPCC, sensor=sensor, filt=filt, focal=focal,
+                             pixel=pixel, whiteref=whiteref, narrowband=narrowband, log=log)
+        tools.check_outputs([work / SPCC], log.path)
+        return
+    if backend != "siril":
+        raise tools.StageError(f"unknown color backend {backend!r} (expected siril or native)")
     values = {
         "WORK": str(work), "FOCAL": siril.fmt_num(focal), "PIXEL": siril.fmt_num(pixel),
         "CATALOG": catalog, "SENSOR": sensor, "FILTER": filt, "WHITEREF": whiteref,
@@ -720,7 +731,7 @@ def _siril_stretch(work: Path, src: str, values: dict, bal, method: str, ghs_hp,
 
 def stretch(work: Path, asinh=25.0, shadows=-2.5, target_bg=0.10, sat=0.35, src: str = DENOISED,
             method: str = "asinh", ghs_d=4.0, ghs_b=12.0, ghs_hp=0.9, ghs_sp="auto",
-            balance="1,1,1", sky_src: str | None = None) -> None:
+            balance="1,1,1", sky_src: str | None = None, backend: str = "siril") -> None:
     """``sky_src`` ([denoise] sky_strength on): stretch ``src`` and ``sky_src`` separately with the
     same settings (ghs_sp = "auto" measured on each), then blend them, target from ``src`` and
     sky from ``sky_src`` (see sky_blend_mask), into stretched.fit/.tif/.jpg."""
@@ -738,6 +749,23 @@ def stretch(work: Path, asinh=25.0, shadows=-2.5, target_bg=0.10, sat=0.35, src:
         bal = parse_balance(balance)
     except ValueError as e:
         raise tools.StageError(f"[stretch] {e}") from None
+    if backend == "native":
+        from . import stretch as native_stretch
+        kw = dict(asinh=asinh, shadows=shadows, target_bg=target_bg, sat=sat, method=method,
+                  ghs_d=ghs_d, ghs_b=ghs_b, ghs_hp=ghs_hp, ghs_sp=ghs_sp, balance=bal)
+        if not sky_src:
+            with tools.StageLog(work, "stretch") as log:
+                native_stretch.run(work / src, work, output=Path(STRETCHED_FIT).stem, log=log, **kw)
+            tools.check_outputs([work / STRETCHED_FIT, work / STRETCHED_TIF], log.path)
+            return
+        with tools.StageLog(work, "stretch") as log:
+            native_stretch.run(work / src, work, output=STRETCH_TARGET, log=log, **kw)
+        with tools.StageLog(work, "stretch_sky") as log_sky:
+            native_stretch.run(work / sky_src, work, output=STRETCH_SKY, log=log_sky, **kw)
+        _write_sky_blend(work, src, sky_src)
+        return
+    if backend != "siril":
+        raise tools.StageError(f"unknown stretch backend {backend!r} (expected siril or native)")
     values = {"WORK": str(work), "ASINH": siril.fmt_num(asinh), "SHADOWS": siril.fmt_num(shadows),
               "TARGET_BG": siril.fmt_num(target_bg), "SAT": siril.fmt_num(sat)}
     if bal != (1.0, 1.0, 1.0):
@@ -949,7 +977,11 @@ def result_params(stage: str, table: dict) -> dict:
         out["sky_strength"] = float(table["sky_strength"])     # recorded only when on
     if stage == "color" and str(table.get("narrowband", "none")) != "none":
         out["narrowband"] = table["narrowband"]
+    if stage == "color" and table.get("backend", "siril") != "siril":
+        out["backend"] = table["backend"]
     if stage == "stretch":
+        if table.get("backend", "siril") != "siril":
+            out["backend"] = table["backend"]
         # recorded only when in use, so work dirs made before these keys existed stay up to date
         if table.get("method", "asinh") != "asinh":
             out["method"] = table["method"]
@@ -1090,8 +1122,16 @@ def tool_versions(work: Path, stage: str) -> dict:
                 out["darkroom_stack"] = rust_be
             else:
                 out["siril"] = grep("stack.log", r"Welcome to siril (\S+)")
-        elif stage in ("color", "stretch"):
-            out["siril"] = grep(f"{stage}.log", r"Welcome to siril (\S+)")
+        elif stage == "color":
+            if grep("color.log", r"(native SPCC)"):
+                out["darkroom_color"] = "native SPCC"
+            else:
+                out["siril"] = grep("color.log", r"Welcome to siril (\S+)")
+        elif stage == "stretch":
+            if grep("stretch.log", r"(stretch: native)"):
+                out["darkroom_stretch"] = "native"
+            else:
+                out["siril"] = grep("stretch.log", r"Welcome to siril (\S+)")
         elif stage == "bge":
             gx = grep("bge.log", r"GraXpert CLI.*?version: (\S+)")
             if gx:

@@ -99,6 +99,7 @@ If `bge_background.fits` shows the outline of the target, the model has taken re
 | `catalog_fallback` | true | fetch Gaia DR3 from ESA when Siril's catalogue server is down |
 | `narrowband` | `"none"` | SPCC narrowband mode: wavelength/bandwidth in nm for red, green and blue, for example `"656.28/12,500.7/12,500.7/12"`. It replaces `filter` |
 | `spcc_local` | true | keep a local copy of the star spectra that SPCC needs for the field (fetched once), and run SPCC on it. Otherwise Siril downloads them each time |
+| `backend` | `siril` | `siril` (default) or `native` (local Gaia XP plate solve + SPCC without Siril) |
 
 The camera preset sets `sensor`, `filter`, `focal` and `pixel`, and `init` writes the values from the FITS header. The Seestar's IRCUT filter maps to `UV/IR Block` and its LP filter to `ZWO Seestar LP`.
 
@@ -166,6 +167,7 @@ Start at about 0.3 to 0.5, and compare 1:1 crops before and after. Dark rings ar
 | `shadows` | -2.5 | autostretch shadow clipping, in sigma |
 | `target_bg` | 0.10 | autostretch target background level |
 | `sat` | 0.35 | Siril saturation amount |
+| `backend` | `siril` | `siril` (default) or `native` (in-process NumPy stretch without Siril) |
 
 A low `asinh` gives a softer, flatter image with a brighter core. Higher values keep the core resolved and the star colours visible, but a value that is too high mottles the sky with colour noise. The galaxy and nebula looks use 25. The cluster look uses 100.
 

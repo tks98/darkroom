@@ -582,7 +582,7 @@ def test_color_keeps_the_server_explanation_when_online_fails_too(monkeypatch, m
 
 def test_config_and_flag_reach_the_stage(monkeypatch, tmp_path):
     seen = {}
-    monkeypatch.setattr(stages, "color", lambda *a: seen.setdefault("args", a))
+    monkeypatch.setattr(stages, "color", lambda *a, **kw: seen.setdefault("args", a))
     assert cli.main(["color", "--work", str(tmp_path)]) == 0
     assert seen.pop("args")[-1] is True
     assert cli.main(["color", "--work", str(tmp_path), "--no-spcc-local"]) == 0

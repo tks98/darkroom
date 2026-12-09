@@ -22,6 +22,8 @@ CONFIG_NAME = "darkroom.toml"
 FRAMINGS = ("min", "cog", "max")
 MOSAIC_CROPS = ("rotate", "rect", "none")
 STACK_BACKENDS = ("siril", "rust", "auto")
+COLOR_BACKENDS = ("siril", "native")
+STRETCH_BACKENDS = ("siril", "native")
 
 _F = FinishParams()
 
@@ -65,6 +67,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object, str]]] = {
         "catalog_fallback": ("bool", True, "fetch Gaia DR3 from ESA if Siril's catalogue server is down"),
         "spcc_local": ("bool", True, "keep a local copy of SPCC's Gaia star spectra for the field (fetched "
                        "once) and run SPCC on it, so it does not depend on Siril's catalogue servers"),
+        "backend": ("str", "siril", '"siril" (default) | "native" (local Gaia XP plate solve + SPCC, no Siril)'),
     },
     "denoise": {
         "strength": ("float", 0.6, "denoise strength 0..1"),
@@ -89,6 +92,7 @@ SCHEMA: dict[str, dict[str, tuple[str, object, str]]] = {
         "ghs_sp": ("auto_num", "auto", 'ghs symmetry point SP (0..1), or "auto" for the sky level of the input'),
         "balance": ("str", "1,1,1", '"R,G,B" multipliers on the linear image before the stretch '
                     "(cosmetic white balance on top of SPCC; each 0.5..2)"),
+        "backend": ("str", "siril", '"siril" (default) | "native" (in-process NumPy stretch, no Siril)'),
     },
     "starnet": {
         "dir": ("path", None, "folder containing starnet2 or starnet++ (else $DARKROOM_STARNET_DIR, then `darkroom get-starnet`'s install)"),
@@ -332,6 +336,12 @@ def _check(values: dict[str, dict[str, object]]) -> None:
         raise ConfigError(f"[stack] framing should be one of {', '.join(FRAMINGS)}, got {s['framing']!r}")
     if s["backend"] not in STACK_BACKENDS:
         raise ConfigError(f"[stack] backend should be one of {', '.join(STACK_BACKENDS)}, got {s['backend']!r}")
+    if values["color"]["backend"] not in COLOR_BACKENDS:
+        raise ConfigError(f"[color] backend should be one of {', '.join(COLOR_BACKENDS)}, "
+                          f"got {values['color']['backend']!r}")
+    if values["stretch"]["backend"] not in STRETCH_BACKENDS:
+        raise ConfigError(f"[stretch] backend should be one of {', '.join(STRETCH_BACKENDS)}, "
+                          f"got {values['stretch']['backend']!r}")
     if s["mosaic_crop"] not in MOSAIC_CROPS:
         raise ConfigError(f"[stack] mosaic_crop should be one of {', '.join(MOSAIC_CROPS)}, got {s['mosaic_crop']!r}")
     for k in ("keep_fwhm", "keep_round", "keep_bkg", "keep_stars"):

@@ -24,6 +24,8 @@ environment (defaults for this platform, {"macOS" if tools.is_macos() else "Linu
                             {tools.default_siril()})
   DARKROOM_STACK_BIN        native Rust/Metal darkroom-stack binary for `[stack] backend = "rust"`
                             (default: rust/darkroom-stack/target/release/darkroom-stack, then $PATH)
+  DARKROOM_SPCC_DB          siril-spcc-database folder for `[color] backend = "native"`
+                            (default: <cache>/siril-spcc-database or Siril's install)
   DARKROOM_GRAXPERT         GraXpert (default: the one `darkroom setup` installed, else
                             {tools.default_graxpert()})
   DARKROOM_TOOLS_DIR        where `darkroom setup` installs Siril and GraXpert
@@ -231,6 +233,8 @@ def _color_args(o):
           help="do not fetch Gaia DR3 from the ESA archive when Siril's catalogue server is unreachable")
     o.add("--no-spcc-local", dest="spcc_local", action="store_false", key=("color", "spcc_local"),
           help="let Siril download SPCC's star spectra itself instead of using darkroom's local copy")
+    o.add("--backend", choices=config.COLOR_BACKENDS, default="siril", key=("color", "backend"),
+          help='colour calibration backend: "siril" (default) or "native" (local Gaia XP plate solve + SPCC, no Siril)')
 
 
 def _sky_strength_arg(o):
@@ -286,6 +290,8 @@ def _stretch_args(o):
     o.add("--balance", default="1,1,1", metavar="R,G,B", key=("stretch", "balance"),
           help="R,G,B multipliers on the linear image before the stretch (cosmetic white balance; "
                "each 0.5..2; 1,1,1 = off)")
+    o.add("--backend", choices=config.STRETCH_BACKENDS, default="siril", key=("stretch", "backend"),
+          help='stretch backend: "siril" (default) or "native" (in-process NumPy stretch, no Siril)')
 
 
 def _auto_num(s: str):
@@ -434,6 +440,8 @@ def build_parser() -> argparse.ArgumentParser:
                 help="run bge, denoise (and deconv, when on) on the CPU instead of the GPU "
                      "(CoreML on macOS, CUDA if onnxruntime has it)")
     o.keys[act.dest].extend([("bge", "cpu"), ("deconv", "cpu")])
+    o.add("--native", action="store_true", key=("_run", "native"),
+          help='use all native backends (stack="rust", color="native", stretch="native") — no Siril or GraXpert CLI')
     _sky_strength_arg(o)
     _crop_arg(o)
 
@@ -488,6 +496,10 @@ def _overrides(a) -> dict:
             if key == ("target", "dark_library") and dest != "dark_library":
                 continue
             out[key] = value
+    if out.pop(("_run", "native"), False):
+        out.setdefault(("stack", "backend"), "rust")
+        out.setdefault(("color", "backend"), "native")
+        out.setdefault(("stretch", "backend"), "native")
     if ("target", "dark_library") in out and ("target", "dark") not in out:
         out[("target", "dark")] = "auto"
     return out
@@ -634,7 +646,7 @@ def _call(stage: str, work: Path, s: config.Settings, table: dict | None = None,
     elif stage == "color":
         c = s["color"]
         stages.color(work, c["sensor"], c["filter"], c["focal"], c["pixel"], c["catalog"], c["whiteref"],
-                     c["catalog_fallback"], c["narrowband"], c["spcc_local"])
+                     c["catalog_fallback"], c["narrowband"], c["spcc_local"], backend=c["backend"])
     elif stage == "denoise":
         dn = s["denoise"]
         stages.denoise(work, dn["strength"], dn["cpu"], sky_strength=dn["sky_strength"])
@@ -646,7 +658,7 @@ def _call(stage: str, work: Path, s: config.Settings, table: dict | None = None,
         stages.stretch(work, t["asinh"], t["shadows"], t["target_bg"], t["sat"],
                        src=stages.stretch_source(s["deconv"]), method=t["method"], ghs_d=t["ghs_d"],
                        ghs_b=t["ghs_b"], ghs_hp=t["ghs_hp"], ghs_sp=t["ghs_sp"], balance=t["balance"],
-                       sky_src=stages.stretch_sky_source(s["deconv"], s["denoise"]))
+                       sky_src=stages.stretch_sky_source(s["deconv"], s["denoise"]), backend=t["backend"])
     elif stage == "starnet":
         stages.starnet(work, _starnet_dir(s))
     elif stage == "finish":
