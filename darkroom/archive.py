@@ -21,11 +21,13 @@ import os
 import re
 import stat
 import zipfile
+import zlib
 from pathlib import Path
 
 from . import tools
 
 CHUNK = 1 << 20
+MAX_EXTRACT_BYTES = 4 << 30         # 4 GiB total decompressed cap across a single archive
 MACOS_JUNK = "__MACOSX/"
 
 
@@ -94,12 +96,13 @@ def extract(zip_path: Path, into: Path, z: zipfile.ZipFile | None = None) -> Non
     into.mkdir(parents=True, exist_ok=True)
     root = os.path.realpath(into)
     links = []
+    total_written = 0
     for i in infos:                                     # 1. folders and regular files
         parts = _parts(i.filename)
         if is_symlink(i):
             links.append((i, parts))
             continue
-        if i.is_dir():
+        if i.is_dir() or i.filename.endswith("\\") or stat.S_ISDIR(i.external_attr >> 16):
             _real_dir(root, parts, True, i.filename, zname)
             continue
         parent = _real_dir(root, parts[:-1], True, i.filename, zname)
@@ -110,16 +113,32 @@ def extract(zip_path: Path, into: Path, z: zipfile.ZipFile | None = None) -> Non
             fd = os.open(target, flags, 0o600)
         except FileExistsError:
             raise tools.StageError(f"{zname} has {i.filename!r} twice; refused") from None
-        with os.fdopen(fd, "wb") as dst, z.open(i) as src:
-            while True:
-                chunk = src.read(CHUNK)
-                if not chunk:
-                    break
-                dst.write(chunk)
-        os.chmod(target, 0o755 if mode & 0o111 else 0o644)
+        try:
+            with os.fdopen(fd, "wb") as dst, z.open(i) as src:
+                while True:
+                    chunk = src.read(CHUNK)
+                    if not chunk:
+                        break
+                    total_written += len(chunk)
+                    if total_written > MAX_EXTRACT_BYTES:
+                        raise tools.StageError(f"{zname} exceeds the {MAX_EXTRACT_BYTES:,}-byte extraction limit; refused")
+                    dst.write(chunk)
+                os.fchmod(dst.fileno(), 0o755 if mode & 0o111 else 0o644)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as e:
+            raise tools.StageError(f"{zname} is corrupt while unpacking {i.filename}: {e}") from None
     made = []
     for i, parts in links:                              # 2. symlinks, after every file
-        link = z.read(i).decode("utf-8", errors="strict") if i.file_size < 4096 else None
+        try:
+            with z.open(i) as src:
+                raw_link = src.read(4097)
+        except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as e:
+            raise tools.StageError(f"{zname} is corrupt while reading symlink {i.filename}: {e}") from None
+        if len(raw_link) > 4096:
+            raise tools.StageError(f"{zname} has an oversized symlink target: {i.filename}")
+        try:
+            link = raw_link.decode("utf-8", errors="strict")
+        except UnicodeDecodeError:
+            raise tools.StageError(f"{zname} has a non-UTF-8 symlink target: {i.filename}") from None
         if not link or "\0" in link or link.startswith(("/", "\\")) or re.match(r"^[A-Za-z]:", link):
             raise tools.StageError(f"{zname} has a symlink with an absolute or invalid target: {i.filename}")
         parent = _real_dir(root, parts[:-1], True, i.filename, zname)
@@ -144,5 +163,11 @@ def read_member(z: zipfile.ZipFile, name: str, limit: int) -> bytes:
         raise tools.StageError(f"{name} in the zip is not a regular file")
     if i.file_size > limit:
         raise tools.StageError(f"{name} in the zip is {i.file_size:,} bytes; more than the {limit:,} expected")
-    with z.open(i) as f:
-        return f.read(limit + 1)[:limit]
+    try:
+        with z.open(i) as f:
+            data = f.read(limit + 1)
+    except (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, OSError) as e:
+        raise tools.StageError(f"cannot read {name} from the zip: {e}") from None
+    if len(data) > limit:
+        raise tools.StageError(f"{name} in the zip is larger than the {limit:,} bytes expected")
+    return data

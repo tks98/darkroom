@@ -87,13 +87,9 @@ SYSTEM_CA = Path("/etc/ssl/cert.pem")
 
 
 def _ssl_context() -> ssl.SSLContext:
-    """Default verifying context; if Python has no CA bundle of its own (python.org builds before
-    'Install Certificates.command' is run), verify against the macOS system bundle instead."""
-    ctx = ssl.create_default_context()
-    paths = ssl.get_default_verify_paths()
-    if not paths.cafile and not (paths.capath and any(Path(paths.capath).glob("*"))) and SYSTEM_CA.is_file():
-        ctx.load_verify_locations(cafile=str(SYSTEM_CA))
-    return ctx
+    """Reuse catalog's verifying TLS context (system bundle + certifi fallback)."""
+    from .catalog import _ssl_context as catalog_ssl
+    return catalog_ssl()
 
 
 def http_get(url: str, timeout: float = HTTP_TIMEOUT) -> int:
@@ -304,11 +300,15 @@ def check_graxpert(path: Path | None = None, run: Callable = run_cmd, timeout: f
             return Result(name, FAIL, f"cannot run {exe}: {e}", fix_install)
         v = parse_graxpert_version(out)
         if v:
-            if not v.startswith(GRAXPERT_VERIFIED):
+            if not (v == GRAXPERT_VERIFIED or v.startswith(GRAXPERT_VERIFIED + ".")):
                 return Result(name, WARN, f"GraXpert {v} at {exe}{source}; verified with {GRAXPERT_VERIFIED}.x",
                               "background extraction may behave differently; 3.1 is known to work")
             return Result(name, OK, f"GraXpert {v} at {exe}{source}")
-    return Result(name, WARN, f"{exe}: could not parse version (exit {rc})",
+    last = out.strip().splitlines()[-1][:160] if out.strip() else ""
+    suffix = f": {last}" if last else ""
+    if rc != 0:
+        return Result(name, FAIL, f"{exe} failed (exit {rc}){suffix}", fix_install)
+    return Result(name, WARN, f"{exe}: could not parse version (exit {rc}){suffix}",
                   "check that DARKROOM_GRAXPERT points to the GraXpert executable")
 
 
@@ -376,6 +376,9 @@ def check_gpu(model_path: Path | None = None, ort=None, build: Callable | None =
             models.verify_denoise_model(src)
         except tools.StageError as e:
             return Result(name, FAIL, f"not run: {e}".splitlines()[0][:300], MODEL_FIX)
+        except OSError as e:
+            return Result(name, FAIL, f"could not access cache: {e}".splitlines()[0][:300],
+                          "check DARKROOM_CACHE is writable")
     if ort is None:
         import onnxruntime as ort
     try:
@@ -453,8 +456,19 @@ def check_gpu(model_path: Path | None = None, ort=None, build: Callable | None =
 
 # ---------------------------------------------------------------- 6. starnet
 
-def _arch_check(exe: Path, run: Callable) -> tuple[Result | None, list[str]]:
-    """macOS only: an x86_64-only executable needs a working Rosetta 2."""
+def _arch_check(exe: Path, run: Callable, is_arm64: bool | None = None) -> tuple[Result | None, list[str]]:
+    """macOS on Apple Silicon: an x86_64-only executable needs a working Rosetta 2."""
+    if is_arm64 is None:
+        if sys.platform == "darwin":
+            from . import toolset
+            try:
+                is_arm64 = toolset.platform_key(system="darwin") == "macos-arm64"
+            except tools.StageError:
+                is_arm64 = False
+        else:
+            is_arm64 = True                     # simulated darwin check in cross-platform tests
+    if not is_arm64:
+        return None, []
     try:
         _, ftype = run(["file", "-b", str(exe)], timeout=5)
     except (OSError, subprocess.TimeoutExpired):

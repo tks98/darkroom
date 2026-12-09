@@ -25,29 +25,49 @@ USAGE
 skill=1
 replace_skill=0
 tools=1
+offline=0
+orig_pwd="$(pwd)"
 skill_dirs=()
 doctor_args=()
+
+expand_dir() {
+    local d="$1"
+    case "$d" in
+        "~") d="$HOME" ;;
+        "~/"*) d="$HOME/${d#~/}" ;;
+        /*) ;;
+        *) d="$orig_pwd/$d" ;;
+    esac
+    printf '%s' "$d"
+}
+
 while [ $# -gt 0 ]; do
     case "$1" in
         --no-skill) skill=0 ;;
         --replace-skill) replace_skill=1 ;;
         --no-tools) tools=0 ;;
         --skill-dir)
-            [ $# -ge 2 ] || { echo "setup: --skill-dir needs a directory" >&2; exit 2; }
-            skill_dirs+=("$2"); shift ;;
-        --skill-dir=*) skill_dirs+=("${1#*=}") ;;
-        --offline) doctor_args+=("--offline") ;;
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "setup: --skill-dir needs a directory" >&2; exit 2; }
+            skill_dirs+=("$(expand_dir "$2")"); shift ;;
+        --skill-dir=*)
+            val="${1#*=}"
+            [ -n "$val" ] || { echo "setup: --skill-dir needs a directory" >&2; exit 2; }
+            skill_dirs+=("$(expand_dir "$val")") ;;
+        --offline) offline=1; doctor_args+=("--offline") ;;
         --starnet-dir)
-            [ $# -ge 2 ] || { echo "setup: --starnet-dir needs a directory" >&2; exit 2; }
-            doctor_args+=("--starnet-dir" "$2"); shift ;;
-        --starnet-dir=*) doctor_args+=("--starnet-dir" "${1#*=}") ;;
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "setup: --starnet-dir needs a directory" >&2; exit 2; }
+            doctor_args+=("--starnet-dir" "$(expand_dir "$2")"); shift ;;
+        --starnet-dir=*)
+            val="${1#*=}"
+            [ -n "$val" ] || { echo "setup: --starnet-dir needs a directory" >&2; exit 2; }
+            doctor_args+=("--starnet-dir" "$(expand_dir "$val")") ;;
         -h|--help) usage; exit 0 ;;
         *) echo "setup: unknown option $1" >&2; usage >&2; exit 2 ;;
     esac
     shift
 done
 
-cd "$(dirname "$0")" || exit 1
+CDPATH= cd -- "$(dirname -- "$0")" || exit 1
 repo="$(pwd -P)"
 
 # 1. virtual environment (Python >= 3.11)
@@ -75,8 +95,16 @@ if ! .venv/bin/python -c 'import sys; sys.exit(sys.version_info < (3, 11))'; the
 fi
 
 # 2. dependencies
-echo "== installing darkroom and its dependencies into .venv"
-.venv/bin/python -m pip install --quiet --disable-pip-version-check -e '.[dev]'
+if [ "$offline" -eq 1 ] && .venv/bin/python -c 'import darkroom' 2>/dev/null; then
+    echo "== dependencies already installed in .venv (skipped: --offline)"
+else
+    echo "== installing darkroom and its dependencies into .venv"
+    if [ "$offline" -eq 1 ]; then
+        .venv/bin/python -m pip install --quiet --disable-pip-version-check --no-index --no-build-isolation --no-deps -e .
+    else
+        .venv/bin/python -m pip install --quiet --disable-pip-version-check -e '.[dev]'
+    fi
+fi
 
 # 3. fixed-batch copy of the GraXpert denoise model (cached; built once)
 echo "== denoise model"
@@ -110,14 +138,13 @@ elif [ ! -f skill/SKILL.md ]; then
 else
     [ ${#skill_dirs[@]} -gt 0 ] || skill_dirs=("$HOME/.claude/skills")
     for d in "${skill_dirs[@]}"; do
-        d="${d/#\~/$HOME}"
         dest="$d/darkroom"
         if [ -L "$dest" ]; then
-            now="$(readlink "$dest")"
-            if [ -d "$dest" ] && [ "$(cd "$dest" && pwd -P)" = "$repo/skill" ]; then
+            now="$(readlink -- "$dest")"
+            if [ -d "$dest" ] && [ "$(CDPATH= cd -- "$dest" && pwd -P)" = "$repo/skill" ]; then
                 echo "== $dest already links to this checkout"
             elif [ "$replace_skill" -eq 1 ]; then
-                ln -sfn "$repo/skill" "$dest"
+                ln -sfn -- "$repo/skill" "$dest"
                 echo "== relinked $dest -> $repo/skill (it pointed to $now; --replace-skill)"
             else
                 what="another checkout"
@@ -128,8 +155,8 @@ else
         elif [ -e "$dest" ]; then
             echo "== $dest exists and is not a symlink; left untouched"
         else
-            mkdir -p "$d"
-            ln -s "$repo/skill" "$dest"
+            mkdir -p -- "$d"
+            ln -s -- "$repo/skill" "$dest"
             echo "== linked $dest -> $repo/skill"
         fi
     done

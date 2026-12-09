@@ -13,6 +13,7 @@ user installed; it never copies, bundles or caches StarNet itself or its outputs
 from __future__ import annotations
 
 import json
+import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -64,7 +65,7 @@ class Backend:
         return out
 
     def sort_key(self) -> tuple:
-        return version_tuple(self.version) + version_tuple(self.build)
+        return (version_tuple(self.version), version_tuple(self.build))
 
 
 def version_tuple(v: str | None) -> tuple[int, ...]:
@@ -84,20 +85,25 @@ def read_accepted(folder: Path) -> dict | None:
     return data if isinstance(data, dict) else None
 
 
+def _is_exec(p: Path) -> bool:
+    return p.is_file() and os.access(p, os.X_OK)
+
+
 def detect(folder: Path) -> Backend | None:
     """The backend in ``folder``, or None if it holds neither executable."""
     folder = Path(folder)
-    if (folder / STARNET2).is_file():
+    s2, leg = folder / STARNET2, folder / LEGACY
+    if _is_exec(s2) or (s2.is_file() and not _is_exec(leg)):
         version = build = None
         acc = read_accepted(folder)
         if acc and acc.get("version"):
             version, build = str(acc["version"]), (str(acc["build"]) if acc.get("build") else None)
         else:
-            m = NAME_RE.search(folder.name)
+            m = NAME_RE.search(folder.resolve().name)
             if m:
                 version, build = m.group("version"), m.group("build")
         return Backend(folder, STARNET2, version, build)
-    if (folder / LEGACY).is_file():
+    if leg.is_file():
         return Backend(folder, LEGACY)
     return None
 
@@ -112,7 +118,8 @@ class Gatekeeper:
 
 def macos_files(folder: Path, exe: Path) -> list[Path]:
     """The files macOS checks when exe starts: the executable and the libraries next to it."""
-    return [exe, *sorted(folder.glob("*.dylib")), *sorted((folder / "lib").glob("*.dylib"))]
+    libs = [p for p in sorted(folder.rglob("*.dylib")) if p.is_file()]
+    return [exe, *libs]
 
 
 def gatekeeper(folder: Path, exe: Path, run=None, system: str | None = None, who: str = "darkroom") -> Gatekeeper:
@@ -146,13 +153,17 @@ def gatekeeper(folder: Path, exe: Path, run=None, system: str | None = None, who
                           f"xattr -dr {toolset.QUARANTINE} '{folder}'")
     acc = read_accepted(folder)
     if acc is not None and "quarantine" not in acc and not v.note:
-        ok, source = toolset.assess(exe, run)
-        if not ok:
-            return Gatekeeper(f"{rel(exe)} was installed by an earlier darkroom that did not mark it as downloaded, "
-                              f"so macOS has never assessed it, and Gatekeeper does not accept it "
-                              f"({source or 'rejected'}); {who} did not execute it",
-                              "reinstall it with `darkroom get-starnet --force` (you are asked to accept its licence "
-                              "again): it is then marked as downloaded, and macOS asks you before it first runs")
+        files = macos_files(folder, exe)
+        source = ""
+        for f in files:
+            ok, src = toolset.assess(f, run)
+            if not ok:
+                return Gatekeeper(f"{rel(f)} was installed by an earlier darkroom that did not mark it as "
+                                  f"downloaded, so macOS has never assessed it, and Gatekeeper does not accept it "
+                                  f"({src or 'rejected'}); {who} did not execute it",
+                                  "reinstall it with `darkroom get-starnet --force` (you are asked to accept its licence "
+                                  "again): it is then marked as downloaded, and macOS asks you before it first runs")
+            source = source or src
         return Gatekeeper(note=f"accepted by Gatekeeper: {source}")
     return Gatekeeper(note=v.note)
 
@@ -161,7 +172,8 @@ def require_runnable(backend: Backend) -> None:
     """StageError instead of starting a StarNet that macOS would block (see gatekeeper)."""
     g = gatekeeper(backend.dir, backend.exe)
     if g.problem:
-        raise tools.StageError(f"StarNet in {backend.dir}: {g.problem}. {g.fix[0].upper() + g.fix[1:]}")
+        fix = (". " + g.fix[0].upper() + g.fix[1:]) if g.fix else ""
+        raise tools.StageError(f"StarNet in {backend.dir}: {g.problem}{fix}")
 
 
 def installs_root() -> Path:

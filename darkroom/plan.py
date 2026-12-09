@@ -31,7 +31,10 @@ from __future__ import annotations
 import base64
 import datetime as dt
 import json
+import math
+import os
 import random
+import re
 import sys
 import time
 import tomllib
@@ -41,8 +44,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 API = "https://api.seestar.com"
+API_HOST = "api.seestar.com"
 LINK_HOSTS = ("app.zwoastro.com", "test-app.zwoastro.com", "zwo.biz")
 TIMEOUT = 30
+MAX_RESPONSE = 4_000_000
 # The headers the app sends. The share endpoints need no login.
 HEADERS = {"Content-Type": "application/json", "X-Lang": "en", "x-service-platform": "seestar",
            "x-params": json.dumps({"platform": "darkroom"})}
@@ -75,18 +80,25 @@ class Plan:
 
 def _sexagesimal(value, what: str) -> float:
     if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+        v = float(value)
+        if not math.isfinite(v):
+            raise ValueError(f"{what}: expected a finite number, got {value!r}")
+        return v
     if not isinstance(value, str):
         raise ValueError(f"{what}: expected a number or 'HH:MM:SS', got {value!r}")
-    s = value.strip().replace("h", ":").replace("d", ":").replace("m", ":").replace("s", "")
-    s = s.replace("°", ":").replace("'", ":").replace('"', "").replace(" ", ":")
+    s = re.sub(r"[hHdDmM°'\s]", ":", value.strip())
+    s = re.sub(r'[sS"]', "", s)
     parts = [p for p in s.split(":") if p != ""]
     if not 1 <= len(parts) <= 3:
+        raise ValueError(f"{what}: cannot read {value!r}")
+    if any(p.startswith(("+", "-")) for p in parts[1:]):
         raise ValueError(f"{what}: cannot read {value!r}")
     try:
         nums = [float(p) for p in parts]
     except ValueError:
         raise ValueError(f"{what}: cannot read {value!r}") from None
+    if not all(math.isfinite(n) for n in nums) or any(not (0 <= n < 60) for n in nums[1:]):
+        raise ValueError(f"{what}: cannot read {value!r}")
     sign = -1.0 if parts[0].startswith("-") else 1.0
     mag = abs(nums[0]) + sum(n / 60 ** i for i, n in enumerate(nums[1:], 1))
     return sign * mag
@@ -119,7 +131,12 @@ def parse(data: dict, source: str = "plan") -> Plan:
     if date is not None:
         date = str(date)
         dt.date.fromisoformat(date)
-    exposure = float(data.get("exposure", 30))
+    raw_exp = data.get("exposure", 30)
+    if isinstance(raw_exp, bool) or not isinstance(raw_exp, (int, float)):
+        raise ValueError(f"{source}: exposure must be a positive number")
+    exposure = float(raw_exp)
+    if not (math.isfinite(exposure) and exposure > 0):
+        raise ValueError(f"{source}: exposure must be positive")
     lp = bool(data.get("lp_filter", False))
     targets = []
     for i, t in enumerate(data.get("target") or [], 1):
@@ -138,8 +155,11 @@ def parse(data: dict, source: str = "plan") -> Plan:
         start, end = clock_to_min(t["start"]), clock_to_min(t["end"])
         if end <= start:
             raise ValueError(f"{where}: end {t['end']} is not after start {t['start']}")
-        exp = float(t.get("exposure", exposure))
-        if exp <= 0:
+        t_exp = t.get("exposure", exposure)
+        if isinstance(t_exp, bool) or not isinstance(t_exp, (int, float)):
+            raise ValueError(f"{where}: exposure must be a positive number")
+        exp = float(t_exp)
+        if not (math.isfinite(exp) and exp > 0):
             raise ValueError(f"{where}: exposure must be positive")
         targets.append(Target(str(t["name"]).strip(), ra, dec, start, end - start, exp,
                               bool(t.get("lp_filter", lp))))
@@ -199,16 +219,16 @@ def from_share(data: dict) -> Plan:
     try:
         item = json.loads(data["payload"])
         items = json.loads(item.get("payload") or "[]")
-    except (KeyError, TypeError, ValueError) as e:
+        name = item.get("name") or (data.get("metadata") or {}).get("planName") or "Seestar plan"
+        targets = []
+        for t in items:
+            ra, dec = t["target_ra_dec"]
+            exp_ms = ((t.get("camera") or {}).get("exp_ms") or {}).get("stack_l")
+            targets.append(Target(str(t["target_name"]), float(ra), float(dec), int(t["start_min"]),
+                                  int(t["duration_min"]), exp_ms / 1000 if exp_ms else 0.0,
+                                  bool(t.get("lp_filter", False))))
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
         raise ValueError("the shared plan is not in the expected format") from e
-    name = item.get("name") or (data.get("metadata") or {}).get("planName") or "Seestar plan"
-    targets = []
-    for t in items:
-        ra, dec = t["target_ra_dec"]
-        exp_ms = ((t.get("camera") or {}).get("exp_ms") or {}).get("stack_l")
-        targets.append(Target(t["target_name"], float(ra), float(dec), int(t["start_min"]),
-                              int(t["duration_min"]), exp_ms / 1000 if exp_ms else 0.0,
-                              bool(t.get("lp_filter", False))))
     targets.sort(key=lambda t: t.start_min)
     return Plan(name, targets)
 
@@ -219,7 +239,7 @@ def to_toml(plan: Plan) -> str:
     def q(s):
         return json.dumps(s, ensure_ascii=False)
 
-    def hms(x, sign=False):
+    def hms(x, sign=False, wrap24=False):
         s = "-" if x < 0 else ("+" if sign else "")
         x = abs(x)
         d = int(x)
@@ -229,6 +249,8 @@ def to_toml(plan: Plan) -> str:
             sec, m = 0.0, m + 1
         if m == 60:
             m, d = 0, d + 1
+        if wrap24 and d >= 24:
+            d %= 24
         return f"{s}{d:02d}:{m:02d}:{sec:04.1f}"
 
     exps = {t.exposure_s for t in plan.targets if t.exposure_s}
@@ -243,7 +265,7 @@ def to_toml(plan: Plan) -> str:
     if common_lp is not None:
         lines.append(f"lp_filter = {str(common_lp).lower()}")
     for t in plan.targets:
-        lines += ["", "[[target]]", f"name = {q(t.name)}", f"ra = {q(hms(t.ra_hours))}",
+        lines += ["", "[[target]]", f"name = {q(t.name)}", f"ra = {q(hms(t.ra_hours, wrap24=True))}",
                   f"dec = {q(hms(t.dec_deg, sign=True))}",
                   f"start = {q(min_to_clock(t.start_min))}",
                   f"end = {q(min_to_clock(t.start_min + t.duration_min))}"]
@@ -259,15 +281,25 @@ def to_toml(plan: Plan) -> str:
 
 def _request(method: str, path: str, body: dict | None = None, timeout: float = TIMEOUT) -> dict:
     from .catalog import _ssl_context
+    from .installer import _Redirects
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(API + path, data=data, method=method, headers=HEADERS)
+    opener = urllib.request.build_opener(urllib.request.HTTPSHandler(context=_ssl_context()),
+                                         _Redirects({API_HOST}))
     try:
-        with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as r:
-            reply = json.loads(r.read().decode("utf-8"))
+        with opener.open(req, timeout=timeout) as r:
+            raw = r.read(MAX_RESPONSE + 1)
+            if len(raw) > MAX_RESPONSE:
+                raise ValueError("ZWO's plan-sharing service sent an unexpectedly large reply")
+            reply = json.loads(raw.decode("utf-8"))
     except OSError as e:
         raise OSError(f"could not reach ZWO's plan-sharing service: {e}") from None
-    except ValueError:
+    except ValueError as e:
+        if "unexpectedly large" in str(e):
+            raise
         raise ValueError("ZWO's plan-sharing service sent a reply that is not JSON") from None
+    if not isinstance(reply, dict):
+        raise ValueError("ZWO's plan-sharing service sent a reply that is not a JSON object")
     if reply.get("code") != 200:
         raise ValueError(f"ZWO's plan-sharing service refused: {reply.get('code')} {reply.get('msg')}")
     return reply.get("data") or {}
@@ -282,27 +314,29 @@ def upload_qr(plan: Plan) -> bytes:
     return base64.b64decode(qr.split(",", 1)[-1])
 
 
+_SHARE_ID = re.compile(r"^[A-Za-z0-9_-]+$")
+
+
 def share_id(link: str) -> str:
     link = link.strip()
     if "://" not in link:
-        if not link or "/" in link:
+        if not link or not _SHARE_ID.fullmatch(link):
             raise ValueError(f"not a share link or ID: {link!r}")
         return link
     url = urllib.parse.urlparse(link)
     sid = urllib.parse.parse_qs(url.query).get("id", [""])[0].strip()
-    if url.hostname not in LINK_HOSTS or url.path != "/Seestar/plan" or not sid:
+    if url.hostname not in LINK_HOSTS or url.path != "/Seestar/plan" or not sid or not _SHARE_ID.fullmatch(sid):
         raise ValueError(f"not a Seestar plan link: {link!r}")
     return sid
 
 
 def download(link: str) -> Plan:
-    return from_share(_request("GET", f"/v1/share/plan/{urllib.parse.quote(share_id(link))}"))
+    return from_share(_request("GET", f"/v1/share/plan/{urllib.parse.quote(share_id(link), safe='')}"))
 
 
 # ---------------------------------------------------------------- altitudes
 
 def _site(text: str | None) -> tuple[float, float]:
-    import os
     text = text or os.environ.get("DARKROOM_SITE", "")
     if not text:
         raise ValueError("plan check needs the site: --site LAT,LON or DARKROOM_SITE=LAT,LON "
@@ -311,13 +345,25 @@ def _site(text: str | None) -> tuple[float, float]:
         lat, lon = (float(x) for x in text.split(","))
     except ValueError:
         raise ValueError(f"site {text!r}: expected LAT,LON in degrees, east positive") from None
+    if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
+        raise ValueError(f"site {text!r}: latitude must be -90..90 and longitude -180..180")
     return lat, lon
+
+
+def _local_when(date: str, mins: list[int], tz) -> list[dt.datetime]:
+    """Local wall-clock datetimes for each minute offset from the evening's midnight.
+    When ``tz`` is None, resolve each timestamp with the OS local timezone rules for that
+    date/time (so DST matches the plan date, not today)."""
+    base = dt.datetime.combine(dt.date.fromisoformat(date), dt.time())
+    if tz is None:
+        return [(base + dt.timedelta(minutes=m)).astimezone() for m in mins]
+    return [(base + dt.timedelta(minutes=m)).replace(tzinfo=tz) for m in mins]
 
 
 def altitudes(plan: Plan, lat: float, lon: float, date: str, tz, step: int = 30) -> list[dict]:
     """Altitude of each target, the Sun and the Moon every `step` minutes of the target's
-    slot, on the evening of `date` in time zone `tz`. Offline: astropy's own Earth
-    rotation table and built-in ephemerides, no downloads."""
+    slot, on the evening of `date` in time zone `tz` (None for the system local timezone on
+    that date). Offline: astropy's own Earth rotation table and built-in ephemerides."""
     import warnings
 
     import astropy.units as u
@@ -327,14 +373,13 @@ def altitudes(plan: Plan, lat: float, lon: float, date: str, tz, step: int = 30)
     from astropy.utils import iers
 
     loc = EarthLocation(lat=lat * u.deg, lon=lon * u.deg)
-    midnight = dt.datetime.combine(dt.date.fromisoformat(date), dt.time(), tzinfo=tz)
     rows = []
     with iers.conf.set_temp("auto_download", False), iers.conf.set_temp("auto_max_age", None), \
             warnings.catch_warnings():
         warnings.simplefilter("ignore")
         for t in plan.targets:
             mins = list(range(t.start_min, t.start_min + t.duration_min, step)) + [t.start_min + t.duration_min]
-            when = [midnight + dt.timedelta(minutes=m) for m in mins]
+            when = _local_when(date, mins, tz)
             times = Time(when)
             frame = AltAz(obstime=times, location=loc)
             star = SkyCoord(t.ra_hours * 15 * u.deg, t.dec_deg * u.deg)
@@ -410,7 +455,11 @@ def _confirm(prompt: str) -> bool:
         print("Not uploading: this is not an interactive terminal. Run again in a terminal and type yes, "
               "or pass --yes.", file=sys.stderr)
         return False
-    return input(prompt).strip().lower() == "yes"
+    try:
+        return input(prompt).strip().lower() == "yes"
+    except (EOFError, KeyboardInterrupt):
+        print("")
+        return False
 
 
 def run_plan(a) -> int:
@@ -436,10 +485,11 @@ def run_plan(a) -> int:
     if a.action == "check":
         from zoneinfo import ZoneInfo
         lat, lon = _site(a.site)
-        tz = ZoneInfo(a.tz) if a.tz else dt.datetime.now().astimezone().tzinfo
+        tz = ZoneInfo(a.tz) if a.tz else None
         date = a.date or plan.date or dt.date.today().isoformat()
         print(_summary(plan))
-        print(f"\nevening of {date}; times are {tz}")
+        tz_label = str(tz) if tz else (_local_when(date, [plan.targets[0].start_min], None)[0].tzname() or "local")
+        print(f"\nevening of {date}; times are {tz_label}")
         last = None
         for r in altitudes(plan, lat, lon, date, tz):
             if r["target"] != last:
@@ -456,7 +506,14 @@ def run_plan(a) -> int:
                   + (f"   <- {'; '.join(flags)}" if flags else ""))
         return 0
 
-    # qr
+    # qr: validate --out before uploading to ZWO's permanent public server
+    out = a.out.expanduser()
+    if out.is_dir():
+        raise ValueError(f"--out {out} is a directory")
+    if not out.parent.is_dir():
+        raise ValueError(f"output directory does not exist: {out.parent}")
+    if not os.access(out.parent, os.W_OK):
+        raise ValueError(f"output directory is not writable: {out.parent}")
     print(_summary(plan))
     print("\nThis uploads the plan to ZWO's server (api.seestar.com). Anyone with the link can read it,\n"
           "and it cannot be deleted. It holds the names, coordinates, times and exposure above.")
@@ -464,6 +521,6 @@ def run_plan(a) -> int:
         print("Not uploaded.")
         return 1
     png = upload_qr(plan)
-    a.out.write_bytes(png)
-    print(f"saved {a.out}. In the Seestar app: Plan > Scan QR Code > Gallery.")
+    out.write_bytes(png)
+    print(f"saved {out}. In the Seestar app: Plan > Scan QR Code > Gallery.")
     return 0

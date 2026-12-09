@@ -32,6 +32,7 @@ import json
 import os
 import platform as _platform
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -181,7 +182,7 @@ def parse_page(html: str, plat: str) -> Package | None:
             check_official(m.group(1))
         except tools.StageError:
             continue
-        key = starnet.version_tuple(pkg.version) + starnet.version_tuple(pkg.build)
+        key = (starnet.version_tuple(pkg.version), starnet.version_tuple(pkg.build))
         if best is None or key > best[0]:
             best = (key, pkg)
     if not best:
@@ -416,6 +417,14 @@ def unpack(zip_path: Path, z: zipfile.ZipFile, prefix: str, into: Path, license_
     """Unpack the whole zip (after acceptance); return the package folder."""
     archive.extract(zip_path, into, z)
     root = into / prefix.rstrip("/") if prefix else into
+    if prefix:
+        # When stripping a top-level folder, re-verify symlinks stay inside the package root itself.
+        real_root = os.path.realpath(root)
+        for cur, dirs, files in os.walk(root):
+            for name in (*dirs, *files):
+                p = os.path.join(cur, name)
+                if os.path.islink(p) and not archive._inside(real_root, os.path.realpath(p)):
+                    raise tools.StageError(f"{zip_path.name} has a symlink pointing outside the package: {name}")
     exe = root / starnet.STARNET2
     if exe.is_symlink() or not exe.is_file():
         raise tools.StageError(f"{zip_path.name} has no {starnet.STARNET2} executable")
@@ -467,10 +476,10 @@ def ask_acceptance(text: str, pkg: Package, source: str, accept_flag: bool, inte
 
 def quarantine(root: Path, run: Callable) -> dict:
     """Mark the unpacked package as downloaded from the internet, as a browser would, and ask
-    Gatekeeper about the starnet2 executable. Never removes a flag."""
+    Gatekeeper about the starnet2 executable and its libraries. Never removes a flag."""
     stamp = toolset.quarantine_stamp()
     try:
-        rc, out = run(["xattr", "-w", "-r", toolset.QUARANTINE, stamp, str(root)], timeout=120)
+        rc, out = run(["xattr", "-w", "-r", "-s", toolset.QUARANTINE, stamp, str(root)], timeout=120)
     except (OSError, subprocess.TimeoutExpired) as e:
         rc, out = 1, str(e)
     if rc != 0:
@@ -482,7 +491,13 @@ def quarantine(root: Path, run: Callable) -> dict:
     if value != stamp:
         raise tools.StageError(f"the quarantine flag on {starnet.STARNET2} did not stick (got {value!r}); "
                                "nothing was installed")
-    accepted, source = toolset.assess(exe, run)
+    accepted, source = True, ""
+    for f in starnet.macos_files(root, exe):
+        ok, src = toolset.assess(f, run)
+        if not ok:
+            accepted, source = False, src
+            break
+        source = source or src
     return {"quarantined": True, "quarantine": stamp, "notarized": accepted, "gatekeeper": source}
 
 
@@ -509,7 +524,7 @@ def install(root: Path, dest: Path, record: dict, force: bool) -> None:
     if dest.exists() or dest.is_symlink():
         if not force:
             raise tools.StageError(f"{dest} already exists; pass --force to reinstall")
-        old = dest.with_name(f".old-{dest.name}-{os.getpid()}")
+        old = dest.with_name(f".old-{dest.name}-{os.getpid()}-{secrets.token_hex(4)}")
         os.rename(dest, old)
     try:
         os.rename(root, dest)
@@ -518,7 +533,10 @@ def install(root: Path, dest: Path, record: dict, force: bool) -> None:
             os.rename(old, dest)
         raise
     if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
+        if old.is_symlink() or not old.is_dir():
+            old.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(old, ignore_errors=True)
 
 
 def list_installed(out=print) -> int:
@@ -566,7 +584,7 @@ def run(a, opener: Callable | None = None, interactive: bool | None = None, ask:
         out(f"install to: {dest}" + ("  (already installed)" if dest.exists() else ""))
         out("dry run: nothing was downloaded or installed")
         return 0
-    if dest.exists() and not a.force:
+    if (dest.exists() or dest.is_symlink()) and not a.force:
         out(f"{pkg.describe()} is already installed in {dest}; pass --force to reinstall")
         return 0
     if interactive is None:
@@ -618,7 +636,7 @@ def run(a, opener: Callable | None = None, interactive: bool | None = None, ask:
         mac = quarantine(pkg_root, cmd or toolset._run) if macos else {}
         record = {"product": "StarNet2", "version": pkg.version, "build": pkg.build, "platform": pkg.platform,
                   "backend": pkg.backend, "license_file": lic_name, "license_revision": license_revision(text),
-                  "license_sha256": hashlib.sha256(text.encode()).hexdigest(),
+                  "license_sha256": hashlib.sha256(lic_bytes).hexdigest(),
                   "accepted_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "accepted_with": how,
                   "url": pkg.url, "source": "download" if zip_arg is None else "local zip",
                   "zip_sha256": digest, "zip_size": size, "sha256_check": check,

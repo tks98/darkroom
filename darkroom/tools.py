@@ -139,7 +139,8 @@ def require_executable(p: Path, envvar: str) -> Path:
         raise StageError(f"{p} is not an executable; set {envvar} to its location")
     if is_macos():
         from . import toolset
-        key = (str(p), p.stat().st_mtime_ns)
+        st = p.stat()
+        key = (str(p), st.st_ino, st.st_mtime_ns, st.st_ctime_ns)
         if key not in _GATEKEEPER_OK:            # spctl can take a second; check each binary once
             blocked = toolset.gatekeeper_block(p)
             if blocked:
@@ -148,7 +149,7 @@ def require_executable(p: Path, envvar: str) -> Path:
     return p
 
 
-_GATEKEEPER_OK: set[tuple[str, int]] = set()
+_GATEKEEPER_OK: set[tuple[str, int, int, int]] = set()
 
 
 def require_file(p: Path, what: str) -> Path:

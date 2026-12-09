@@ -516,12 +516,12 @@ class FakeMacTools:
         cmd = [str(c) for c in cmd]
         self.calls.append(cmd)
         if cmd[:2] == ["xattr", "-w"]:
-            assert cmd[2:4] == ["-r", "com.apple.quarantine"]
+            assert cmd[2:5] == ["-r", "-s", "com.apple.quarantine"]
             if self.write_rc:
                 return self.write_rc, "xattr: [Errno 1] Operation not permitted"
-            root = Path(cmd[5])
+            root = Path(cmd[6])
             for p in [root, *root.rglob("*")]:
-                self.flags[str(p)] = cmd[4]
+                self.flags[str(p)] = cmd[5]
             return 0, ""
         if cmd[:2] == ["xattr", "-p"]:
             v = self.flags.get(cmd[3])

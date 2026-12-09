@@ -109,10 +109,10 @@ class FakeMac:
         if prog == "codesign":
             return self.codesign_rc, "" if self.codesign_rc == 0 else "invalid signature"
         if prog == "xattr" and cmd[1] == "-w":
-            assert cmd[2] == "-r" and cmd[3] == toolset.QUARANTINE
-            root = Path(cmd[5])
+            assert cmd[2:5] == ["-r", "-s", toolset.QUARANTINE]
+            root = Path(cmd[6])
             for p in [root, *root.rglob("*")]:
-                self.xattrs[str(p)] = cmd[4]
+                self.xattrs[str(p)] = cmd[5]
             return 0, ""
         if prog == "xattr" and cmd[1] == "-p":
             # xattrs move with the files when the staged install is renamed into place

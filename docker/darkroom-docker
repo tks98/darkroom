@@ -21,13 +21,30 @@ work="" subs="" darks=""
 usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "darkroom-docker: $*" >&2; exit 2; }
 
+expand_tilde() {
+    case "$1" in
+        "~") printf '%s' "$HOME" ;;
+        "~/"*) printf '%s' "$HOME/${1#~/}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
 # value OPTION ARGS...: the argument after OPTION, which must be there and not be another option
 value() {
     if [ $# -lt 2 ] || [ -z "$2" ] || [ "${2#--}" != "$2" ]; then
         usage >&2
         die "$1 needs a value"
     fi
-    printf '%s' "$2"
+    expand_tilde "$2"
+}
+
+value_eq() {
+    local opt="${1%%=*}" val="${1#*=}"
+    if [ -z "$val" ]; then
+        usage >&2
+        die "$opt needs a value"
+    fi
+    expand_tilde "$val"
 }
 
 while [ $# -gt 0 ]; do
@@ -36,10 +53,10 @@ while [ $# -gt 0 ]; do
         --subs)  subs="$(value "$@")"; shift 2 ;;
         --darks) darks="$(value "$@")"; shift 2 ;;
         --image) image="$(value "$@")"; shift 2 ;;
-        --work=*)  work="${1#*=}"; shift ;;
-        --subs=*)  subs="${1#*=}"; shift ;;
-        --darks=*) darks="${1#*=}"; shift ;;
-        --image=*) image="${1#*=}"; shift ;;
+        --work=*)  work="$(value_eq "$1")"; shift ;;
+        --subs=*)  subs="$(value_eq "$1")"; shift ;;
+        --darks=*) darks="$(value_eq "$1")"; shift ;;
+        --image=*) image="$(value_eq "$1")"; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; break ;;
         *) usage >&2; die "unknown option $1 (put darkroom's own arguments after --)" ;;
@@ -51,13 +68,28 @@ for pair in "--subs:$subs" "--darks:$darks"; do
     opt="${pair%%:*}" dir="${pair#*:}"
     [ -z "$dir" ] || [ -d "$dir" ] || die "$opt $dir: no such folder"
 done
+if [ -L "$work" ] && [ ! -d "$work" ]; then
+    die "--work $work is a broken symlink"
+fi
 [ ! -e "$work" ] || [ -d "$work" ] || die "--work $work exists and is not a folder"
 mkdir -p -- "$work"
 
-abs() { (cd -- "$1" && pwd -P); }
-args=(--rm --platform linux/amd64 -v "$volume:/cache" -v "$(abs "$work"):/work")
-if [ -n "$subs" ]; then args+=(-v "$(abs "$subs"):/subs:ro"); fi
-if [ -n "$darks" ]; then args+=(-v "$(abs "$darks"):/darks:ro"); fi
+abs() { (CDPATH= cd -- "$1" && pwd -P); }
+check_bind() {
+    case "$1" in
+        *:*) die "path contains ':', which docker -v cannot bind: $1" ;;
+    esac
+}
+work_abs="$(abs "$work")"; check_bind "$work_abs"
+args=(--rm --platform linux/amd64 -v "$volume:/cache" -v "$work_abs:/work")
+if [ -n "$subs" ]; then
+    subs_abs="$(abs "$subs")"; check_bind "$subs_abs"
+    args+=(-v "$subs_abs:/subs:ro")
+fi
+if [ -n "$darks" ]; then
+    darks_abs="$(abs "$darks")"; check_bind "$darks_abs"
+    args+=(-v "$darks_abs:/darks:ro")
+fi
 if [ -t 0 ] && [ -t 1 ]; then args+=(-it); fi
 # Run as you rather than as the image's own user, so files in the work folder are yours (on
 # Linux; Docker Desktop on macOS and Windows maps bind-mount ownership by itself).

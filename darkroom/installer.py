@@ -24,6 +24,7 @@ import hashlib
 import json
 import os
 import plistlib
+import secrets
 import shutil
 import struct
 import subprocess
@@ -261,7 +262,11 @@ quarantine_stamp = toolset.quarantine_stamp
 def bundle_version(app: Path) -> str | None:
     try:
         with open(app / "Contents" / "Info.plist", "rb") as f:
-            return str(plistlib.load(f).get("CFBundleShortVersionString"))
+            data = plistlib.load(f)
+        if not isinstance(data, dict):
+            return None
+        v = data.get("CFBundleShortVersionString")
+        return str(v) if v is not None else None
     except (OSError, ValueError, plistlib.InvalidFileException):
         return None
 
@@ -282,7 +287,7 @@ def stage_macos(ctx: Ctx, b: Build, dmg: Path, stage: Path) -> dict:
     if b.tool == "siril" and bv != b.version:
         raise tools.StageError(f"{b.app} reports version {bv}, expected {b.version}")
     stamp = quarantine_stamp()
-    ctx.must(["xattr", "-w", "-r", toolset.QUARANTINE, stamp, app], f"marking {b.app} as downloaded")
+    ctx.must(["xattr", "-w", "-r", "-s", toolset.QUARANTINE, stamp, app], f"marking {b.app} as downloaded")
     value = toolset.quarantine_value(stage / b.exe, ctx.run)
     if value != stamp:
         raise tools.StageError(f"the quarantine flag on {b.app} did not stick (got {value!r})")
@@ -301,7 +306,7 @@ def squashfs_offset(appimage: Path) -> int:
     """Where the squashfs image starts in an AppImage: after the ELF section headers."""
     with open(appimage, "rb") as f:
         d = f.read(64)
-    if d[:4] != b"\x7fELF":
+    if len(d) < 64 or d[:4] != b"\x7fELF":
         raise tools.StageError(f"{appimage.name} is not an ELF AppImage")
     shoff = struct.unpack_from("<Q", d, 0x28)[0]
     shentsize, shnum = struct.unpack_from("<HH", d, 0x3A)
@@ -365,7 +370,7 @@ def missing_x11(run: Callable = run_cmd) -> list[str] | None:
         return None
     if rc != 0:
         return None
-    have = {line.strip().split(" ", 1)[0] for line in out.splitlines()}
+    have = {line.strip().split(" ", 1)[0] for line in out.splitlines() if "x86-64" in line or "(" not in line}
     return [pkg for lib, pkg in X11_LIBS.items() if lib not in have]
 
 
@@ -387,7 +392,7 @@ def replace_into(stage: Path, dest: Path) -> None:
     rename has worked (and put back if it fails)."""
     old = None
     if dest.exists() or dest.is_symlink():
-        old = dest.with_name(f".old-{dest.name}-{os.getpid()}")
+        old = dest.with_name(f".old-{dest.name}-{os.getpid()}-{secrets.token_hex(4)}")
         os.rename(dest, old)
     try:
         os.rename(stage, dest)
@@ -396,7 +401,10 @@ def replace_into(stage: Path, dest: Path) -> None:
             os.rename(old, dest)
         raise
     if old is not None:
-        shutil.rmtree(old, ignore_errors=True)
+        if old.is_symlink() or not old.is_dir():
+            old.unlink(missing_ok=True)
+        else:
+            shutil.rmtree(old, ignore_errors=True)
 
 
 def install(ctx: Ctx, b: Build, from_dir: Path | None) -> toolset.Installed:
