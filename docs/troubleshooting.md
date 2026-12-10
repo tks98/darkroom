@@ -10,6 +10,12 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 In a `--features cuda` build, darkroom tries CUDA first. If CUDA does not load, it uses DirectML on Windows or the CPU, without stopping. `doctor` and the stage logs (`bge backend: ...`, `denoise backend: ...`) say which one ran. CUDA needs CUDA 12 and cuDNN 9 for CUDA 12, with both `bin` folders on `PATH` (see [CUDA on an NVIDIA GPU](install.md#cuda-on-an-nvidia-gpu-windows-or-linux)). CUDA 13 alone is not enough: the ONNX Runtime that darkroom uses is built against CUDA 12. The two can be installed side by side.
 
+## `denoise` or `deconv` is much slower than usual
+
+The stage log names the backend (`deconvolution backend: CoreML`), but that does not prove that the model runs on the GPU. CoreML runs only models with fixed input shapes. If a model input keeps a symbolic size, ONNX Runtime runs the whole model on the CPU and still reports CoreML. The stage then takes about 14 times as long, and the CPU is busy for all of it.
+
+To find this, read the time for each tile in the stage log. On an M1 Max, one 512-pixel `deconv` tile takes about 0.2 s and one batch of `denoise` tiles about 0.4 s. A time near the `--cpu` time means that the model ran on the CPU. Until 10 December 2026, `deconv` had this fault on macOS. On M31 it took 187 s instead of 15 s.
+
 ## The build stops in `ort-sys` with "The system cannot find the path specified"
 
 The ONNX Runtime crate darkroom uses (`ort-sys` 2.0.0-rc.10) copies its libraries next to the program, to a folder it works out from cargo's build layout. Newer cargo releases changed that layout (cargo 1.100 does), and on Windows the copy then fails. The repository pins Rust 1.86 in `rust-toolchain.toml` for this reason, and rustup uses it by itself. If you see the error, check that `cargo --version` in the repository says 1.86, and that `RUSTUP_TOOLCHAIN` or `rustup override` does not pick another version.
