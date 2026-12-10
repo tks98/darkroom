@@ -71,13 +71,13 @@ A balance change does not fix a galaxy with a purple disk and a yellow core. The
 
 ## Framing
 
-The Seestar re-centres the target during a session, so the frames do not line up exactly. On the M31 night they wandered by up to 300 pixels. Framing decides what to do with the edges:
+The Seestar re-centres the target during a session, so the frames do not line up exactly. Over the three M31 nights they wandered by several hundred pixels. Framing decides what to do with the edges:
 
-![The same M31 stack framed three ways, at the same scale. "min: 1710x3632" is the narrowest. "cog: 2160x3840" is the full sensor frame. "max: 2609x4050" is the widest, with a noisy strip down its left side and ragged, partly empty edges.](images/m31_framing.jpg)
+![The same M31 stack framed three ways, at the same scale. "min: 1714x3376" is the narrowest. "cog: 2160x3840" is the full sensor frame. "max: 2605x4294" is the widest, with ragged, stepped black edges where no frame reached.](images/m31_framing.jpg)
 
 - `min` keeps only the area every frame covers. It is the cleanest and the narrowest.
-- `cog` keeps a full sensor frame centred on where the frames were on average. On M31 it was 2160×3840 instead of 1710×3632, and its edge strips were about 20% noisier.
-- `max` keeps the bounding box of all frames (2609×4050). Its edges are ragged and much noisier, and about 1% of it is never covered at all. Its brightness scale differs from the other two, and it always needs cropping.
+- `cog` keeps a frame the size of the reference frame, centred on where the frames were on average. On M31 it was 2160×3840 instead of 1714×3376. Its edge strips are noisier, because fewer frames cover them.
+- `max` keeps the bounding box of all frames (2605×4294). Its edges are ragged and much noisier, and 4.4% of it is never covered at all. Its brightness scale differs from the other two, and it always needs cropping.
 
 To compare framings, stack again with another `--out` name. Each run starts from the subs:
 

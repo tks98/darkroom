@@ -4,15 +4,15 @@ Fast, pure-Rust astrophotography editing from the command line, with cross-platf
 
 Point it at a folder of sub-frames from a night of imaging. **darkroom** calibrates, registers, and stacks them on the GPU (`wgpu`: Metal on macOS, DirectX 12 on Windows, Vulkan on Windows/Linux, with automatic multi-core CPU fallback), removes the sky gradient and noise with [GraXpert](https://graxpert.com)'s ONNX models (CoreML / DirectML / CUDA / CPU via `ort`), plate-solves and calibrates colour locally against ESA Gaia star spectra, stretches the linear data, optionally separates stars with [StarNet](https://www.starnetastro.com), and finishes the image It is a single native binary with **no Python, Siril, or GraXpert program to install**.
 
-![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-white core, blue outer arms and brown dust lanes. Right: M42, the Orion Nebula, a pink and white cloud with dark lanes and the four Trapezium stars in its centre, with the blue Running Man Nebula above it.](docs/images/m31_m42.jpg)
+![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-white core, a tan inner disk with brown dust lanes and blue-violet outer arms. Right: M42, the Orion Nebula, a pink-magenta cloud with blue-white outer wings and dark dust, with the blue Running Man Nebula above it.](docs/images/m31_m42.jpg)
 
-I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 10 h 4 min of 30 s subs. Right, M42: two nights, 5 h 57 min. The [gallery](docs/gallery.md) has the settings, full-size crops and M13.
+I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 9 h 49 min of 30 s subs. Right, M42: two nights, 5 h 52 min. Both were processed with the Rust version. The [gallery](docs/gallery.md) has the settings, full-size crops, M81/M82 and M13.
 
 ## Compared with the Seestar's own stack
 
-![Side-by-side comparison of the same field of M31. Left, labelled "Seestar in-app stack (1 night)": a grey-white galaxy with a soft core and faint, low-contrast dust lanes. Right, labelled "darkroom (3 nights)": the same galaxy with a cream-white core, blue outer arms, clearer brown dust lanes, smaller stars and a darker, more neutral background.](docs/images/m31_seestar_vs_darkroom.jpg)
+![Side-by-side comparison of the same field of M31. Left, labelled "Seestar in-app stack (402 frames, 1 night)": a grey-beige galaxy with a bright core, faint low-contrast dust lanes and a brown-grey sky. Right, labelled "darkroom (1178 frames, 3 nights)": the same galaxy with a cream-white core, tan inner disk, blue-violet outer arms, clearer brown dust lanes and a darker, more neutral background.](docs/images/m31_seestar_vs_darkroom.jpg)
 
-![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (946 frames, 2 nights)": a faint nebula with a white, blown-out centre and little outer gas. Right, labelled "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
+![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, labelled "darkroom (703 frames, 2 nights)": a pink nebula with much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom.jpg)
 
 The M31 comparison sets the app's stack of one night against darkroom's three. The M42 one uses two nights on both sides, because the app's Deep Sky Stack can restack saved subs from several sessions. Most of the difference came from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. Some of the M31 colour is a cosmetic choice, the blue disk and the white core in particular. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
 
@@ -65,15 +65,20 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 - [Tuning the look](docs/tuning.md): framing, stars, colour, cropping, the looks, comparing variants
 - [How it works](docs/pipeline.md): each stage, and what to check after it
 - [Planning a night](docs/planning.md): Seestar plans as files, and the QR code the app imports
+- [Benchmarks](docs/benchmarks.md): times on a Mac and a Windows PC, against the Python version
 - [Troubleshooting](docs/troubleshooting.md)
 - [Glossary](docs/glossary.md)
 - [Gallery](docs/gallery.md): M31, M42, M81/M82 (in progress) and M13
 - [Using darkroom with an AI agent](docs/agents.md)
 - [History](docs/history.md) and [design notes](docs/design-notes.md): how darkroom was built and checked
 
+## Speed
+
+On an M1 Max, the whole pipeline takes about 40 seconds for one night of subs (M81, 191 subs) and under a minute and a half for three nights (M31, 1,467 subs), StarNet2 included. Without StarNet, that is 4 to 6.5 times as fast as the earlier Python version, which stacked with Siril. On a Windows PC with an RTX 3080 Ti, CUDA or DirectML denoises in about two-thirds of the Mac's time. [Benchmarks](docs/benchmarks.md) has every stage on both machines.
+
 ## Limitations
 
-I develop darkroom on macOS with Apple Silicon (Metal and CoreML). It compiles for Windows (DirectX 12 and DirectML) and Linux (Vulkan, and CPU or CUDA), but I have not run the pipeline on them. The images above and in the gallery come from the earlier Python version, which stacked with Siril. I have not remade them with the Rust version. The Python version processed one-shot-colour data from three cameras: the Seestar S30 Pro, the original S30 and a ZWO ASI294MC Pro. darkroom does not support mono or LRGB data.
+I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and `stack` to `stretch` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML). StarNet and `finish` have not been run on Windows. Linux builds and passes the tests in CI, but I have not run the pipeline there. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The earlier Python version also processed data from the original Seestar S30 and a ZWO ASI294MC Pro, which I have not rerun. darkroom does not support mono or LRGB data.
 
 ## Licence
 

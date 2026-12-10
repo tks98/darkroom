@@ -172,17 +172,13 @@ FITS and TIFF headers from the Seestar contain the observing site's latitude and
 
 ## What has not been tested
 
-I develop the Rust version of darkroom on macOS on Apple Silicon (Metal and CoreML). It compiles for Windows and Linux, but I have not run it there. Nobody has checked it end to end on every target below. I have not rerun the whole set of targets below with the Rust version. They were processed with the earlier Python version:
+I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. On Windows 11 with an RTX 3080 Ti I have run `stack` to `stretch` on the same three, with CUDA and DirectML, and on M81 with the CPU alone (see [benchmarks](benchmarks.md)). The Windows results match the Mac's to within 0.0013 on a 0 to 1 scale. On Linux darkroom builds and passes the tests in CI, but I have not run the pipeline.
 
-- Seestar S30 Pro: four targets (M31, M42, M81/M82 and M13).
-- Original Seestar S30: two mosaics.
-- ZWO ASI294MC Pro: two targets, calibrated with raw darks, bias frames and flats.
+Not run with the Rust version yet:
 
-I tuned each look on one or two images. The cluster look had only 7.5 minutes of data.
+- StarNet and `finish` on Windows, and anything on Linux.
+- M13 from raw subs (the subs are gone; the gallery image starts from the Python version's background-extracted stack).
+- Data from the original Seestar S30 (two mosaics) and a ZWO ASI294MC Pro (two targets, with raw darks, bias frames and flats). The Python version processed these.
+- Frame-selection percentages other than 90.
 
-Not tried yet:
-
-- the CPU paths of the AI stages
-- frame-selection percentages other than 90, except 70 on M13
-
-The only test of automatic dark selection used a library of copies of one real master dark. darkroom does not support mono or LRGB data.
+I tuned each look on one or two images. The cluster look had only 7.5 minutes of data. The only test of automatic dark selection used a library of copies of one real master dark. darkroom does not support mono or LRGB data.

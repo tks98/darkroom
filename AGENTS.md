@@ -17,7 +17,7 @@ If your agent loads skills from a folder, link `skill/` into that folder. Use `b
 - **Pure-Rust single crate**: darkroom v2 is a single Rust binary (`Cargo.toml`, MSRV 1.86) with zero Python, Siril, or GraXpert CLI dependencies.
 - Build and test with `cargo test` and `cargo build --release`. The unit tests use synthetic arrays and need no image data, external tools, ONNX models, or network; they run in under a second.
 - GitHub runs `cargo test --locked` and `cargo build --release --locked` on every pull request and push to `main` across `ubuntu-latest`, `macos-latest`, and `windows-latest` (`.github/workflows/tests.yml`).
-- `darkroom doctor` shows whether the `wgpu` GPU, `ort` ONNX execution providers, ONNX models, SPCC database, Gaia XP cache, and optional StarNet are usable on this machine. The full pipeline needs real subs, the models and a while to run. Do not run it to check a code change, unless the change is to a stage.
+- `darkroom doctor` shows whether the `wgpu` GPU, `ort` ONNX execution providers, ONNX models, SPCC database, Gaia XP cache, and optional StarNet are usable on this machine. The full pipeline needs real subs, the models and one to three minutes on a fast machine (see `docs/benchmarks.md`). Do not run it to check a code change, unless the change is to a stage.
 - Layout:
   - `src/`:
     - `cli.rs` and `pipeline.rs` parse arguments, resolve stages, manage skip records, and orchestrate the pipeline.
