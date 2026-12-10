@@ -138,7 +138,8 @@ These environment variables point darkroom to files and folders. Each has a defa
 | `DARKROOM_DECONV_MODEL` | GraXpert's object deconvolution model (1.0.1), for the optional `deconv` stage |
 | `DARKROOM_SPCC_DB` | the Siril SPCC database folder |
 | `DARKROOM_STARNET_DIR` | a StarNet folder to use instead of the one `get-starnet` installed. `[starnet] dir` and `--starnet-dir` take precedence over it |
-| `DARKROOM_STACK_RAM_GB` | how many GB of calibrated frames `stack` keeps in RAM before it uses a temporary file. Default: 16 |
+| `DARKROOM_STACK_RAM_GB` | how many GB of calibrated frames `stack` keeps in RAM. Default: 16 |
+| `DARKROOM_STACK_OVERFLOW` | what `stack` does with frames over that: `tempfile` writes them to a temporary file next to the output, `subs` reads the subs again while stacking. Default: `tempfile` on macOS, `subs` elsewhere |
 | `DARKROOM_SITE` | `LAT,LON` of your site, for `darkroom plan check` |
 
 ## Running the tests

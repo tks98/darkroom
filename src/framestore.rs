@@ -1,6 +1,7 @@
-//! Calibrated f16 CFA frames, held in RAM when they fit the budget, otherwise streamed
-//! directly from the original FITS files (with on-demand row-window calibration and a
-//! per-frame read-ahead cache), or from a scratch file in tests.
+//! Calibrated f16 CFA frames, held in RAM when they fit the budget. Otherwise they come from
+//! a scratch file that Pass 1 writes, or straight from the original FITS files (with
+//! on-demand row-window calibration), whichever is faster on the platform
+//! (see `stack::Overflow`). Both disk backings keep a per-frame read-ahead cache.
 //!
 //! Stacking walks the output in strips, and with many frames a strip is only a few rows tall,
 //! while each frame's source window for it is tens of rows. Reading straight from disk strip
@@ -9,8 +10,8 @@
 //! bytes across all kept frames) and serve strips from it: each file is read about once, in
 //! large sequential pieces.
 //!
-//! With [`FrameStore::new_fits_direct`], large sessions that exceed the RAM budget never write
-//! a temporary cache file at all: Pass 1 only reads and measures the subs, and Pass 2 reads
+//! With [`FrameStore::new_fits_direct`], sessions that exceed the RAM budget write no
+//! temporary file at all: Pass 1 only reads and measures the subs, and Pass 2 reads
 //! row windows directly from the kept original FITS files, calibrates them on the fly (with a
 //! ±2-row margin so hot/cold pixel replacement is bit-for-bit identical to full-frame
 //! calibration), and packs them into the read-ahead window.

@@ -27,7 +27,7 @@ Each section ends with what to check before you run the next stage. The images i
 
 It then registers the frames against the best reference frame, with a triangle match of the star patterns and a refinement of the fit. `keep_fwhm` and `keep_round` (90% by default) keep the sharpest and roundest frames. It warps each kept frame with a bicubic filter, normalises each channel to the reference, and stacks with winsorized sigma rejection (3 sigma). It weights each frame by its sharpness. The result is a 32-bit file.
 
-The calibrated frames are not written to the work folder. Up to 16 GB of them are cached in RAM (change this with `DARKROOM_STACK_RAM_GB`). Beyond that, they go to a temporary file next to the output, which darkroom deletes when the stack ends. A large stack on a small-RAM machine therefore needs free disk space next to the output. The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
+The calibrated frames are not written to the work folder. Up to 16 GB of them are cached in RAM (change this with `DARKROOM_STACK_RAM_GB`). Beyond that, on macOS they go to a temporary file next to the output, which darkroom deletes when the stack ends, so a large stack there needs free disk space next to the output. On Windows and Linux darkroom writes no file: the stacking pass reads the kept subs again and calibrates them as it goes. Each way was faster on its platform (see [benchmarks](benchmarks.md)). `DARKROOM_STACK_OVERFLOW=tempfile` or `subs` picks one. The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
 
 ### What to check after stack
 
