@@ -265,7 +265,7 @@ impl GpuStacker {
         });
 
         // Row windows of the CFA frames, uploaded per strip in groups of at most this size
-        let cfa_cap: u64 = (512u64 << 20).min(self.max_buffer).min(self.max_storage_binding);
+        let cfa_cap: u64 = (1024u64 << 20).min(self.max_buffer).min(self.max_storage_binding);
         let mut cfa_buf_size: u64 = 0;
         let mut cfa_buf: Option<wgpu::Buffer> = None;
 
@@ -324,41 +324,36 @@ impl GpuStacker {
         let mut out_g = vec![0.0f32; npix_total];
         let mut out_b = vec![0.0f32; npix_total];
 
+        // Precompute strip geometry and CFA upload groups so strip s+1's first group
+        // can be read/calibrated/packed on the CPU while the GPU executes strip s.
+        struct StripGroup {
+            frames: Vec<(usize, u64, u64)>, // (frame, byte_offset, byte_len)
+            used: u64,
+        }
+        struct StripPlan {
+            y0: usize,
+            strip_h: usize,
+            bands: Vec<(usize, usize)>,
+            windows: Vec<(usize, usize)>,
+            groups: Vec<StripGroup>,
+        }
+
+        let align = self.offset_align.max(4);
+        let mut plans: Vec<StripPlan> = Vec::new();
+        let mut max_bh_all = 0usize;
         let mut y0 = 0usize;
         while y0 < out_h {
             let strip_h = strip_h_max.min(out_h - y0);
-            let n_pixels = strip_h * out_w;
-
-            // Check max band height needed across frames for this strip
-            let mut max_bh = 0usize;
             let bands: Vec<(usize, usize)> = homographies
                 .iter()
                 .map(|h| {
                     let b = source_band_for_strip(src_h, canvas, y0, strip_h, h);
-                    if b.1 > max_bh {
-                        max_bh = b.1;
+                    if b.1 > max_bh_all {
+                        max_bh_all = b.1;
                     }
                     b
                 })
                 .collect();
-            if max_bh > band_cap_rows {
-                band_cap_rows = max_bh.min(src_h);
-                green_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("green_band"),
-                    size: (src_w * band_cap_rows * 4) as u64,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                });
-                rgb_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("rgb_band"),
-                    size: (src_w * band_cap_rows * 16) as u64,
-                    usage: wgpu::BufferUsages::STORAGE,
-                    mapped_at_creation: false,
-                });
-            }
-
-            // Source rows held for each frame: the band plus a margin, so every CFA read of
-            // the debayer lands on a real row exactly as it would in the full frame.
             let windows: Vec<(usize, usize)> = bands
                 .iter()
                 .map(|&(by0, bh)| {
@@ -367,23 +362,107 @@ impl GpuStacker {
                     (lo, hi - lo)
                 })
                 .collect();
-            let align = self.offset_align.max(4);
+
+            let mut groups = Vec::new();
             let mut f0 = 0usize;
             while f0 < n_frames {
-                // One group: consecutive frames whose windows fit the CFA buffer
-                let mut group: Vec<(usize, u64, u64)> = Vec::new(); // (frame, offset, bytes)
+                let mut gframes = Vec::new();
                 let mut used: u64 = 0;
                 let mut f = f0;
                 while f < n_frames {
                     let nb = ((src_w * windows[f].1 * 2) as u64).div_ceil(4) * 4;
                     let start = used.div_ceil(align) * align;
-                    if !group.is_empty() && start + nb > cfa_cap {
+                    if !gframes.is_empty() && start + nb > cfa_cap {
                         break;
                     }
-                    group.push((f, start, nb));
+                    gframes.push((f, start, nb));
                     used = start + nb;
                     f += 1;
                 }
+                groups.push(StripGroup {
+                    frames: gframes,
+                    used,
+                });
+                f0 = f;
+            }
+
+            plans.push(StripPlan {
+                y0,
+                strip_h,
+                bands,
+                windows,
+                groups,
+            });
+            y0 += strip_h;
+        }
+
+        if max_bh_all > band_cap_rows {
+            band_cap_rows = max_bh_all.min(src_h);
+            green_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("green_band"),
+                size: (src_w * band_cap_rows * 4) as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            rgb_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("rgb_band"),
+                size: (src_w * band_cap_rows * 16) as u64,
+                usage: wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+        }
+
+        // Fill `staging[0..group.used]` directly in parallel via disjoint mutable slices
+        // (zero per-frame Vec<u16> allocations and zero extra copy).
+        let fill_group_staging = |group: &StripGroup,
+                                  windows: &[(usize, usize)],
+                                  staging: &mut Vec<u8>|
+         -> Result<()> {
+            let need = group.used as usize;
+            if staging.len() < need {
+                staging.resize(need, 0);
+            }
+            let mut slices: Vec<(usize, usize, usize, &mut [u8])> =
+                Vec::with_capacity(group.frames.len());
+            let mut rest = &mut staging[..need];
+            let mut cursor = 0usize;
+            for &(fi, start, nb) in &group.frames {
+                let s = start as usize;
+                let len = nb as usize;
+                let skip = s - cursor;
+                let (_, after_pad) = rest.split_at_mut(skip);
+                let (dst, tail) = after_pad.split_at_mut(len);
+                slices.push((fi, windows[fi].0, windows[fi].1, dst));
+                rest = tail;
+                cursor = s + len;
+            }
+            slices
+                .into_par_iter()
+                .try_for_each(|(fi, wy0, wrows, dst)| -> Result<()> {
+                    let byte_len = src_w * wrows * 2;
+                    let u16_dst: &mut [u16] = bytemuck::cast_slice_mut(&mut dst[..byte_len]);
+                    frames.read_rows_into(fi, wy0, wrows, u16_dst)
+                })
+        };
+
+        let mut staging: Vec<u8> = Vec::new();
+        if let Some(first_plan) = plans.first() {
+            if let Some(first_group) = first_plan.groups.first() {
+                fill_group_staging(first_group, &first_plan.windows, &mut staging)?;
+            }
+        }
+
+        for s_idx in 0..plans.len() {
+            let plan = &plans[s_idx];
+            let strip_y0 = plan.y0;
+            let strip_h = plan.strip_h;
+            let n_pixels = strip_h * out_w;
+
+            for (g_idx, group) in plan.groups.iter().enumerate() {
+                if g_idx > 0 {
+                    fill_group_staging(group, &plan.windows, &mut staging)?;
+                }
+                let used = group.used;
                 if used > cfa_buf_size || cfa_buf.is_none() {
                     cfa_buf_size = used.max(cfa_buf_size);
                     cfa_buf = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -394,30 +473,19 @@ impl GpuStacker {
                     }));
                 }
                 let cfa = cfa_buf.as_ref().expect("cfa buffer");
-                let rows: Vec<Result<Vec<u16>>> = group
-                    .par_iter()
-                    .map(|&(fi, _, _)| frames.read_rows(fi, windows[fi].0, windows[fi].1))
-                    .collect();
-                let mut staging = vec![0u8; used as usize];
-                for (&(_, start, _), r) in group.iter().zip(rows) {
-                    let r = r?;
-                    let bytes: &[u8] = bytemuck::cast_slice(&r);
-                    staging[start as usize..start as usize + bytes.len()].copy_from_slice(bytes);
-                }
-                self.queue.write_buffer(cfa, 0, &staging);
-                drop(staging);
+                self.queue.write_buffer(cfa, 0, &staging[..used as usize]);
 
-                let mut frame_bgs = Vec::with_capacity(group.len());
-                for &(f, start, nb) in &group {
-                    let (band_y0, band_h) = bands[f];
+                let mut frame_bgs = Vec::with_capacity(group.frames.len());
+                for &(f, start, nb) in &group.frames {
+                    let (band_y0, band_h) = plan.bands[f];
                     let dp = DebayerParams {
                         src_w: src_w as u32,
                         src_h: src_h as u32,
                         band_y0: band_y0 as u32,
                         band_h: band_h as u32,
                         bayer: bayer.as_u32(),
-                        cfa_y0: windows[f].0 as u32,
-                        cfa_h: windows[f].1 as u32,
+                        cfa_y0: plan.windows[f].0 as u32,
+                        cfa_h: plan.windows[f].1 as u32,
                         _pad2: 0,
                     };
                     let dp_buf = self
@@ -436,7 +504,7 @@ impl GpuStacker {
                         band_h: band_h as u32,
                         out_w: out_w as u32,
                         strip_h: strip_h as u32,
-                        y0: y0 as u32,
+                        y0: strip_y0 as u32,
                         interp: interp as u32,
                         ox: canvas.ox,
                         oy: canvas.oy,
@@ -512,7 +580,6 @@ impl GpuStacker {
                     }
                 }
                 self.queue.submit(Some(encoder.finish()));
-                f0 = f;
             }
 
             let mut encoder = self
@@ -564,31 +631,53 @@ impl GpuStacker {
 
             self.queue.submit(Some(encoder.finish()));
 
-            // Map staging buffers and read back
-            let read_back = |stage: &wgpu::Buffer, dst: &mut [f32]| -> Result<()> {
-                let slice = stage.slice(0..copy_bytes);
-                let (tx, rx) = std::sync::mpsc::channel();
-                slice.map_async(wgpu::MapMode::Read, move |res| {
-                    let _ = tx.send(res);
-                });
-                self.device.poll(wgpu::Maintain::Wait);
-                rx.recv()
-                    .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                    .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-                {
-                    let view = slice.get_mapped_range();
-                    dst.copy_from_slice(bytemuck::cast_slice(&view));
+            // Request all three readback mappings before polling once, and overlap CPU
+            // prefetch of the next strip's first group with the GPU's execution of this strip.
+            let slice_r = stage_r.slice(0..copy_bytes);
+            let slice_g = stage_g.slice(0..copy_bytes);
+            let slice_b = stage_b.slice(0..copy_bytes);
+            let (tx_r, rx_r) = std::sync::mpsc::channel();
+            let (tx_g, rx_g) = std::sync::mpsc::channel();
+            let (tx_b, rx_b) = std::sync::mpsc::channel();
+            slice_r.map_async(wgpu::MapMode::Read, move |res| { let _ = tx_r.send(res); });
+            slice_g.map_async(wgpu::MapMode::Read, move |res| { let _ = tx_g.send(res); });
+            slice_b.map_async(wgpu::MapMode::Read, move |res| { let _ = tx_b.send(res); });
+
+            // Kick the GPU queue so it starts executing while the CPU prefetches strip s+1.
+            self.device.poll(wgpu::Maintain::Poll);
+            if let Some(next_plan) = plans.get(s_idx + 1) {
+                if let Some(next_group) = next_plan.groups.first() {
+                    fill_group_staging(next_group, &next_plan.windows, &mut staging)?;
                 }
-                stage.unmap();
-                Ok(())
-            };
+            }
 
-            let off = y0 * out_w;
-            read_back(&stage_r, &mut out_r[off..off + n_pixels])?;
-            read_back(&stage_g, &mut out_g[off..off + n_pixels])?;
-            read_back(&stage_b, &mut out_b[off..off + n_pixels])?;
+            self.device.poll(wgpu::Maintain::Wait);
+            rx_r.recv()
+                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
+                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
+            rx_g.recv()
+                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
+                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
+            rx_b.recv()
+                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
+                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
 
-            y0 += strip_h;
+            let off = strip_y0 * out_w;
+            {
+                let view = slice_r.get_mapped_range();
+                out_r[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
+            }
+            {
+                let view = slice_g.get_mapped_range();
+                out_g[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
+            }
+            {
+                let view = slice_b.get_mapped_range();
+                out_b[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
+            }
+            stage_r.unmap();
+            stage_g.unmap();
+            stage_b.unmap();
         }
 
         Ok((out_r, out_g, out_b))

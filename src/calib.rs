@@ -884,6 +884,8 @@ impl CalibrationContext {
             }
         }
 
+        bad_pixels.sort_unstable();
+
         Ok(Self {
             width,
             height,
@@ -928,6 +930,66 @@ impl CalibrationContext {
             }
             for (idx, rep) in replacements {
                 cfa[idx] = rep;
+            }
+        }
+    }
+
+    /// Calibrate a row window `[src_y0 .. src_y0 + src_rows)` in place, fixing bad pixels
+    /// inside `[valid_y0 .. valid_y0 + valid_rows)`. When `src_y0 = valid_y0.saturating_sub(2)`
+    /// and `src_y0 + src_rows = (valid_y0 + valid_rows + 2).min(self.height)`, the calibrated
+    /// pixels in `[valid_y0 .. valid_y0 + valid_rows)` are bit-for-bit identical to
+    /// [`Self::calibrate_cfa`] on the full frame.
+    pub fn calibrate_cfa_rows(
+        &self,
+        cfa: &mut [f32],
+        src_y0: usize,
+        src_rows: usize,
+        valid_y0: usize,
+        valid_rows: usize,
+    ) {
+        let w = self.width;
+        let h = self.height;
+        let off = src_y0 * w;
+        let len = src_rows * w;
+        debug_assert_eq!(cfa.len(), len);
+
+        if let Some(ref d) = self.dark {
+            for (v, &dv) in cfa.iter_mut().zip(&d[off..off + len]) {
+                *v = (*v - dv).max(0.0);
+            }
+        } else if let Some(ref b) = self.bias {
+            for (v, &bv) in cfa.iter_mut().zip(&b[off..off + len]) {
+                *v = (*v - bv).max(0.0);
+            }
+        }
+        if let Some(ref fl) = self.flat_norm {
+            for (v, &fv) in cfa.iter_mut().zip(&fl[off..off + len]) {
+                *v /= fv;
+            }
+        }
+        if !self.bad_pixels.is_empty() && w >= 4 && h >= 4 && valid_rows > 0 {
+            let lo_idx = valid_y0 * w;
+            let hi_idx = (valid_y0 + valid_rows) * w;
+            let start = self.bad_pixels.partition_point(|&idx| idx < lo_idx);
+            let end = self.bad_pixels.partition_point(|&idx| idx < hi_idx);
+            if start < end {
+                let mut replacements = Vec::with_capacity(end - start);
+                for &idx in &self.bad_pixels[start..end] {
+                    let y = idx / w;
+                    let x = idx % w;
+                    let local = idx - off;
+                    let mut nb = [0.0f32; 4];
+                    let mut n = 0;
+                    if x >= 2 { nb[n] = cfa[local - 2]; n += 1; }
+                    if x + 2 < w { nb[n] = cfa[local + 2]; n += 1; }
+                    if y >= 2 { nb[n] = cfa[local - 2 * w]; n += 1; }
+                    if y + 2 < h { nb[n] = cfa[local + 2 * w]; n += 1; }
+                    let rep = median_f32(&mut nb[..n]);
+                    replacements.push((local, rep));
+                }
+                for (local, rep) in replacements {
+                    cfa[local] = rep;
+                }
             }
         }
     }

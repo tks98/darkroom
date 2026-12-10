@@ -315,6 +315,7 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         cc_sigma: 3.0,
         force_cpu: table.cpu,
         ram_budget_bytes: stack_ram_budget(),
+        overflow: stack_overflow(),
         mosaic: table.mosaic,
         focal: table.focal,
         pixel: table.pixel,
@@ -1072,6 +1073,17 @@ fn stack_ram_budget() -> usize {
         .filter(|g| g.is_finite() && *g >= 0.0)
         .map(|g| (g * 1e9) as usize)
         .unwrap_or(16_000_000_000)
+}
+
+/// How `stack` handles frames over the RAM budget: the platform's faster way, or
+/// DARKROOM_STACK_OVERFLOW = `tempfile` or `subs`.
+fn stack_overflow() -> crate::stack::Overflow {
+    use crate::stack::Overflow;
+    match std::env::var("DARKROOM_STACK_OVERFLOW").ok().as_deref().map(str::trim) {
+        Some("tempfile") => Overflow::TempFile,
+        Some("subs") => Overflow::ReadSubs,
+        _ => Overflow::for_platform(),
+    }
 }
 
 /// What decides the starless image: which StarNet program ran (kind and executable size and

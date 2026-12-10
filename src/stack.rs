@@ -3,12 +3,13 @@
 //! writes zero intermediate FITS files to disk.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Instant;
 
 use rayon::prelude::*;
 
 use crate::calib::{debayer_rcd_rows_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
-use crate::framestore::FrameStore;
+use crate::framestore::{FitsFrameSource, FrameStore};
 use crate::error::{Result, StageError};
 use crate::fits::{read_fits, write_rgb_f32_fits, FitsHeader};
 use crate::gpu::GpuStacker;
@@ -42,9 +43,36 @@ pub struct StackConfig {
     pub cc_sigma: f32,
     pub force_cpu: bool,
     pub ram_budget_bytes: usize,
+    /// How frames over the RAM budget reach the stacking pass.
+    pub overflow: Overflow,
     pub mosaic: bool,
     pub focal: f64,
     pub pixel: f64,
+}
+
+/// Where calibrated frames come from during stacking when they do not fit the RAM budget.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overflow {
+    /// Pass 1 writes them to a temporary f16 file next to the output, and stacking reads it
+    /// back. Fastest on a Mac: APFS writes the file at SSD speed, and the stacking pass then
+    /// only copies rows.
+    TempFile,
+    /// No temporary file: stacking reads row windows of the kept subs again and calibrates them
+    /// on the fly. Fastest on the Windows PC (and on a hard disk), where writing 24 GB doubled
+    /// the first pass.
+    ReadSubs,
+}
+
+impl Overflow {
+    /// The faster choice for this platform, measured on M31 (1,467 subs, 24 GB of frames):
+    /// 41 s against 65 s on an M1 Max, 54 s against 81 s on a Windows PC.
+    pub fn for_platform() -> Self {
+        if cfg!(target_os = "macos") {
+            Overflow::TempFile
+        } else {
+            Overflow::ReadSubs
+        }
+    }
 }
 
 pub struct StackSummary {
@@ -388,17 +416,28 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         calib.bad_pixels.len()
     ));
 
-    // Decide whether all calibrated f16 CFA frames fit in RAM budget (2 B/px)
+    // Decide whether all calibrated f16 CFA frames fit in RAM budget (2 B/px). When they do
+    // not, `cfg.overflow` says whether Pass 1 writes them to a temporary file or the stacking
+    // pass reads and calibrates the kept subs again (see [`Overflow`]).
     let per_frame_bytes = w * h * 2;
     let total_cfa_bytes = per_frame_bytes.saturating_mul(cfg.subs.len());
     let cache_in_ram = total_cfa_bytes <= cfg.ram_budget_bytes;
-    let cache_dir = cfg.out.parent().map(|p| p.to_path_buf()).unwrap_or_else(|| std::path::PathBuf::from("."));
-    let mut store = FrameStore::new(cfg.subs.len(), w, h, cache_in_ram, &cache_dir)?;
+    let calib = Arc::new(calib);
+    let cache_dir = cfg
+        .out
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| PathBuf::from("."));
+    let disk_store = if !cache_in_ram && cfg.overflow == Overflow::TempFile {
+        Some(FrameStore::new(cfg.subs.len(), w, h, false, &cache_dir)?)
+    } else {
+        None
+    };
+    let disk_ref = disk_store.as_ref();
 
-    // Pass 1: parallel read + calibrate + star detection (+ optional f16 CFA cache)
+    // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM)
     let t_p1 = Instant::now();
-    let store_ref = &store;
-    let pass1: Vec<Result<(FrameMetrics, Option<Vec<u16>>)>> = cfg
+    let pass1: Vec<Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)>> = cfg
         .subs
         .par_iter()
         .enumerate()
@@ -415,27 +454,53 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     h
                 )));
             }
+            let src = FitsFrameSource {
+                path: path.clone(),
+                data_offset: img.header.data_offset,
+                bitpix: img.header.bitpix,
+                bscale: img.header.bscale,
+                bzero: img.header.bzero,
+            };
             calib.calibrate_cfa(&mut img.data);
             let m = analyze_cfa(&img.data, w, h, bayer, 200);
-            let packed = pack_cfa_f16(&img.data);
             let cached = if cache_in_ram {
-                Some(packed)
+                Some(pack_cfa_f16(&img.data))
             } else {
-                store_ref.put_shared(slot, &packed)?;
+                if let Some(st) = disk_ref {
+                    st.put_shared(slot, &pack_cfa_f16(&img.data))?;
+                }
                 None
             };
-            Ok((m, cached))
+            Ok((m, cached, src))
         })
         .collect();
 
     let mut metrics = Vec::with_capacity(cfg.subs.len());
-    for (slot, res) in pass1.into_iter().enumerate() {
-        let (m, c) = res?;
-        metrics.push(m);
-        if let Some(c) = c {
-            store.put(slot, c)?;
+    let mut store = if let Some(st) = disk_store {
+        for res in pass1 {
+            let (m, _c, _src) = res?;
+            metrics.push(m);
         }
-    }
+        st
+    } else if cache_in_ram {
+        let mut st = FrameStore::new(cfg.subs.len(), w, h, true, &cache_dir)?;
+        for (slot, res) in pass1.into_iter().enumerate() {
+            let (m, c, _src) = res?;
+            metrics.push(m);
+            if let Some(c) = c {
+                st.put(slot, c)?;
+            }
+        }
+        st
+    } else {
+        let mut sources = Vec::with_capacity(cfg.subs.len());
+        for res in pass1 {
+            let (m, _c, src) = res?;
+            metrics.push(m);
+            sources.push(src);
+        }
+        FrameStore::new_fits_direct(sources, w, h, Arc::clone(&calib))
+    };
     compute_wfwhm(&mut metrics);
     let pass1_secs = t_p1.elapsed().as_secs_f64();
     log(&format!(
@@ -443,12 +508,18 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         pass1_secs,
         if cache_in_ram {
             format!("cached {:.2} GB f16 CFA in RAM", total_cfa_bytes as f64 / 1e9)
-        } else {
+        } else if cfg.overflow == Overflow::TempFile {
             format!(
                 "{:.2} GB f16 CFA over the {:.0} GB RAM budget: cached on disk in {}",
                 total_cfa_bytes as f64 / 1e9,
                 cfg.ram_budget_bytes as f64 / 1e9,
                 cache_dir.display()
+            )
+        } else {
+            format!(
+                "{:.2} GB f16 CFA over the {:.0} GB RAM budget: stacking reads the subs again, no temporary file",
+                total_cfa_bytes as f64 / 1e9,
+                cfg.ram_budget_bytes as f64 / 1e9,
             )
         }
     ));

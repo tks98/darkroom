@@ -161,7 +161,7 @@ To compare versions of the look before you choose, see [comparing variants](tuni
 
 ## Disk space and cleanup
 
-`stack` keeps no calibrated or registered frames in the work folder. It caches the calibrated frames in RAM, up to 16 GB (`DARKROOM_STACK_RAM_GB` changes that). If they do not fit, it writes a temporary file next to the output and deletes it when the stack ends. So the work folder holds only the stage outputs, the logs and the masters. The linear files (`stack.fit` through `denoised.fits`) are the largest. Keep them and `darkroom.toml`. Reprocessing from them is fast.
+`stack` keeps no calibrated or registered frames in the work folder. It caches the calibrated frames in RAM, up to 16 GB (`DARKROOM_STACK_RAM_GB` changes that). If they do not fit, on macOS it writes a temporary file next to the output and deletes it when the stack ends. On Windows and Linux it reads the subs again instead. So the work folder holds only the stage outputs, the logs and the masters. The linear files (`stack.fit` through `denoised.fits`) are the largest. Keep them and `darkroom.toml`. Reprocessing from them is fast.
 
 ## Sharing results
 

@@ -1,39 +1,70 @@
-//! Calibrated f16 CFA frames, held in RAM when they fit the budget, otherwise in a scratch
-//! file next to the output that is read back a row window at a time.
+//! Calibrated f16 CFA frames, held in RAM when they fit the budget. Otherwise they come from
+//! a scratch file that Pass 1 writes, or straight from the original FITS files (with
+//! on-demand row-window calibration), whichever is faster on the platform
+//! (see `stack::Overflow`). Both disk backings keep a per-frame read-ahead cache.
 //!
 //! Stacking walks the output in strips, and with many frames a strip is only a few rows tall,
-//! while each frame's source window for it is tens of rows. Read straight from disk, that read
-//! the whole file several times over in small pieces, which was slow on Windows and hopeless on
-//! a hard disk. So the disk backing keeps, per frame, a block of rows read ahead in one piece
-//! (about [`FrameStore::set_read_budget`] bytes across all kept frames), and serves the strips
-//! from it: the file is then read about once, in large sequential pieces.
+//! while each frame's source window for it is tens of rows. Reading straight from disk strip
+//! by strip would re-read each file several times in small pieces. So both disk backings keep,
+//! per frame, a block of rows read ahead in one piece (about [`FrameStore::set_read_budget`]
+//! bytes across all kept frames) and serve strips from it: each file is read about once, in
+//! large sequential pieces.
 //!
-//! The stacker only ever needs, for one output strip, the few hundred source rows each frame
-//! maps onto it, so nothing has to hold every frame at once: not RAM, and not the GPU (which on
-//! Apple silicon shares RAM; uploading 20 GB of frames there made allocations fail without an
-//! error and produced a blank stack).
+//! With [`FrameStore::new_fits_direct`], sessions that exceed the RAM budget write no
+//! temporary file at all: Pass 1 only reads and measures the subs, and Pass 2 reads
+//! row windows directly from the kept original FITS files, calibrates them on the fly (with a
+//! ±2-row margin so hot/cold pixel replacement is bit-for-bit identical to full-frame
+//! calibration), and packs them into the read-ahead window.
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
+use crate::calib::{f32_to_f16, CalibrationContext};
 use crate::error::{Result, StageError};
+use crate::fits::read_fits_rows;
+
+/// Metadata needed to read a row range directly from an original uncompressed FITS sub.
+#[derive(Debug, Clone)]
+pub struct FitsFrameSource {
+    pub path: PathBuf,
+    pub data_offset: u64,
+    pub bitpix: i32,
+    pub bscale: f64,
+    pub bzero: f64,
+}
 
 enum Backing {
     Ram(Vec<Option<Vec<u16>>>),
-    Disk { file: File, path: PathBuf, windows: Vec<Mutex<Window>> },
+    Disk {
+        file: File,
+        path: PathBuf,
+        windows: Vec<Mutex<Window>>,
+    },
+    FitsDirect {
+        sources: Vec<FitsFrameSource>,
+        calib: Arc<CalibrationContext>,
+        windows: Vec<Mutex<Window>>,
+    },
 }
 
-/// Rows `[y0, y0 + rows)` of one frame, read from the scratch file in one piece.
+/// Rows `[y0, y0 + rows)` of one frame, read from disk in one piece.
 #[derive(Default)]
 struct Window {
     y0: usize,
     rows: usize,
     data: Vec<u16>,
+    /// Reusable scratch buffers for `FitsDirect` refills (avoids per-refill heap churn).
+    raw_scratch: Vec<u8>,
+    f32_scratch: Vec<f32>,
 }
 
 /// Bytes of read-ahead rows held across all kept frames unless set otherwise.
 const DEFAULT_READ_BUDGET: u64 = 2_000_000_000;
+
+/// Extra rows above/below a `FitsDirect` read-ahead window so bad-pixel replacement (±2 rows)
+/// sees the exact same calibrated neighbors as full-frame calibration.
+const CALIB_MARGIN: usize = 2;
 
 pub struct FrameStore {
     backing: Backing,
@@ -41,7 +72,7 @@ pub struct FrameStore {
     pub height: usize,
     /// Store slot of each frame in use, in stacking order (set by [`FrameStore::keep`]).
     order: Vec<usize>,
-    /// Bytes of read-ahead rows across all kept frames (disk backing only).
+    /// Bytes of read-ahead rows across all kept frames (disk / FitsDirect backings).
     read_budget: u64,
 }
 
@@ -68,12 +99,44 @@ impl FrameStore {
                     bytes as f64 / 1e9
                 ))
             })?;
-            Backing::Disk { file, path, windows: (0..n).map(|_| Mutex::new(Window::default())).collect() }
+            Backing::Disk {
+                file,
+                path,
+                windows: (0..n).map(|_| Mutex::new(Window::default())).collect(),
+            }
         };
-        Ok(Self { backing, width, height, order: (0..n).collect(), read_budget: DEFAULT_READ_BUDGET })
+        Ok(Self {
+            backing,
+            width,
+            height,
+            order: (0..n).collect(),
+            read_budget: DEFAULT_READ_BUDGET,
+        })
     }
 
-    /// Bytes of rows the disk backing may hold read ahead, across all kept frames.
+    /// Stream directly from the original FITS files with on-demand row-window calibration
+    /// and a per-frame read-ahead cache. Writes zero temporary files to disk.
+    pub fn new_fits_direct(
+        sources: Vec<FitsFrameSource>,
+        width: usize,
+        height: usize,
+        calib: Arc<CalibrationContext>,
+    ) -> Self {
+        let n = sources.len();
+        Self {
+            backing: Backing::FitsDirect {
+                sources,
+                calib,
+                windows: (0..n).map(|_| Mutex::new(Window::default())).collect(),
+            },
+            width,
+            height,
+            order: (0..n).collect(),
+            read_budget: DEFAULT_READ_BUDGET,
+        }
+    }
+
+    /// Bytes of rows the disk/FitsDirect backing may hold read ahead, across all kept frames.
     pub fn set_read_budget(&mut self, bytes: u64) {
         self.read_budget = bytes;
     }
@@ -103,33 +166,44 @@ impl FrameStore {
                 v[slot] = Some(data);
                 Ok(())
             }
-            Backing::Disk { file, .. } => write_at(file, bytemuck::cast_slice(&data), slot_offset(slot, data.len())),
+            Backing::Disk { file, .. } => {
+                write_at(file, bytemuck::cast_slice(&data), slot_offset(slot, data.len()))
+            }
+            Backing::FitsDirect { .. } => {
+                Err(StageError::new("stack cache: put on a FitsDirect backing"))
+            }
         }
     }
 
     /// Write slot `slot` through a shared reference (disk backing only; used from rayon).
     pub fn put_shared(&self, slot: usize, data: &[u16]) -> Result<()> {
         match &self.backing {
-            Backing::Disk { file, .. } => write_at(file, bytemuck::cast_slice(data), slot_offset(slot, data.len())),
-            Backing::Ram(_) => Err(StageError::new("stack cache: put_shared on the RAM backing")),
+            Backing::Disk { file, .. } => {
+                write_at(file, bytemuck::cast_slice(data), slot_offset(slot, data.len()))
+            }
+            Backing::Ram(_) | Backing::FitsDirect { .. } => {
+                Err(StageError::new("stack cache: put_shared only supported on disk backing"))
+            }
         }
     }
 
     /// Keep only these slots, in this order; frames are then addressed 0..len().
     pub fn keep(&mut self, slots: &[usize]) {
-        if let Backing::Disk { windows, .. } = &mut self.backing {
-            for w in windows.iter_mut() {
-                *w.get_mut().unwrap_or_else(|e| e.into_inner()) = Window::default();
+        match &mut self.backing {
+            Backing::Disk { windows, .. } | Backing::FitsDirect { windows, .. } => {
+                for w in windows.iter_mut() {
+                    *w.get_mut().unwrap_or_else(|e| e.into_inner()) = Window::default();
+                }
             }
-        }
-        if let Backing::Ram(v) = &mut self.backing {
-            let mut keep = vec![false; v.len()];
-            for &s in slots {
-                keep[s] = true;
-            }
-            for (i, f) in v.iter_mut().enumerate() {
-                if !keep[i] {
-                    *f = None; // free RAM held by frames that were not kept
+            Backing::Ram(v) => {
+                let mut keep = vec![false; v.len()];
+                for &s in slots {
+                    keep[s] = true;
+                }
+                for (i, f) in v.iter_mut().enumerate() {
+                    if !keep[i] {
+                        *f = None; // free RAM held by frames that were not kept
+                    }
                 }
             }
         }
@@ -144,25 +218,34 @@ impl FrameStore {
         self.order.is_empty()
     }
 
-    /// Rows `[y0 .. y0 + rows)` of frame `i` (an index into the kept frames).
-    pub fn read_rows(&self, i: usize, y0: usize, rows: usize) -> Result<Vec<u16>> {
+    /// Copy rows `[y0 .. y0 + rows)` of kept frame `i` directly into `dst` (`rows * width` u16s).
+    pub fn read_rows_into(&self, i: usize, y0: usize, rows: usize, dst: &mut [u16]) -> Result<()> {
         let slot = self.order[i];
+        let npix = rows * self.width;
+        if dst.len() != npix {
+            return Err(StageError::new("stack cache: destination slice size mismatch"));
+        }
         let (a, b) = (y0 * self.width, (y0 + rows) * self.width);
         if b > self.frame_px() {
             return Err(StageError::new("stack cache: rows outside the frame"));
         }
         match &self.backing {
-            Backing::Ram(v) => v[slot]
-                .as_ref()
-                .map(|f| f[a..b].to_vec())
-                .ok_or_else(|| StageError::new("stack cache: frame was dropped")),
+            Backing::Ram(v) => {
+                let f = v[slot]
+                    .as_ref()
+                    .ok_or_else(|| StageError::new("stack cache: frame was dropped"))?;
+                dst.copy_from_slice(&f[a..b]);
+                Ok(())
+            }
             Backing::Disk { file, windows, .. } => {
                 let mut win = windows[slot].lock().unwrap_or_else(|e| e.into_inner());
                 if y0 < win.y0 || y0 + rows > win.y0 + win.rows {
-                    // Refill: read ahead in the direction the strips move. Strips go down the
-                    // output; a frame turned upside down walks its rows upwards instead.
                     let n = self.read_ahead_rows(rows);
-                    let start = if win.rows > 0 && y0 < win.y0 { (y0 + rows).saturating_sub(n) } else { y0.min(self.height - n) };
+                    let start = if win.rows > 0 && y0 < win.y0 {
+                        (y0 + rows).saturating_sub(n)
+                    } else {
+                        y0.min(self.height - n)
+                    };
                     win.data.resize(n * self.width, 0);
                     read_at(
                         file,
@@ -173,9 +256,71 @@ impl FrameStore {
                     win.rows = n;
                 }
                 let off = (y0 - win.y0) * self.width;
-                Ok(win.data[off..off + rows * self.width].to_vec())
+                dst.copy_from_slice(&win.data[off..off + npix]);
+                Ok(())
+            }
+            Backing::FitsDirect {
+                sources,
+                calib,
+                windows,
+            } => {
+                let mut win = windows[slot].lock().unwrap_or_else(|e| e.into_inner());
+                if y0 < win.y0 || y0 + rows > win.y0 + win.rows {
+                    let n = self.read_ahead_rows(rows);
+                    let start = if win.rows > 0 && y0 < win.y0 {
+                        (y0 + rows).saturating_sub(n)
+                    } else {
+                        y0.min(self.height - n)
+                    };
+                    let src_y0 = start.saturating_sub(CALIB_MARGIN);
+                    let src_y1 = (start + n + CALIB_MARGIN).min(self.height);
+                    let src_rows = src_y1 - src_y0;
+
+                    let src = &sources[slot];
+                    let Window {
+                        data,
+                        raw_scratch,
+                        f32_scratch,
+                        ..
+                    } = &mut *win;
+                    f32_scratch.resize(src_rows * self.width, 0.0);
+                    read_fits_rows(
+                        &src.path,
+                        src.data_offset,
+                        src.bitpix,
+                        src.bscale,
+                        src.bzero,
+                        self.width,
+                        src_y0,
+                        src_rows,
+                        raw_scratch,
+                        f32_scratch,
+                    )?;
+                    calib.calibrate_cfa_rows(f32_scratch, src_y0, src_rows, start, n);
+
+                    data.resize(n * self.width, 0);
+                    let valid_off = (start - src_y0) * self.width;
+                    for (d, &v) in data
+                        .iter_mut()
+                        .zip(&f32_scratch[valid_off..valid_off + n * self.width])
+                    {
+                        *d = f32_to_f16(v);
+                    }
+                    win.y0 = start;
+                    win.rows = n;
+                }
+                let off = (y0 - win.y0) * self.width;
+                dst.copy_from_slice(&win.data[off..off + npix]);
+                Ok(())
             }
         }
+    }
+
+    /// Rows `[y0 .. y0 + rows)` of frame `i` (an index into the kept frames).
+    pub fn read_rows(&self, i: usize, y0: usize, rows: usize) -> Result<Vec<u16>> {
+        let mut out = vec![0u16; rows * self.width];
+        self.read_rows_into(i, y0, rows, &mut out)?;
+        Ok(out)
     }
 }
 
@@ -194,20 +339,24 @@ fn slot_offset(slot: usize, frame_px: usize) -> u64 {
 #[cfg(unix)]
 fn write_at(file: &File, buf: &[u8], off: u64) -> Result<()> {
     use std::os::unix::fs::FileExt;
-    file.write_all_at(buf, off).map_err(|e| StageError::new(format!("stack cache write failed: {e}")))
+    file.write_all_at(buf, off)
+        .map_err(|e| StageError::new(format!("stack cache write failed: {e}")))
 }
 
 #[cfg(unix)]
 fn read_at(file: &File, buf: &mut [u8], off: u64) -> Result<()> {
     use std::os::unix::fs::FileExt;
-    file.read_exact_at(buf, off).map_err(|e| StageError::new(format!("stack cache read failed: {e}")))
+    file.read_exact_at(buf, off)
+        .map_err(|e| StageError::new(format!("stack cache read failed: {e}")))
 }
 
 #[cfg(windows)]
 fn write_at(file: &File, mut buf: &[u8], mut off: u64) -> Result<()> {
     use std::os::windows::fs::FileExt;
     while !buf.is_empty() {
-        let n = file.seek_write(buf, off).map_err(|e| StageError::new(format!("stack cache write failed: {e}")))?;
+        let n = file
+            .seek_write(buf, off)
+            .map_err(|e| StageError::new(format!("stack cache write failed: {e}")))?;
         if n == 0 {
             return Err(StageError::new("stack cache write failed: wrote 0 bytes"));
         }
@@ -221,9 +370,13 @@ fn write_at(file: &File, mut buf: &[u8], mut off: u64) -> Result<()> {
 fn read_at(file: &File, mut buf: &mut [u8], mut off: u64) -> Result<()> {
     use std::os::windows::fs::FileExt;
     while !buf.is_empty() {
-        let n = file.seek_read(buf, off).map_err(|e| StageError::new(format!("stack cache read failed: {e}")))?;
+        let n = file
+            .seek_read(buf, off)
+            .map_err(|e| StageError::new(format!("stack cache read failed: {e}")))?;
         if n == 0 {
-            return Err(StageError::new("stack cache read failed: unexpected end of file"));
+            return Err(StageError::new(
+                "stack cache read failed: unexpected end of file",
+            ));
         }
         buf = &mut buf[n..];
         off += n as u64;

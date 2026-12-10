@@ -90,7 +90,7 @@ A restack takes a long time, so decide before you add subs. [Re-running](usage.m
 
 ## The stack needs more disk space than expected
 
-`stack` keeps up to 16 GB of calibrated frames in RAM. When the frames are more than that, it writes a temporary file next to the output, and deletes it when the stack ends. On a drive that is nearly full, set `DARKROOM_STACK_RAM_GB` higher (if you have the RAM), or make room next to the output. A stack that is killed may leave the temporary file behind. You can delete it.
+`stack` keeps up to 16 GB of calibrated frames in RAM. When the frames are more than that, on macOS it writes a temporary file next to the output, and deletes it when the stack ends. (On Windows and Linux it reads the subs again instead, and `DARKROOM_STACK_OVERFLOW=subs` does the same on a Mac.) On a drive that is nearly full, set `DARKROOM_STACK_RAM_GB` higher (if you have the RAM), or make room next to the output. A stack that is killed may leave the temporary file behind. You can delete it.
 
 ## An unexpected error with a one-line message
 
