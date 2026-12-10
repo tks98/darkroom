@@ -240,11 +240,12 @@ the end.
   prints the sky level that it used as SP. This value should be a small number
   near the linear level of the sky (0.0023 on M31), not 0.
 - If `[stretch] balance` is not 1,1,1, look for a colour cast (teal, purple)
-  in the sky and the outer disk. Do this before you continue. A balance is a
-  gain on every pixel, and `[finish] neutral` only cancels the sky's colour,
-  so the balance also tints every star (a blue balance of 1.18 made 20% of
-  M31's bright stars blue). To change a galaxy's look, try more `[finish] sat`
-  on the calibrated colour first.
+  in the sky and the outer disk. Do this before you continue.
+- A balance multiplies every pixel. `[finish] neutral` removes only the
+  colour of the sky, so the balance also changes the colour of every star. On
+  M31, a blue balance of 1.18 made 20% of the bright stars blue. To change
+  the colour of a galaxy, first try a higher `[finish] sat` on the
+  calibrated colour.
 
 ### After `starnet`
 - Look at `starless.tif`. Look for blotches or holes where bright stars were.

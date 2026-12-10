@@ -76,7 +76,7 @@ An edge-preserving blur (He, Sun and Tang). It smooths within a region but follo
 
 ### HDR compression
 
-High-dynamic-range compression: lowering the large-scale brightness of a bright region while keeping or strengthening the detail inside it, so a nebula's centre shows structure instead of one flat shade. darkroom does it with `[finish] hdr`. Taking short exposures for the brightest part is the other way.
+High-dynamic-range compression. It lowers the large-scale brightness of a bright region and keeps or strengthens the detail inside it. A nebula's centre then shows structure, not one flat shade. darkroom does this with `[finish] hdr`. The other method is to take short exposures for the brightest part.
 
 ### HEALPix
 
@@ -132,7 +132,7 @@ The alignment of all subs to one reference frame before they are stacked. darkro
 
 ### SCNR
 
-Subtractive chromatic noise reduction: green above the mean of red and blue is taken out, to remove a green cast that one-shot-colour cameras often leave. darkroom does it with `[finish] green`.
+Subtractive chromatic noise reduction. It removes green that is above the mean of red and blue. One-shot-colour cameras often leave a green cast, and SCNR removes it. darkroom does it with `[finish] green`.
 
 ### SNR
 

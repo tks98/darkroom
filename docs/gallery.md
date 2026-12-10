@@ -33,7 +33,7 @@ core_white = 0.75              # yellow core -> cream
 
 The colour is SPCC's, with more saturation. The golden core and the bluer outer arms and star cloud NGC 206 are in the data. `yb` and `core_white` are cosmetic: they push yellow and blue apart inside the galaxy and take some colour out of the brightest part of the core.
 
-An earlier version of this image used `balance = "0.92,0.90,1.18"` and `blue_shift = 1` to make the disk blue-violet, like many popular processed M31 images. That tint also turned the stars blue, because `neutral` only cancels the sky's colour, not a gain on every pixel: 20% of the bright stars came out blue-dominant and 1% red. Without it, the stars keep the colours SPCC measured. The field stars toward M31 are still bluer than the galaxy, which is mostly old, red stars. See [tuning](tuning.md#colour-and-sharpening).
+An earlier version of this image used `balance = "0.92,0.90,1.18"` and `blue_shift = 1` to make the disk blue-violet, like many popular processed M31 images. The balance multiplies every pixel, and `neutral` only removes the sky's colour, so the stars turned blue too: 20% of the bright stars came out blue-dominant and 1% red. Without the tint, the stars keep the colours SPCC measured. They still look bluer than the galaxy, whose light comes mostly from old, red stars. See [tuning](tuning.md#colour-and-sharpening).
 
 The image also uses two denoise strengths, `[denoise] strength = 0.6` and `sky_strength = 0.9`, as described under [M42](#m42-the-orion-nebula). The galaxy and M110 come from the 0.6 version and the sky from the 0.9 version. The two are joined after the stretch through a brightness mask. (I first made these images by hand, before the setting existed.)
 

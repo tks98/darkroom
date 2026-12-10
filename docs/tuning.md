@@ -59,17 +59,17 @@ These `[stretch]` settings are worth varying for a galaxy. `stretch` overwrites 
 | `method = "ghs"` | generalised hyperbolic stretch around the sky level instead of arcsinh. Keeps a bright core from blowing out (`ghs_d` 4, `ghs_b` 12, `ghs_hp` 0.9, `ghs_sp` auto on M31) | not seen on M31. Compare against the asinh result before keeping it |
 | `balance = "R,G,B"` | multiplies the linear channels before the stretch. `"0.92,0.90,1.18"` gave M31 a blue-lavender outer disk | `"0.78,1,1.32"` gave a teal cast. `"0.88,0.86,1.26"` with higher `[finish] sat` and `yb` gave a hard purple edge at the galaxy mask |
 
-The `galaxy` look stays on `asinh` with `balance = "1,1,1"`. GHS with `balance = "0.92,0.90,1.18"` is the variant to try on a galaxy. [Configuration](configuration.md#stretch) has more on these settings.
+The `galaxy` look stays on `asinh` with `balance = "1,1,1"`. GHS is the variant to try on a galaxy. A `balance` also changes the colour of the stars (see [colour and sharpening](#colour-and-sharpening)). [Configuration](configuration.md#stretch) has more on these settings.
 
 ### A bright core with no structure: `hdr`
 
-`core` lowers a bright region through a blur of 12 pixels, so a large bright area such as the middle of M42 comes out as one flat shade. `hdr` works differently:
+`core` lowers a bright region through a blur of 12 pixels. A large bright area, such as the middle of M42, then shows as one flat shade. `hdr` works differently:
 
-1. It splits the starless layer's log brightness into a base and the detail on top of it. The base comes from a guided filter (He, Sun and Tang) with a radius of 30 pixels, which follows edges, so it leaves no halo where a bright region ends.
+1. It splits the starless layer's log brightness into a base and the detail on top of the base. A guided filter (He, Sun and Tang) with a radius of 30 pixels makes the base. The filter follows edges, so it leaves no halo where a bright region ends.
 2. Above 35% brightness, it compresses the base by `hdr` and strengthens the detail by up to 1 + 1.2 × `hdr`.
-3. Below 35% nothing changes. Colour ratios are kept, and the stars are taken off before and put back after, so they are not dimmed.
+3. Below 35% nothing changes. The colour ratios stay the same. `hdr` works on the starless layer only, so it does not dim the stars.
 
-On M42 the linear stack is not clipped in the nebula's centre (about 22 times the sky, no pixel near saturation), but the stretch had flattened it. `hdr = 0.5` brought out the folds of the bright gas around the Trapezium. At 0.7 red specks and grain show in the brightest gas. On M31, 0.3 gives the core a gradient instead of a white centre. The Trapezium stars themselves are still saturated in every 30 s sub, so they need short exposures.
+On M42 the linear stack is not clipped in the nebula's centre. The centre is about 22 times the sky, and no pixel is near saturation. The stretch made it flat. `hdr = 0.5` brought out the folds of the bright gas around the Trapezium. At 0.7 red specks and grain show in the brightest gas. On M31, 0.3 gives the core a gradient instead of a white centre. The Trapezium stars themselves are still saturated in every 30 s sub, so they need short exposures.
 
 ### A purple disk and a yellow core
 
@@ -110,7 +110,9 @@ With `sky_strength` above 0:
 
 - The `denoise` stage writes a second image, `denoised_sky.fits`, at that strength, from the same model run.
 - The `deconv` stage, when it is on, deconvolves that image too (`deconvolved_sky.fits`).
-- The `stretch` stage measures the curve on the `strength` image (the GHS sky point, the autostretch's shadow clip and midtone, and the saturation floor) and applies that same curve to the `sky_strength` image. Measured on itself, the cleaner sky image would get a harder stretch, so the faint glow around the target would be brighter in one version than the other and show as a lighter ring where the mask changes over. It then blends the two stretched images through a soft mask made from the sky version's brightness, blurred over 6 pixels. The sky comes from the `sky_strength` version, and the target and the bright stars come from the `strength` version. The change between them is smooth.
+- The `stretch` stage measures the curve on the `strength` image and applies that same curve to the `sky_strength` image. The curve includes the GHS sky point, the autostretch's shadow clip and midtone, and the saturation floor.
+- A curve measured on the cleaner sky image would stretch harder. The faint glow around the target would then be brighter in one version than in the other. The glow would show as a lighter ring where the mask changes from one version to the other.
+- The stage then blends the two stretched images through a soft mask made from the sky version's brightness, blurred over 6 pixels. The sky comes from the `sky_strength` version, and the target and the bright stars come from the `strength` version. The change between them is smooth.
 
 The result is the usual `stretched.tif`, `stretched.fit` and `stretched.jpg`, so StarNet and `finish` work as before. The stage also keeps `stretched_target.jpg`, `stretched_sky.jpg` and `stretched_mask.jpg` (white where the target version is used) for checking.
 

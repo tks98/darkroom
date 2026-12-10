@@ -27,7 +27,7 @@ Each section ends with what to check before you run the next stage. The images i
 
 It then registers the frames against the best reference frame, with a triangle match of the star patterns and a refinement of the fit. `keep_fwhm` and `keep_round` (90% by default) keep the sharpest and roundest frames. It warps each kept frame with a bicubic filter, normalises each channel to the reference, and stacks with winsorized sigma rejection (3 sigma). It weights each frame by its sharpness. The result is a 32-bit file.
 
-The calibrated frames are not written to the work folder. Up to 16 GB of them are cached in RAM (change this with `DARKROOM_STACK_RAM_GB`). Beyond that, on macOS they go to a temporary file next to the output, which darkroom deletes when the stack ends, so a large stack there needs free disk space next to the output. On Windows and Linux darkroom writes no file: the stacking pass reads the kept subs again and calibrates them as it goes. Each way was faster on its platform (see [benchmarks](benchmarks.md)). `DARKROOM_STACK_OVERFLOW=tempfile` or `subs` picks one. The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
+darkroom does not write the calibrated frames to the work folder. It keeps up to 16 GB of them in RAM (change this with `DARKROOM_STACK_RAM_GB`). Above that, on macOS, it writes the rest to a temporary file next to the output and deletes the file when the stack ends. A large stack on macOS therefore needs free disk space next to the output. On Windows and Linux darkroom writes no file: the stacking pass reads the kept subs again and calibrates them as it goes. Each way was faster on its platform (see [benchmarks](benchmarks.md)). `DARKROOM_STACK_OVERFLOW=tempfile` or `subs` picks one. The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
 
 ### What to check after stack
 
@@ -122,7 +122,7 @@ Open `starless.tif`. Look for blotches or holes where bright stars were. Also lo
 
 With stars removed, `finish` works on two layers:
 
-- The starless layer gets an optional HDR compression of its bright regions (`hdr`), then a black point (with an optional soft knee, `black_knee`), a midtone lift and saturation. Its brightest part is compressed (`core`). Inside the target only, it then gets a yellow and blue contrast push and sharpening.
+- The starless layer gets an optional HDR compression of its bright regions (`hdr`). Then it gets a black point (with an optional soft knee, `black_knee`), a midtone lift and saturation. `core` compresses its brightest part. Inside the target only, it then gets a yellow and blue contrast push and sharpening.
 - A gamma curve shrinks the star layer.
 
 `finish` combines the two layers with a screen blend, makes the sky neutral, and crops the result. When `blue_shift` and `core_white` are on, they then turn purple hues toward blue and remove colour from the brightest areas. `green`, when on, then takes out a green cast. [Configuration](configuration.md#finish) covers each setting with examples.

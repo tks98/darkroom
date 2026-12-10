@@ -12,7 +12,14 @@ To stack, process, tune or debug an image with darkroom, follow [skill/SKILL.md]
 
 If your agent loads skills from a folder, link `skill/` into that folder. Use `bash setup.sh --skill-dir <your agent's skills folder>`.
 
-[skills/](skills/README.md) holds general astrophotography editing skills: how to tune and measure an image, a lookup from symptom (such as haze around a galaxy) to cause and fix, background and noise, and stretch and contrast. They apply to any editing tool and name darkroom's settings where they exist.
+[skills/](skills/README.md) holds general astrophotography editing skills. They cover these topics:
+
+- how to tune and measure an image
+- a lookup from a symptom (such as haze around a galaxy) to its cause and fix
+- background and noise
+- stretch and contrast
+
+They apply to any editing tool. Where darkroom has a setting for a fix, they name it.
 
 ## Working on the code
 

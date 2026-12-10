@@ -17,7 +17,7 @@ bash setup.sh --skill-dir ~/.claude/skills --skill-dir path/to/other/agent/skill
 
 ## General editing skills
 
-`skills/` holds four more skills with general advice for editing deep-sky images, for any tool. They come from images processed with darkroom and from research on how other tools handle the same problems, and they name darkroom's setting where one exists:
+`skills/` holds four more skills with general advice for editing deep-sky images in any tool. The advice comes from images processed with darkroom and from research on other tools. Where darkroom has a setting for a fix, the skill names it:
 
 - `astro-tuning-method`: comparing variants, measuring the sky and a radial profile, and finding which stage caused a problem
 - `astro-artifact-diagnosis`: a lookup from a symptom (such as haze around a galaxy) to its cause, a check and a fix

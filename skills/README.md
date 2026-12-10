@@ -17,4 +17,4 @@ If your agent loads skills from a folder, link each skill folder into it, for ex
 for s in skills/astro-*; do ln -s "$PWD/$s" ~/.claude/skills/; done
 ```
 
-The worked examples use one data set unless they say otherwise: M81 and M82 from a ZWO Seestar S30 Pro, 30 s subs, a Bortle 6 sky and 1 h 46 min in total. Treat their numbers as an example, not as constants for other data.
+Unless an example says otherwise, it uses one data set: M81 and M82 from a ZWO Seestar S30 Pro. The data has 30 s subs from a Bortle 6 sky, 1 h 46 min in total. Use the numbers as examples. Other data needs other values.
