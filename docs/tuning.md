@@ -44,7 +44,8 @@ The tables below give each setting, its effect, and what too far looked like. Mo
 | `core` | lowers a near-white core, keeps its detail | flat, greyish core (0.4 on M31) |
 | `sharpen` | masked unsharp mask on the target | halos along dust lanes, grain |
 | `sharpen_radius` | 2 sharpens fine detail. Around 25 acts as local contrast and clears a hazy look (M31 with GHS: `sharpen` 0.8, radius 25) | `sharpen` 1.2 at radius 25 looked crunchy and grainy at 1:1 |
-| `black` | black point on the starless layer. Raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk |
+| `black` | black point on the starless layer. Raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk. With a hard clip, a high `black` leaves a hazy zone around a galaxy: add `black_knee` |
+| `black_knee` | a soft knee at the black point, so the sky darkens without a step around the target (M81: `black = 0.10`, `black_knee = 0.08`, sky about 11/255) | a wide knee lifts the darkest sky again |
 | `crop` | `"W:H"` (largest box of that shape centred on the brightest part of the target), or `"x,y,w,h"` | target touching the edge. Use `crop_center` if the centre is wrong |
 
 ### `stretch` settings
@@ -97,7 +98,7 @@ With `sky_strength` above 0:
 
 - The `denoise` stage writes a second image, `denoised_sky.fits`, at that strength, from the same model run.
 - The `deconv` stage, when it is on, deconvolves that image too (`deconvolved_sky.fits`).
-- The `stretch` stage stretches both images with the same settings, each as it would be stretched alone. It then blends the two stretched images through a soft mask made from the sky version's brightness, blurred over 6 pixels. The sky comes from the `sky_strength` version, and the target and the bright stars come from the `strength` version. The change between them is smooth.
+- The `stretch` stage measures the curve on the `strength` image (the GHS sky point, the autostretch's shadow clip and midtone, and the saturation floor) and applies that same curve to the `sky_strength` image. Measured on itself, the cleaner sky image would get a harder stretch, so the faint glow around the target would be brighter in one version than the other and show as a lighter ring where the mask changes over. It then blends the two stretched images through a soft mask made from the sky version's brightness, blurred over 6 pixels. The sky comes from the `sky_strength` version, and the target and the bright stars come from the `strength` version. The change between them is smooth.
 
 The result is the usual `stretched.tif`, `stretched.fit` and `stretched.jpg`, so StarNet and `finish` work as before. The stage also keeps `stretched_target.jpg`, `stretched_sky.jpg` and `stretched_mask.jpg` (white where the target version is used) for checking.
 

@@ -220,9 +220,15 @@ fn mtf_scalar(x: f64, m: f64) -> f64 {
 }
 
 pub fn apply_linked_autostretch(r: &mut [f32], g: &mut [f32], b: &mut [f32], shadows_clip: f64, target_bg: f64) {
+    let (c0, mid) = measure_linked_autostretch(r, g, b, shadows_clip, target_bg);
+    apply_autostretch_curve(r, g, b, c0, mid);
+}
+
+/// The shadow clip and midtone of the linked autostretch, measured on this image.
+pub fn measure_linked_autostretch(r: &[f32], g: &[f32], b: &[f32], shadows_clip: f64, target_bg: f64) -> (f64, f32) {
     let mut meds = [0.0f64; 3];
     let mut mads = [0.0f64; 3];
-    for (c, plane) in [&*r, &*g, &*b].iter().enumerate() {
+    for (c, plane) in [r, g, b].iter().enumerate() {
         let mut copy: Vec<f32> = plane.to_vec();
         let m = median_f32(&mut copy) as f64;
         let mut devs: Vec<f32> = plane.iter().map(|&v| (v - m as f32).abs()).collect();
@@ -240,6 +246,11 @@ pub fn apply_linked_autostretch(r: &mut [f32], g: &mut [f32], b: &mut [f32], sha
         .max(0.0);
     let m2 = (meds[0] + meds[1] + meds[2]) / 3.0 - c0;
     let mid = mtf_scalar(m2, target_bg) as f32;
+    (c0, mid)
+}
+
+/// Clip the shadows at `c0` and apply the midtone transfer `mid` to all three planes.
+pub fn apply_autostretch_curve(r: &mut [f32], g: &mut [f32], b: &mut [f32], c0: f64, mid: f32) {
     let c0f = c0 as f32;
     let inv_range = (1.0 / (1.0 - c0).max(1e-12)) as f32;
 
@@ -256,7 +267,13 @@ pub fn apply_saturation(r: &mut [f32], g: &mut [f32], b: &mut [f32], amount: f64
     if amount == 0.0 {
         return;
     }
-    let bg = if bg_factor > 0.0 {
+    let bg = saturation_floor(g, bg_factor);
+    apply_saturation_above(r, g, b, amount, bg);
+}
+
+/// The lightness below which `apply_saturation` leaves pixels alone (the sky), from green.
+pub fn saturation_floor(g: &[f32], bg_factor: f64) -> f32 {
+    if bg_factor > 0.0 {
         let mut gcopy = g.to_vec();
         let med = median_f32(&mut gcopy) as f64;
         let mean = g.iter().map(|&v| v as f64).sum::<f64>() / g.len().max(1) as f64;
@@ -264,7 +281,11 @@ pub fn apply_saturation(r: &mut [f32], g: &mut [f32], b: &mut [f32], amount: f64
         ((med + var.sqrt()) * bg_factor) as f32
     } else {
         0.0
-    };
+    }
+}
+
+/// HSL saturation boost on pixels lighter than `bg`.
+pub fn apply_saturation_above(r: &mut [f32], g: &mut [f32], b: &mut [f32], amount: f64, bg: f32) {
     let mult = (1.0 + amount) as f32;
     r.par_iter_mut()
         .zip(g.par_iter_mut())
@@ -322,13 +343,28 @@ pub struct StretchParams {
     pub balance: String,
 }
 
+/// Every value the stretch measures on the image. Reusing one `Curve` maps the same linear
+/// value to the same display value in two images, whatever their noise.
+#[derive(Debug, Clone, Copy)]
+pub struct Curve {
+    ghs_sp: f64,
+    clip: f64,
+    mid: f32,
+    sat_floor: f32,
+}
+
+type Stretched = (usize, usize, Vec<f32>, Vec<f32>, Vec<f32>, bool, crate::fits::FitsHeader, Curve);
+
+/// Stretch `src` and write `<output>.fit/.tif/.jpg`. With `fixed`, apply that curve instead
+/// of measuring one on this image.
 fn stretch_one<F: FnMut(&str)>(
     src: &Path,
     work: &Path,
     output: &str,
     p: &StretchParams,
+    fixed: Option<&Curve>,
     mut log: F,
-) -> Result<(usize, usize, Vec<f32>, Vec<f32>, Vec<f32>, bool, crate::fits::FitsHeader)> {
+) -> Result<Stretched> {
     let t0 = Instant::now();
     let bal = parse_balance(&p.balance)?;
     let img = read_fits(src)?;
@@ -353,28 +389,34 @@ fn stretch_one<F: FnMut(&str)>(
         b.par_iter_mut().for_each(|v| *v = (*v * bb).clamp(0.0, 1.0));
     }
 
+    let mut ghs_sp = 0.0;
     if p.method == "ghs" {
-        let sp = match p.ghs_sp {
-            AutoNum::Auto => {
-                let s = sky_level_planes(&r, &g, &b, w, h, [1.0, 1.0, 1.0])?;
-                if !(0.0..=p.ghs_hp).contains(&s) {
-                    return Err(StageError::new(format!(
-                        "the sky level of {} is {s:.4}, outside 0 to [stretch] ghs_hp ({})",
-                        src.file_name().unwrap_or_default().to_string_lossy(),
-                        p.ghs_hp
-                    )));
+        let sp = if let Some(c) = fixed {
+            c.ghs_sp
+        } else {
+            match p.ghs_sp {
+                AutoNum::Auto => {
+                    let s = sky_level_planes(&r, &g, &b, w, h, [1.0, 1.0, 1.0])?;
+                    if !(0.0..=p.ghs_hp).contains(&s) {
+                        return Err(StageError::new(format!(
+                            "the sky level of {} is {s:.4}, outside 0 to [stretch] ghs_hp ({})",
+                            src.file_name().unwrap_or_default().to_string_lossy(),
+                            p.ghs_hp
+                        )));
+                    }
+                    log(&format!(
+                        "[darkroom] ghs SP = {s:.6} (auto: sky median of {})",
+                        src.file_name().unwrap_or_default().to_string_lossy()
+                    ));
+                    s
                 }
-                log(&format!(
-                    "[darkroom] ghs SP = {s:.6} (auto: sky median of {})",
-                    src.file_name().unwrap_or_default().to_string_lossy()
-                ));
-                s
-            }
-            AutoNum::Num(s) => {
-                log(&format!("[darkroom] ghs SP = {s} (set)"));
-                s
-            }
+                AutoNum::Num(s) => {
+                    log(&format!("[darkroom] ghs SP = {s} (set)"));
+                    s
+                }
+                }
         };
+        ghs_sp = sp;
         apply_ght_human(&mut r, &mut g, &mut b, p.ghs_d, p.ghs_b, sp, p.ghs_hp);
     } else if p.method == "asinh" {
         apply_asinh_human(&mut r, &mut g, &mut b, p.asinh);
@@ -385,10 +427,19 @@ fn stretch_one<F: FnMut(&str)>(
         )));
     }
 
-    apply_linked_autostretch(&mut r, &mut g, &mut b, p.shadows, p.target_bg);
+    let (clip, mid) = match fixed {
+        Some(c) => (c.clip, c.mid),
+        None => measure_linked_autostretch(&r, &g, &b, p.shadows, p.target_bg),
+    };
+    apply_autostretch_curve(&mut r, &mut g, &mut b, clip, mid);
+    let sat_floor = match fixed {
+        Some(c) => c.sat_floor,
+        None => saturation_floor(&g, 1.5),
+    };
     if p.sat != 0.0 {
-        apply_saturation(&mut r, &mut g, &mut b, p.sat, 1.5);
+        apply_saturation_above(&mut r, &mut g, &mut b, p.sat, sat_floor);
     }
+    let curve = Curve { ghs_sp, clip, mid, sat_floor };
     check_finite(&r, "stretch")?;
     check_finite(&g, "stretch")?;
     check_finite(&b, "stretch")?;
@@ -419,7 +470,7 @@ fn stretch_one<F: FnMut(&str)>(
         p.method,
         t0.elapsed().as_secs_f64()
     ));
-    Ok((w, h, r, g, b, top_down, hdr))
+    Ok((w, h, r, g, b, top_down, hdr, curve))
 }
 
 pub fn sky_blend_mask(sky_disp: &RgbImage) -> Vec<f32> {
@@ -454,14 +505,17 @@ pub fn run_stretch<F: FnMut(&str)>(
     mut log: F,
 ) -> Result<()> {
     let Some(sky_path) = sky_src else {
-        stretch_one(src, work, "stretched", p, &mut log)?;
+        stretch_one(src, work, "stretched", p, None, &mut log)?;
         return Ok(());
     };
 
-    let (w, h, tr, tg, tb, top_down, mut hdr) =
-        stretch_one(src, work, "stretched_target", p, &mut log)?;
-    let (sw, sh, sr, sg, sb, _, _) =
-        stretch_one(sky_path, work, "stretched_sky", p, &mut log)?;
+    // The sky version gets the target's curve. Measured on itself, the cleaner sky would get a
+    // harder stretch, and the faint glow around the target would differ between the two
+    // versions, leaving a lighter ring where the mask hands over from one to the other.
+    let (w, h, tr, tg, tb, top_down, mut hdr, curve) =
+        stretch_one(src, work, "stretched_target", p, None, &mut log)?;
+    let (sw, sh, sr, sg, sb, _, _, _) =
+        stretch_one(sky_path, work, "stretched_sky", p, Some(&curve), &mut log)?;
     if (w, h) != (sw, sh) {
         return Err(StageError::new(format!(
             "stretch: target ({w}x{h}) and sky ({sw}x{sh}) sizes do not match"

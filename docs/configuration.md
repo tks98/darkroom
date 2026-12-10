@@ -204,6 +204,7 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `sharpen` | 0.8 | sharpening of the target |
 | `sharpen_radius` | 2.0 | sharpening radius in pixels |
 | `black` | 0.02 | black point |
+| `black_knee` | 0 (hard clip) | width of a soft knee at the black point: values just below `black` are compressed toward 0 instead of cut, so faint glow around the target fades into the sky without a step. 0.08 with `black = 0.10` on M81 |
 | `erode` | 0 | erosion passes on the star layer |
 | `neutral` | true | make the sky colour neutral |
 | `crop` | `none` | `none`, pixels `"x,y,w,h"`, or a shape like `"2:3"` |
@@ -239,6 +240,7 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `[finish] gamma` and `sharpen_radius`: above 0
   - `mid`: between 0 and 1
   - `black`: from 0 to below 1
+  - `black_knee`: from 0 to 0.5
   - `sat`, `yb` and `sharpen`: at least 0
   - `core`, `star_strength`, `blue_shift` and `core_white`: from 0 to 1
   - `erode`: a whole number of at least 0

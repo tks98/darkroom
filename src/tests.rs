@@ -699,3 +699,23 @@ fn test_calibrate_cfa_rows_and_fits_direct_match_full_frame() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_black_point_knee() {
+    use crate::finish::BlackPoint;
+    // Without a knee it is the plain clip.
+    let hard = BlackPoint::new(0.1, 0.0);
+    assert_eq!(hard.apply(0.05), 0.0);
+    assert!((hard.apply(0.55) - 0.5).abs() < 1e-6);
+    // With a knee: ends fixed, monotonic, and nothing just below the black point is cut to 0.
+    let soft = BlackPoint::new(0.1, 0.08);
+    assert!(soft.apply(0.0).abs() < 1e-6);
+    assert!((soft.apply(1.0) - 1.0).abs() < 1e-6);
+    assert!(soft.apply(0.09) > 0.0);
+    let mut prev = -1.0f32;
+    for i in 0..=1000 {
+        let y = soft.apply(i as f32 / 1000.0);
+        assert!(y >= prev);
+        prev = y;
+    }
+}

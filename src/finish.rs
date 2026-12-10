@@ -22,6 +22,8 @@ pub struct FinishParams {
     pub sharpen: f64,
     pub sharpen_radius: f64,
     pub black: f64,
+    /// Width of a soft knee at `black` (0 = hard clip).
+    pub black_knee: f64,
     pub erode: usize,
     pub neutral: bool,
     pub crop: CropSpec,
@@ -44,6 +46,7 @@ impl Default for FinishParams {
             sharpen: 0.8,
             sharpen_radius: 2.0,
             black: 0.02,
+            black_knee: 0.0,
             erode: 0,
             neutral: true,
             crop: CropSpec::None,
@@ -53,6 +56,39 @@ impl Default for FinishParams {
             blue_shift: 0.0,
             core_white: 0.0,
         }
+    }
+}
+
+/// Black point with an optional soft knee. With `knee` = 0 it is the plain clip
+/// (x - b) / (1 - b). With a knee of width w it uses g(x) = ((x - b) + sqrt((x - b)^2 + w^2)) / 2,
+/// rescaled so 0 stays 0 and 1 stays 1: values well below `b` are compressed toward 0 instead
+/// of cut, so faint glow around a target fades into the sky without a step.
+#[derive(Debug, Clone, Copy)]
+pub struct BlackPoint {
+    b: f32,
+    w2: f32,
+    g0: f32,
+    inv: f32,
+}
+
+impl BlackPoint {
+    pub fn new(b: f32, knee: f32) -> Self {
+        let w2 = knee * knee;
+        let g = |x: f32| 0.5 * ((x - b) + ((x - b) * (x - b) + w2).sqrt());
+        let g0 = g(0.0);
+        let inv = 1.0 / (g(1.0) - g0).max(1e-12);
+        Self { b, w2, g0, inv }
+    }
+
+    #[inline]
+    pub fn apply(&self, x: f32) -> f32 {
+        if self.w2 == 0.0 {
+            // The plain clip, computed exactly as before the knee existed.
+            return ((x - self.b) * (1.0 / (1.0 - self.b))).clamp(0.0, 1.0);
+        }
+        let d = x - self.b;
+        let g = 0.5 * (d + (d * d + self.w2).sqrt());
+        ((g - self.g0) * self.inv).clamp(0.0, 1.0)
     }
 }
 
@@ -292,8 +328,7 @@ pub fn run_finish<F: FnMut(&str)>(
     let h = orig.height;
     let npix = w * h;
 
-    let black = p.black as f32;
-    let inv_black = 1.0 / (1.0 - black);
+    let black_point = BlackPoint::new(p.black as f32, p.black_knee as f32);
     let mid = p.mid as f32;
     let sat = p.sat as f32;
 
@@ -302,9 +337,9 @@ pub fn run_finish<F: FnMut(&str)>(
         g.par_chunks_mut(3)
             .zip(src.par_chunks(3))
             .for_each(|(dst, s)| {
-                let r = mtf(mid, ((s[0] - black) * inv_black).clamp(0.0, 1.0));
-                let gv = mtf(mid, ((s[1] - black) * inv_black).clamp(0.0, 1.0));
-                let b = mtf(mid, ((s[2] - black) * inv_black).clamp(0.0, 1.0));
+                let r = mtf(mid, black_point.apply(s[0]));
+                let gv = mtf(mid, black_point.apply(s[1]));
+                let b = mtf(mid, black_point.apply(s[2]));
                 let l = (r + gv + b) * (1.0 / 3.0);
                 dst[0] = (l + (r - l) * sat).clamp(0.0, 1.0);
                 dst[1] = (l + (gv - l) * sat).clamp(0.0, 1.0);

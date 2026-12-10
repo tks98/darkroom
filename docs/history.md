@@ -226,3 +226,13 @@ I rewrote darkroom as one Rust program, on the branch `rust-v2`. It no longer ne
 The skip records moved to `<work>/logs/<stage>.params.json`, and every stage has algorithm version 2. A work directory made by the Python version therefore reruns every stage.
 
 I have not compared the Rust output with the Python output pixel by pixel. The two will differ, because the stacker, the plate solver, SPCC and the stretch are new code. Treat any image from the Python version as a different process, and look at the Rust result stage by stage.
+
+## One curve for the sky blend, and a soft black point
+
+On two nights of M81 with `sky_strength = 1.0` and `black = 0.10`, the sky was darker but each galaxy sat in a hazy zone with an edge. Going outward from M81, the finished image held a plateau of about 15/255 out to 420 px and then dropped to 7. Without the sky blend, the same range fell only from 23 to 21.
+
+The cause was in `stretch`. It measured a curve on each of the two denoised images (GHS's sky point, the autostretch's shadow clip and midtone, and the saturation floor). The cleaner sky image got a harder stretch, so the faint glow around the galaxy was brighter in one version than in the other, and the mask's hand-over showed as a ring. `stretch` now measures the curve on the `strength` image and applies it to both. A blend before the stretch is still not the answer, for the reason above.
+
+The hard black point made it worse: it cut the sky to near black but lifted the galaxy's faint glow above it. `[finish] black_knee` adds a soft knee, so values just below `black` are compressed instead of cut. With the shared curve and `black_knee = 0.08`, the profile fell smoothly from 13 to 11, and the sky noise dropped from 9.1 to 1.1. The faintest outer arms got a little softer, because they sit where the mask hands over.
+
+`stretch` is now algorithm version 3, so existing work directories rerun it once. Without `sky_strength` its output is unchanged, byte for byte. `black_knee` defaults to 0, which is the old hard clip.
