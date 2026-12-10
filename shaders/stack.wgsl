@@ -1,22 +1,25 @@
 // Cross-platform WebGPU (WGSL) compute shaders for darkroom stacking:
-//   1. rcd_green_band:        2-pass RCD directional green reconstruction on a source band
-//   2. rcd_chroma_band:       2-pass RCD directional color-difference (R-G, B-G) interpolation
-//   3. warp_rgb_frame:        Clamped Catmull-Rom bicubic (or bilinear) homography warp + add+scale norm
-//   4. winsorized_stack_strip: Weighted Winsorized sigma-clipped stacking in full 32-bit float
+//   1. rcd_debayer_batch:      Fused 2-pass RCD debayering in threadgroup shared memory
+//                              (16x16 workgroup, 22x22 CFA + 18x18 green tile), batched in 3D,
+//                              writing f16-packed RGB (8 B/px).
+//   2. warp_rgb_batch:         Batched 3D clamped Catmull-Rom bicubic (or bilinear) homography
+//                              warp + add+scale norm, writing f16-packed SIMDgroup-tiled AoSoA
+//                              strip_all (8 B/px, 32-pixel tiles for L2-resident stacking).
+//   3. winsorized_stack_strip: Weighted Winsorized sigma-clipped stacking in full 32-bit float
+//                              over L2-cache-resident 32-pixel tiles.
 //
-// Input CFA frames are stored as IEEE 754 f16 packed 2-per-u32 (2 B/px) and unpacked via
-// standard WGSL `unpack2x16float`, requiring zero optional GPU shader extensions across
-// Metal (macOS), DirectX 12 (Windows), and Vulkan (Windows/Linux).
+// Uses standard WGSL `pack2x16float` / `unpack2x16float` (zero optional shader extensions across
+// Metal on macOS, DirectX 12 on Windows, and Vulkan on Windows/Linux).
 
 struct DebayerParams {
     src_w: u32,
     src_h: u32,
     band_y0: u32,
     band_h: u32,
-    bayer: u32, // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
-    cfa_y0: u32, // first frame row held in the bound CFA buffer (the band plus a margin)
-    cfa_h: u32,  // rows held
-    _pad2: u32,
+    bayer: u32,           // 0=RGGB, 1=GRBG, 2=GBRG, 3=BGGR
+    cfa_y0: u32,          // first frame row held in the frame's CFA slice
+    cfa_h: u32,           // rows held in the frame's CFA slice
+    cfa_word_offset: u32, // starting u32 word offset inside src_cfa_group
 };
 
 struct WarpParams {
@@ -30,8 +33,8 @@ struct WarpParams {
     interp: u32, // 0=bilinear, 1=bicubic
     ox: i32,
     oy: i32,
-    frame_offset: u32, // f * (strip_h * out_w) inside strip_all
-    _pad0: u32,
+    frame_idx: u32,
+    n_frames: u32,
     // Inverse homography H: reference (rx, ry) -> source (sx, sy)
     h00: f32, h01: f32, h02: f32, _p1: f32,
     h10: f32, h11: f32, h12: f32, _p2: f32,
@@ -39,6 +42,13 @@ struct WarpParams {
     // Per-channel add+scale normalization: out_c = raw_c * scale_c + offset_c
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
     offset_r: f32, offset_g: f32, offset_b: f32, _p5: f32,
+};
+
+struct BatchUniform {
+    batch_start: u32, // starting index in debayer_params / warp_params
+    batch_len: u32,   // number of frames in this 3D batch (gid.z in 0..batch_len)
+    rgb_stride: u32,  // pixels per batch slot inside rgb_batch
+    _pad: u32,
 };
 
 struct StackParams {
@@ -71,50 +81,50 @@ fn cfa_color(x: i32, y: i32, bayer: u32) -> u32 {
     return select(0u, 1u, px == 0u);
 }
 
-// ---------- Kernel 1a: RCD Pass 1 (green band) ----------
+// ---------- Kernel 1: Fused shared-memory RCD debayer (batched 3D) ----------
 
-@group(0) @binding(0) var<storage, read> src_cfa_p1: array<u32>;
-@group(0) @binding(1) var<storage, read_write> green_band_p1: array<f32>;
-@group(0) @binding(2) var<uniform> dp1: DebayerParams;
+@group(0) @binding(0) var<storage, read> src_cfa_group: array<u32>;
+@group(0) @binding(1) var<storage, read_write> rgb_batch_out: array<vec2<u32>>;
+@group(0) @binding(2) var<storage, read> debayer_params: array<DebayerParams>;
+@group(0) @binding(3) var<uniform> bu_d: BatchUniform;
 
-fn sample_cfa_p1(x: i32, y: i32, w: i32, h: i32) -> f32 {
+// 16x16 workgroup -> 18x18 green halo (+/-1) -> 22x22 CFA halo (+/-3)
+var<workgroup> tile_cfa: array<f32, 484>;   // 22 * 22
+var<workgroup> tile_green: array<f32, 324>; // 18 * 18
+
+fn load_cfa_global(dp: DebayerParams, x: i32, y: i32) -> f32 {
+    let w = i32(dp.src_w);
+    let h = i32(dp.src_h);
     let cx = clamp(x, 0, w - 1);
     let cy = clamp(y, 0, h - 1);
-    let ly = clamp(cy - i32(dp1.cfa_y0), 0, i32(dp1.cfa_h) - 1);
+    let ly = clamp(cy - i32(dp.cfa_y0), 0, i32(dp.cfa_h) - 1);
     let idx = u32(ly * w + cx);
-    let pair = unpack2x16float(src_cfa_p1[idx >> 1u]);
+    let pair = unpack2x16float(src_cfa_group[dp.cfa_word_offset + (idx >> 1u)]);
     return select(pair.y, pair.x, (idx & 1u) == 0u);
 }
 
-@compute @workgroup_size(16, 16, 1)
-fn rcd_green_band(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= dp1.src_w || gid.y >= dp1.band_h) {
-        return;
-    }
-    let x = i32(gid.x);
-    let y = i32(dp1.band_y0 + gid.y);
-    let w = i32(dp1.src_w);
-    let h = i32(dp1.src_h);
-    let out_idx = gid.y * dp1.src_w + gid.x;
-
-    let c = sample_cfa_p1(x, y, w, h);
-    if (cfa_color(x, y, dp1.bayer) == 1u) {
-        green_band_p1[out_idx] = c;
-        return;
+fn compute_green_tile(dp: DebayerParams, wg_x: i32, y_base: i32, gx: i32, gy: i32) -> f32 {
+    let x = wg_x + gx - 1;
+    let y = y_base + gy - 1;
+    let cx = gx + 2;
+    let cy = gy + 2;
+    let c = tile_cfa[u32(cy * 22 + cx)];
+    if (cfa_color(x, y, dp.bayer) == 1u) {
+        return c;
     }
 
-    let n1 = sample_cfa_p1(x, y - 1, w, h);
-    let s1 = sample_cfa_p1(x, y + 1, w, h);
-    let w1 = sample_cfa_p1(x - 1, y, w, h);
-    let e1 = sample_cfa_p1(x + 1, y, w, h);
-    let n2 = sample_cfa_p1(x, y - 2, w, h);
-    let s2 = sample_cfa_p1(x, y + 2, w, h);
-    let w2 = sample_cfa_p1(x - 2, y, w, h);
-    let e2 = sample_cfa_p1(x + 2, y, w, h);
-    let nw = sample_cfa_p1(x - 1, y - 1, w, h);
-    let ne = sample_cfa_p1(x + 1, y - 1, w, h);
-    let sw = sample_cfa_p1(x - 1, y + 1, w, h);
-    let se = sample_cfa_p1(x + 1, y + 1, w, h);
+    let n1 = tile_cfa[u32((cy - 1) * 22 + cx)];
+    let s1 = tile_cfa[u32((cy + 1) * 22 + cx)];
+    let w1 = tile_cfa[u32(cy * 22 + (cx - 1))];
+    let e1 = tile_cfa[u32(cy * 22 + (cx + 1))];
+    let n2 = tile_cfa[u32((cy - 2) * 22 + cx)];
+    let s2 = tile_cfa[u32((cy + 2) * 22 + cx)];
+    let w2 = tile_cfa[u32(cy * 22 + (cx - 2))];
+    let e2 = tile_cfa[u32(cy * 22 + (cx + 2))];
+    let nw = tile_cfa[u32((cy - 1) * 22 + (cx - 1))];
+    let ne = tile_cfa[u32((cy - 1) * 22 + (cx + 1))];
+    let sw = tile_cfa[u32((cy + 1) * 22 + (cx - 1))];
+    let se = tile_cfa[u32((cy + 1) * 22 + (cx + 1))];
 
     let dv = (n1 - s1) * (n1 - s1)
            + (2.0 * c - n2 - s2) * (2.0 * c - n2 - s2) * 0.5
@@ -133,61 +143,79 @@ fn rcd_green_band(@builtin(global_invocation_id) gid: vec3<u32>) {
 
     let g_min = min(min(n1, s1), min(w1, e1));
     let g_max = max(max(n1, s1), max(w1, e1));
-    green_band_p1[out_idx] = clamp(g, g_min * 0.5, max(g_max * 1.5, g_max + 1e-5));
-}
-
-// ---------- Kernel 1b: RCD Pass 2 (chroma band) ----------
-
-@group(0) @binding(0) var<storage, read> src_cfa_p2: array<u32>;
-@group(0) @binding(1) var<storage, read> green_band_p2: array<f32>;
-@group(0) @binding(2) var<storage, read_write> rgb_band_p2: array<vec4<f32>>;
-@group(0) @binding(3) var<uniform> dp2: DebayerParams;
-
-fn sample_cfa_p2(x: i32, y: i32, w: i32, h: i32) -> f32 {
-    let cx = clamp(x, 0, w - 1);
-    let cy = clamp(y, 0, h - 1);
-    let ly = clamp(cy - i32(dp2.cfa_y0), 0, i32(dp2.cfa_h) - 1);
-    let idx = u32(ly * w + cx);
-    let pair = unpack2x16float(src_cfa_p2[idx >> 1u]);
-    return select(pair.y, pair.x, (idx & 1u) == 0u);
-}
-
-fn sample_green_p2(x: i32, y: i32, w: i32, band_y0: i32, band_h: i32) -> f32 {
-    let cx = clamp(x, 0, w - 1);
-    let cy = clamp(y - band_y0, 0, band_h - 1);
-    return green_band_p2[u32(cy * w + cx)];
+    return clamp(g, g_min * 0.5, max(g_max * 1.5, g_max + 1e-5));
 }
 
 @compute @workgroup_size(16, 16, 1)
-fn rcd_chroma_band(@builtin(global_invocation_id) gid: vec3<u32>) {
-    if (gid.x >= dp2.src_w || gid.y >= dp2.band_h) {
+fn rcd_debayer_batch(
+    @builtin(global_invocation_id) gid: vec3<u32>,
+    @builtin(local_invocation_id) lid: vec3<u32>,
+    @builtin(workgroup_id) wg_id: vec3<u32>,
+) {
+    let batch_slot = wg_id.z;
+    if (batch_slot >= bu_d.batch_len) {
         return;
     }
-    let x = i32(gid.x);
-    let y = i32(dp2.band_y0 + gid.y);
-    let w = i32(dp2.src_w);
-    let h = i32(dp2.src_h);
-    let by0 = i32(dp2.band_y0);
-    let bh = i32(dp2.band_h);
-    let out_idx = gid.y * dp2.src_w + gid.x;
+    let dp = debayer_params[bu_d.batch_start + batch_slot];
+    let wg_x = i32(wg_id.x) * 16;
+    let wg_y = i32(wg_id.y) * 16;
+    let y_base = i32(dp.band_y0) + wg_y;
 
-    let g = green_band_p2[out_idx];
-    let c = sample_cfa_p2(x, y, w, h);
-    let col = cfa_color(x, y, dp2.bayer);
+    // Cooperative load of 22x22 = 484 CFA pixels (2 loads per thread)
+    let tid = lid.y * 16u + lid.x;
+    for (var idx = tid; idx < 484u; idx = idx + 256u) {
+        let cy = i32(idx / 22u);
+        let cx = i32(idx % 22u);
+        tile_cfa[idx] = load_cfa_global(dp, wg_x + cx - 3, y_base + cy - 3);
+    }
+    workgroupBarrier();
+
+    // Cooperative Pass 1: 18x18 = 324 green pixels (1-2 pixels per thread)
+    for (var idx = tid; idx < 324u; idx = idx + 256u) {
+        let gy = i32(idx / 18u);
+        let gx = i32(idx % 18u);
+        tile_green[idx] = compute_green_tile(dp, wg_x, y_base, gx, gy);
+    }
+    workgroupBarrier();
+
+    if (gid.x >= dp.src_w || gid.y >= dp.band_h) {
+        return;
+    }
+
+    let x = i32(gid.x);
+    let y = i32(dp.band_y0 + gid.y);
+    let w = i32(dp.src_w);
+    let bh = i32(dp.band_h);
+    let lx = i32(lid.x);
+    let ly = i32(lid.y);
+    let tc_x = lx + 3;
+    let tc_y = ly + 3;
+    let tg_x = lx + 1;
+    let tg_y = ly + 1;
+
+    // Border-clamped local offsets match the 2-pass kernel's clamp(x, 0, w-1) / clamp(y-by0, 0, bh-1)
+    let dx_w = select(-1, 0, x == 0);
+    let dx_e = select(1, 0, x + 1 >= w);
+    let dy_n = select(-1, 0, i32(gid.y) == 0);
+    let dy_s = select(1, 0, i32(gid.y) + 1 >= bh);
+
+    let g = tile_green[u32(tg_y * 18 + tg_x)];
+    let c = tile_cfa[u32(tc_y * 22 + tc_x)];
+    let col = cfa_color(x, y, dp.bayer);
 
     var r: f32;
     var b: f32;
     if (col == 0u || col == 2u) {
-        let d_nw = sample_cfa_p2(x - 1, y - 1, w, h) - sample_green_p2(x - 1, y - 1, w, by0, bh);
-        let d_ne = sample_cfa_p2(x + 1, y - 1, w, h) - sample_green_p2(x + 1, y - 1, w, by0, bh);
-        let d_sw = sample_cfa_p2(x - 1, y + 1, w, h) - sample_green_p2(x - 1, y + 1, w, by0, bh);
-        let d_se = sample_cfa_p2(x + 1, y + 1, w, h) - sample_green_p2(x + 1, y + 1, w, by0, bh);
+        let d_nw = tile_cfa[u32((tc_y - 1) * 22 + (tc_x - 1))] - tile_green[u32((tg_y + dy_n) * 18 + (tg_x + dx_w))];
+        let d_ne = tile_cfa[u32((tc_y - 1) * 22 + (tc_x + 1))] - tile_green[u32((tg_y + dy_n) * 18 + (tg_x + dx_e))];
+        let d_sw = tile_cfa[u32((tc_y + 1) * 22 + (tc_x - 1))] - tile_green[u32((tg_y + dy_s) * 18 + (tg_x + dx_w))];
+        let d_se = tile_cfa[u32((tc_y + 1) * 22 + (tc_x + 1))] - tile_green[u32((tg_y + dy_s) * 18 + (tg_x + dx_e))];
 
-        let dp = (d_nw - d_se) * (d_nw - d_se);
-        let dq = (d_ne - d_sw) * (d_ne - d_sw);
+        let d_p = (d_nw - d_se) * (d_nw - d_se);
+        let d_q = (d_ne - d_sw) * (d_ne - d_sw);
         let eps = 1e-6;
-        let wp = 1.0 / (dp + eps);
-        let wq = 1.0 / (dq + eps);
+        let wp = 1.0 / (d_p + eps);
+        let wq = 1.0 / (d_q + eps);
         let opp_diff = (wp * 0.5 * (d_nw + d_se) + wq * 0.5 * (d_ne + d_sw)) / (wp + wq);
         let opp = max(0.0, g + opp_diff);
 
@@ -199,26 +227,31 @@ fn rcd_chroma_band(@builtin(global_invocation_id) gid: vec3<u32>) {
             b = c;
         }
     } else {
-        let d_w = sample_cfa_p2(x - 1, y, w, h) - sample_green_p2(x - 1, y, w, by0, bh);
-        let d_e = sample_cfa_p2(x + 1, y, w, h) - sample_green_p2(x + 1, y, w, by0, bh);
-        let d_n = sample_cfa_p2(x, y - 1, w, h) - sample_green_p2(x, y - 1, w, by0, bh);
-        let d_s = sample_cfa_p2(x, y + 1, w, h) - sample_green_p2(x, y + 1, w, by0, bh);
+        let d_w = tile_cfa[u32(tc_y * 22 + (tc_x - 1))] - tile_green[u32(tg_y * 18 + (tg_x + dx_w))];
+        let d_e = tile_cfa[u32(tc_y * 22 + (tc_x + 1))] - tile_green[u32(tg_y * 18 + (tg_x + dx_e))];
+        let d_n = tile_cfa[u32((tc_y - 1) * 22 + tc_x)] - tile_green[u32((tg_y + dy_n) * 18 + tg_x)];
+        let d_s = tile_cfa[u32((tc_y + 1) * 22 + tc_x)] - tile_green[u32((tg_y + dy_s) * 18 + tg_x)];
 
         let h_val = max(0.0, g + 0.5 * (d_w + d_e));
         let v_val = max(0.0, g + 0.5 * (d_n + d_s));
-        let r_on_row = (cfa_color(x + 1, y, dp2.bayer) == 0u);
+        let r_on_row = (cfa_color(x + 1, y, dp.bayer) == 0u);
         r = select(v_val, h_val, r_on_row);
         b = select(h_val, v_val, r_on_row);
     }
 
-    rgb_band_p2[out_idx] = vec4<f32>(r, g, b, 1.0);
+    let out_idx = batch_slot * bu_d.rgb_stride + gid.y * dp.src_w + gid.x;
+    rgb_batch_out[out_idx] = vec2<u32>(
+        pack2x16float(vec2<f32>(r, g)),
+        pack2x16float(vec2<f32>(b, 1.0)),
+    );
 }
 
-// ---------- Kernel 2: Homography warp + normalization ----------
+// ---------- Kernel 2: Batched 3D homography warp -> tiled f16 strip_all ----------
 
-@group(0) @binding(0) var<storage, read> rgb_band_w: array<vec4<f32>>;
-@group(0) @binding(1) var<storage, read_write> strip_all_w: array<vec4<f32>>;
-@group(0) @binding(2) var<uniform> wp: WarpParams;
+@group(0) @binding(0) var<storage, read> rgb_batch_in: array<vec2<u32>>;
+@group(0) @binding(1) var<storage, read_write> strip_all_w: array<vec2<u32>>;
+@group(0) @binding(2) var<storage, read> warp_params: array<WarpParams>;
+@group(0) @binding(3) var<uniform> bu_w: BatchUniform;
 
 fn catmull_rom_weights(t: f32) -> vec4<f32> {
     let t2 = t * t;
@@ -231,25 +264,38 @@ fn catmull_rom_weights(t: f32) -> vec4<f32> {
     );
 }
 
-fn sample_rgb_band(x: i32, y: i32, w: i32, band_y0: i32, band_h: i32) -> vec3<f32> {
+fn sample_rgb_batch(slot_base: u32, x: i32, y: i32, w: i32, band_y0: i32, band_h: i32) -> vec3<f32> {
     let cx = clamp(x, 0, w - 1);
     let cy = clamp(y - band_y0, 0, band_h - 1);
-    return rgb_band_w[u32(cy * w + cx)].xyz;
+    let p = rgb_batch_in[slot_base + u32(cy * w + cx)];
+    let rg = unpack2x16float(p.x);
+    let ba = unpack2x16float(p.y);
+    return vec3<f32>(rg.x, rg.y, ba.x);
 }
 
 @compute @workgroup_size(16, 16, 1)
-fn warp_rgb_frame(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn warp_rgb_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let batch_slot = gid.z;
+    if (batch_slot >= bu_w.batch_len) {
+        return;
+    }
+    let wp = warp_params[bu_w.batch_start + batch_slot];
     if (gid.x >= wp.out_w || gid.y >= wp.strip_h) {
         return;
     }
-    let out_idx = wp.frame_offset + gid.y * wp.out_w + gid.x;
+
+    // SIMDgroup-tiled AoSoA layout: [tile_of_32_px][frame][lane_0..31]
+    let pix = gid.y * wp.out_w + gid.x;
+    let tile_id = pix >> 5u;
+    let lane = pix & 31u;
+    let out_idx = (tile_id * wp.n_frames + wp.frame_idx) * 32u + lane;
 
     let rx = f32(i32(gid.x) + wp.ox);
     let ry = f32(i32(wp.y0 + gid.y) + wp.oy);
 
     let denom = wp.h20 * rx + wp.h21 * ry + wp.h22;
     if (abs(denom) < 1e-8) {
-        strip_all_w[out_idx] = vec4<f32>(0.0);
+        strip_all_w[out_idx] = vec2<u32>(0u, 0u);
         return;
     }
     let sx = (wp.h00 * rx + wp.h01 * ry + wp.h02) / denom;
@@ -258,7 +304,7 @@ fn warp_rgb_frame(@builtin(global_invocation_id) gid: vec3<u32>) {
     let w = i32(wp.src_w);
     let h = i32(wp.src_h);
     if (sx < 0.0 || sy < 0.0 || sx > f32(w - 1) || sy > f32(h - 1)) {
-        strip_all_w[out_idx] = vec4<f32>(0.0);
+        strip_all_w[out_idx] = vec2<u32>(0u, 0u);
         return;
     }
 
@@ -268,15 +314,16 @@ fn warp_rgb_frame(@builtin(global_invocation_id) gid: vec3<u32>) {
     let fy = sy - f32(y0);
     let by0 = i32(wp.band_y0);
     let bh = i32(wp.band_h);
+    let slot_base = batch_slot * bu_w.rgb_stride;
 
     var rgb: vec3<f32>;
     if (wp.interp == 0u) {
         let x1 = min(x0 + 1, w - 1);
         let y1 = min(y0 + 1, h - 1);
-        let c00 = sample_rgb_band(x0, y0, w, by0, bh);
-        let c10 = sample_rgb_band(x1, y0, w, by0, bh);
-        let c01 = sample_rgb_band(x0, y1, w, by0, bh);
-        let c11 = sample_rgb_band(x1, y1, w, by0, bh);
+        let c00 = sample_rgb_batch(slot_base, x0, y0, w, by0, bh);
+        let c10 = sample_rgb_batch(slot_base, x1, y0, w, by0, bh);
+        let c01 = sample_rgb_batch(slot_base, x0, y1, w, by0, bh);
+        let c11 = sample_rgb_batch(slot_base, x1, y1, w, by0, bh);
         rgb = mix(mix(c00, c10, fx), mix(c01, c11, fx), fy);
     } else {
         let wx = catmull_rom_weights(fx);
@@ -289,7 +336,7 @@ fn warp_rgb_frame(@builtin(global_invocation_id) gid: vec3<u32>) {
             var row_acc = vec3<f32>(0.0);
             for (var i: i32 = 0; i < 4; i = i + 1) {
                 let sx_i = clamp(x0 + i - 1, 0, w - 1);
-                let s = sample_rgb_band(sx_i, sy_i, w, by0, bh);
+                let s = sample_rgb_batch(slot_base, sx_i, sy_i, w, by0, bh);
                 if ((i == 1 || i == 2) && (j == 1 || j == 2)) {
                     c_min = min(c_min, s);
                     c_max = max(c_max, s);
@@ -306,12 +353,15 @@ fn warp_rgb_frame(@builtin(global_invocation_id) gid: vec3<u32>) {
         rgb.y * wp.scale_g + wp.offset_g,
         rgb.z * wp.scale_b + wp.offset_b,
     );
-    strip_all_w[out_idx] = vec4<f32>(rgb, 1.0);
+    strip_all_w[out_idx] = vec2<u32>(
+        pack2x16float(vec2<f32>(rgb.x, rgb.y)),
+        pack2x16float(vec2<f32>(rgb.z, 1.0)),
+    );
 }
 
-// ---------- Kernel 3: Weighted Winsorized sigma-clipped stacking ----------
+// ---------- Kernel 3: L2-resident Winsorized sigma-clipped stacking ----------
 
-@group(0) @binding(0) var<storage, read> strip_all_s: array<vec4<f32>>;
+@group(0) @binding(0) var<storage, read> strip_all_s: array<vec2<u32>>;
 @group(0) @binding(1) var<storage, read> weights_s: array<f32>;
 @group(0) @binding(2) var<storage, read_write> out_r: array<f32>;
 @group(0) @binding(3) var<storage, read_write> out_g: array<f32>;
@@ -325,13 +375,19 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         return;
     }
 
+    let tile_id = pix >> 5u;
+    let lane = pix & 31u;
+    let tile_base = tile_id * sp.n_frames * 32u + lane;
+
     var count: u32 = 0u;
     var center = vec3<f32>(0.0);
     var m2 = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
-        let s = strip_all_s[f * sp.n_pixels + pix];
-        if (s.w > 0.5) {
-            let v = s.xyz;
+        let p = strip_all_s[tile_base + f * 32u];
+        let ba = unpack2x16float(p.y);
+        if (ba.y > 0.5) {
+            let rg = unpack2x16float(p.x);
+            let v = vec3<f32>(rg.x, rg.y, ba.x);
             count = count + 1u;
             let delta = v - center;
             center = center + delta / f32(count);
@@ -348,10 +404,12 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         var wsum: f32 = 0.0;
         var vsum = vec3<f32>(0.0);
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
-            let s = strip_all_s[f * sp.n_pixels + pix];
-            if (s.w > 0.5) {
+            let p = strip_all_s[tile_base + f * 32u];
+            let ba = unpack2x16float(p.y);
+            if (ba.y > 0.5) {
+                let rg = unpack2x16float(p.x);
                 let w = weights_s[f];
-                vsum = vsum + s.xyz * w;
+                vsum = vsum + vec3<f32>(rg.x, rg.y, ba.x) * w;
                 wsum = wsum + w;
             }
         }
@@ -376,9 +434,11 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         var new_center = vec3<f32>(0.0);
         var new_m2 = vec3<f32>(0.0);
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
-            let s = strip_all_s[f * sp.n_pixels + pix];
-            if (s.w > 0.5) {
-                let vc = clamp(s.xyz, lo, hi);
+            let p = strip_all_s[tile_base + f * 32u];
+            let ba = unpack2x16float(p.y);
+            if (ba.y > 0.5) {
+                let rg = unpack2x16float(p.x);
+                let vc = clamp(vec3<f32>(rg.x, rg.y, ba.x), lo, hi);
                 k = k + 1u;
                 let d = vc - new_center;
                 new_center = new_center + d / f32(k);
@@ -398,9 +458,11 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     var wsum = vec3<f32>(0.0);
     var vsum = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
-        let s = strip_all_s[f * sp.n_pixels + pix];
-        if (s.w > 0.5) {
-            let v = s.xyz;
+        let p = strip_all_s[tile_base + f * 32u];
+        let ba = unpack2x16float(p.y);
+        if (ba.y > 0.5) {
+            let rg = unpack2x16float(p.x);
+            let v = vec3<f32>(rg.x, rg.y, ba.x);
             let keep = flat | ((v >= lo_cut) & (v <= hi_cut));
             let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f]), keep);
             vsum = vsum + v * w;

@@ -435,45 +435,96 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     };
     let disk_ref = disk_store.as_ref();
 
-    // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM)
+    // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM).
+    // When spilling to a TempFile, funnel writes through one dedicated I/O thread (bounded
+    // queue of 16 frames) so Rayon workers don't contend on filesystem extent locks.
     let t_p1 = Instant::now();
-    let pass1: Vec<Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)>> = cfg
-        .subs
-        .par_iter()
-        .enumerate()
-        .map(|(slot, path)| {
-            let mut img = read_fits(path)?;
-            if img.header.width != w || img.header.height != h || img.header.channels != 1 {
-                return Err(StageError::new(format!(
-                    "{}: frame size {}x{}x{} does not match {}x{}x1",
-                    path.display(),
-                    img.header.width,
-                    img.header.height,
-                    img.header.channels,
-                    w,
-                    h
-                )));
-            }
-            let src = FitsFrameSource {
-                path: path.clone(),
-                data_offset: img.header.data_offset,
-                bitpix: img.header.bitpix,
-                bscale: img.header.bscale,
-                bzero: img.header.bzero,
-            };
-            calib.calibrate_cfa(&mut img.data);
-            let m = analyze_cfa(&img.data, w, h, bayer, 200);
-            let cached = if cache_in_ram {
-                Some(pack_cfa_f16(&img.data))
-            } else {
-                if let Some(st) = disk_ref {
-                    st.put_shared(slot, &pack_cfa_f16(&img.data))?;
+    let pass1: Vec<Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)>> =
+        if let Some(st) = disk_ref {
+            let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u16>)>(16);
+            std::thread::scope(|scope| {
+                let writer = scope.spawn(move || -> Result<()> {
+                    while let Ok((slot, packed)) = rx.recv() {
+                        st.put_shared(slot, &packed)?;
+                    }
+                    Ok(())
+                });
+                let res: Vec<Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)>> = cfg
+                    .subs
+                    .par_iter()
+                    .enumerate()
+                    .map(|(slot, path)| {
+                        let mut img = read_fits(path)?;
+                        if img.header.width != w || img.header.height != h || img.header.channels != 1 {
+                            return Err(StageError::new(format!(
+                                "{}: frame size {}x{}x{} does not match {}x{}x1",
+                                path.display(),
+                                img.header.width,
+                                img.header.height,
+                                img.header.channels,
+                                w,
+                                h
+                            )));
+                        }
+                        let src = FitsFrameSource {
+                            path: path.clone(),
+                            data_offset: img.header.data_offset,
+                            bitpix: img.header.bitpix,
+                            bscale: img.header.bscale,
+                            bzero: img.header.bzero,
+                        };
+                        calib.calibrate_cfa(&mut img.data);
+                        let m = analyze_cfa(&img.data, w, h, bayer, 200);
+                        let packed = pack_cfa_f16(&img.data);
+                        tx.send((slot, packed)).map_err(|_| {
+                            StageError::new("stack cache writer thread terminated unexpectedly")
+                        })?;
+                        Ok((m, None, src))
+                    })
+                    .collect();
+                drop(tx);
+                let write_res = writer.join().unwrap_or_else(|_| {
+                    Err(StageError::new("stack cache writer thread panicked"))
+                });
+                if let Err(e) = write_res {
+                    return vec![Err(e)];
                 }
-                None
-            };
-            Ok((m, cached, src))
-        })
-        .collect();
+                res
+            })
+        } else {
+            cfg.subs
+                .par_iter()
+                .map(|path| {
+                    let mut img = read_fits(path)?;
+                    if img.header.width != w || img.header.height != h || img.header.channels != 1 {
+                        return Err(StageError::new(format!(
+                            "{}: frame size {}x{}x{} does not match {}x{}x1",
+                            path.display(),
+                            img.header.width,
+                            img.header.height,
+                            img.header.channels,
+                            w,
+                            h
+                        )));
+                    }
+                    let src = FitsFrameSource {
+                        path: path.clone(),
+                        data_offset: img.header.data_offset,
+                        bitpix: img.header.bitpix,
+                        bscale: img.header.bscale,
+                        bzero: img.header.bzero,
+                    };
+                    calib.calibrate_cfa(&mut img.data);
+                    let m = analyze_cfa(&img.data, w, h, bayer, 200);
+                    let cached = if cache_in_ram {
+                        Some(pack_cfa_f16(&img.data))
+                    } else {
+                        None
+                    };
+                    Ok((m, cached, src))
+                })
+                .collect()
+        };
 
     let mut metrics = Vec::with_capacity(cfg.subs.len());
     let mut store = if let Some(st) = disk_store {
@@ -1019,8 +1070,15 @@ mod tests {
                 )
                 .unwrap();
             let g = [gr, gg, gb].concat();
-            let max_diff = cpu.iter().zip(&g).map(|(a, b)| (a - b).abs()).fold(0.0f32, f32::max);
-            assert!(max_diff < 1e-4, "wgpu vs CPU max_diff = {max_diff}");
+            // GPU stores warped strip_all in f16 (8 B/px) for 2x bandwidth and taller strips,
+            // so 99.9%+ of pixels agree to < 1e-4 (f16 ULP), while a tiny number of pixels on
+            // steep 6-frame star edges can cross the 3-sigma clip boundary by 1 f16 ULP.
+            let mut diffs: Vec<f32> = cpu.iter().zip(&g).map(|(a, b)| (a - b).abs()).collect();
+            diffs.sort_by(|a, b| a.total_cmp(b));
+            let p999 = diffs[(diffs.len() * 999) / 1000];
+            let mean_diff: f32 = diffs.iter().sum::<f32>() / diffs.len() as f32;
+            assert!(p999 < 1e-4, "wgpu vs CPU p99.9 diff = {p999}");
+            assert!(mean_diff < 1e-5, "wgpu vs CPU mean diff = {mean_diff}");
             assert!(g.iter().any(|&v| v > 0.2), "GPU stack lost the stars");
         }
     }
