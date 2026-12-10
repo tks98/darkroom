@@ -1,6 +1,6 @@
 # Benchmarks
 
-How long darkroom takes on three real sessions, on a Mac and on a Windows PC, and how the Rust version compares with the earlier Python version (Siril and GraXpert). I measured everything on 9 December 2026 with the code in `main` at that date.
+How long darkroom takes on three real sessions, on a Mac and on a Windows PC, and how the Rust version compares with the earlier Python version (Siril and GraXpert). I measured everything on 9 and 10 December 2026. The Rust numbers are for `main` after the stacking speed-up (tks98/darkroom#35), with StarNet2 2.6.2.
 
 ## The data
 
@@ -25,33 +25,35 @@ Each run used the target's `darkroom.toml` from the gallery, with the same setti
 | Subs on | internal SSD | NVMe SSD (Samsung 970 EVO); also tried on a SATA hard disk |
 | Stacking | wgpu Metal | wgpu Vulkan |
 | AI models | ONNX Runtime CoreML | ONNX Runtime CUDA 12.9 + cuDNN 9 (`--features cuda`), or DirectML |
+| StarNet | StarNet2 2.6.2 (Apple Silicon, CoreML) for Rust; the older StarNet v2.0.2 for Python | not installed |
 
 ## Mac: Rust and Python
 
-Seconds for each stage, measured with `/usr/bin/time` around each stage command. The Rust numbers are the second of two runs. The first differs only in `color` on M42, which fetched the Gaia stars for that part of the sky (19.7 s instead of 0.4 s). Python ran once.
+Seconds for each stage, measured with `/usr/bin/time` around each stage command. The Rust numbers are the faster of two runs, and Python ran once. The first Rust run of M81 and M42 was slower only in `color`, which fetched Gaia stars for that part of the sky (10 to 20 s, once).
 
 | Stage | M81 Rust | M81 Python | M42 Rust | M42 Python | M31 Rust | M31 Python |
 |---|---|---|---|---|---|---|
-| `stack` | 4.8 | 61.5 | 32.1 | 231.1 | 75.4 | 410.8 |
+| `stack` | 3.9 | 61.5 | 23.3 | 231.1 | 40.9 | 410.8 |
 | `bge` | 1.0 | 9.8 | 1.0 | 7.7 | 1.0 | 7.7 |
 | `color` | 0.2 | 17.6 | 0.4 | 21.5 | 0.2 | 24.8 |
-| `denoise` | 25.8 | 27.8 | 19.9 | 20.5 | 27.5 | 20.1 |
+| `denoise` | 24.1 | 27.8 | 18.1 | 20.5 | 20.3 | 20.1 |
 | `deconv` | | | | | 10.1 | 13.3 |
 | `stretch` | 0.3 | 1.3 | 0.3 | 1.6 | 0.3 | 1.6 |
-| `starnet` | 51.6 | 52.1 | 36.2 | 37.6 | 42.1 | 38.8 |
-| `finish` | 0.5 | 2.6 | 0.7 | 2.9 | 0.9 | 3.4 |
-| **total** | **84** | **173** | **91** | **323** | **157** | **520** |
-| without StarNet | 33 | 121 | 54 | 285 | 115 | 482 |
-| peak memory | 5.4 GB | 6.3 GB | 13.8 GB | 12.4 GB | 3.5 GB | 12.9 GB |
+| `starnet` | 8.8 | 52.1 | 6.5 | 37.6 | 7.3 | 38.8 |
+| `finish` | 0.8 | 2.6 | 0.9 | 2.9 | 1.1 | 3.4 |
+| **total** | **39** | **173** | **50** | **323** | **81** | **520** |
+| without StarNet | 30 | 121 | 44 | 285 | 74 | 482 |
+| peak memory | 6.2 GB | 6.3 GB | 16.5 GB | 12.4 GB | 8.4 GB | 12.9 GB |
 
-- Stacking is 5 to 13 times faster. The Python version wrote calibrated, debayered and registered copies of every sub for Siril. For M31 that was about 117 GB of temporary files, which the Rust version does not write.
-- `denoise` and `starnet` take about the same time in both, because both run the same models. They are now most of the time.
-- M31's frames (24 GB as half-precision data) did not fit the 16 GB RAM budget, so the Rust stack kept them in a temporary file next to the output. That is why its peak memory is lower than M42's. M42's 13.5 GB fit in RAM.
+- Without StarNet, the Rust version is 4 to 6.5 times as fast. Most of that is stacking, which is 10 to 16 times as fast. The Python version wrote calibrated, debayered and registered copies of every sub for Siril. For M31 that was about 117 GB of temporary files, which the Rust version does not write.
+- The two versions ran different StarNet builds. StarNet2 2.6.2 is native to Apple Silicon and took 7 to 9 s; the older v2.0.2 is an Intel program that runs under Rosetta and took 38 to 52 s. With StarNet2 the Python totals would be about 30 to 45 s lower.
+- `denoise` takes about the same time in both, because both run the same model with the same tiles. It is now the longest stage. Almost all of it is the model running on the GPU.
+- M31's frames (24 GB as half-precision data) did not fit the 16 GB RAM budget, so the Rust stack kept them in a temporary file next to the output and read them back in large blocks. M42's 13.5 GB fit in RAM, which is why its peak memory is the highest.
 - Python's `color` includes Siril's plate solve and its online catalogue queries. The Rust version solves against its own Gaia store.
 
 ### CPU only
 
-`--cpu` on M81, one run, against the GPU run above:
+`--cpu` on M81, one run before the stacking speed-up, against a GPU run of the same code:
 
 | Stage | GPU | CPU only |
 |---|---|---|
@@ -63,27 +65,28 @@ Without the GPU, `denoise` is about 11 times slower. The background model is sma
 
 ## PC: CUDA, DirectML and CPU
 
-Seconds for each stage, from the `timings:` line of `run --to stretch`, the second of two runs. The subs and the work folder were on the NVMe SSD. StarNet is not installed on the PC, so the totals stop at `stretch`. The "Mac" row is the same stages on the Mac, for comparison.
+Seconds for each stage, from the `timings:` line of `run --to stretch`, the faster of two runs. The subs and the work folder were on the NVMe SSD. StarNet is not installed on the PC, so the totals stop at `stretch`. The last rows give the same stages on the Mac, for comparison.
 
-| Stage | M81 CUDA | M81 DirectML | M42 CUDA | M42 DirectML | M31 CUDA |
-|---|---|---|---|---|---|
-| `stack` | 7.3 | 7.3 | 44.3 | 44.1 | 228.4 |
-| `bge` | 1.9 | 2.3 | 2.7 | 2.2 | 2.8 |
-| `color` | 0.3 | 0.3 | 0.6 | 0.6 | 0.4 |
-| `denoise` | 15.6 | 14.2 | 12.2 | 11.0 | 13.4 |
-| `deconv` | | | | | 3.4 |
-| `stretch` | 0.5 | 0.5 | 0.4 | 0.4 | 0.5 |
-| **total** | **25.5** | **24.6** | **60.2** | **58.3** | **249.0** |
-| Mac, same stages | 32.1 | | 53.6 | | 114.5 |
-| peak memory | 3.6 GB | 3.6 GB | 14.0 GB | 14.0 GB | 2.6 GB |
+| Stage | M81 | M42 | M31 |
+|---|---|---|---|
+| `stack` | 6.2 | 29.4 | 107.8 |
+| `bge` | 1.9 | 2.7 | 2.7 |
+| `color` | 0.3 | 0.6 | 0.4 |
+| `denoise` | 15.5 | 12.1 | 13.4 |
+| `deconv` | | | 3.4 |
+| `stretch` | 0.5 | 0.4 | 0.5 |
+| **total, CUDA** | **24.4** | **45.3** | **128.3** |
+| Mac, same stages | 29.5 | 43.1 | 72.8 |
+| peak memory | 3.7 GB | 14.0 GB | 5.7 GB |
 
-- The RTX 3080 Ti denoises about 1.7 times as fast as the M1 Max, and deconvolves 3 times as fast. DirectML was as fast as CUDA here, so the CUDA build is not needed for speed on this card.
-- Stacking M81 and M42 is about as fast as on the Mac. Stacking M31 is 3 times slower: reading and calibrating the subs took 73 s, and stacking from the temporary file took about 150 s, against about 60 s on the Mac. The temporary-file reads are slow on Windows. This is a known problem to fix.
+- The RTX 3080 Ti denoises about 1.5 times as fast as the M1 Max, and deconvolves 3 times as fast.
+- Stacking is slower than on the Mac. Most of the difference is the first pass, which reads, calibrates and measures every sub on the CPU: 15 s for M42 and 56 s for M31 on the i7-10700K, against 6 s and 11 s on the M1 Max. For M31 that pass also writes the 24 GB temporary file.
+- DirectML (`cargo build --release` without `--features cuda`) ran as fast as CUDA, measured before the stacking speed-up: `bge` 2.3 and 2.2 s and `denoise` 14.2 and 11.0 s on M81 and M42, against 1.9, 2.7, 15.6 and 12.2 s with CUDA. So the CUDA build is not needed for speed on this card.
 - `--cpu` on M81 took 33.3 s to stack and 439 s to denoise on the i7-10700K, against 31.8 s and 296 s on the M1 Max.
 
 ### On a hard disk
 
-The first PC runs had the subs and work folder on a SATA hard disk (WD Green 4 TB). Reading and calibrating the subs took 32 s for M81 and 127 s for M42 on the first run, against 3.4 s and 15 s from the SSD. M31's 24 GB of calibrated frames went to a temporary file on the hard disk, which stacking read back at about 4 MB/s. It had not finished after 40 minutes, and I stopped it. Keep the work folder on an SSD.
+The first PC runs had the subs and the work folder on a SATA hard disk (WD Green 4 TB). Reading and calibrating the subs took 32 s for M81 and 127 s for M42 on the first run, against 3.4 s and 15 s from the SSD. Before the stacking speed-up, M31's 24 GB temporary file on the hard disk was read back at about 4 MB/s, and the stack had not finished after 40 minutes. With it, the M31 stack took 521 s on the hard disk: 350 s for the first pass and 169 s for the stack. Keep the work folder on an SSD if you can.
 
 ## Do the two versions and the two machines agree?
 

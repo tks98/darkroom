@@ -16,9 +16,9 @@ The ONNX Runtime crate darkroom uses (`ort-sys` 2.0.0-rc.10) copies its librarie
 
 ## `stack` is slow on a hard disk
 
-`stack` first reads, calibrates and measures every sub, at the speed of the drive that holds them. On the Windows PC in the [benchmarks](benchmarks.md), with the subs on a hard disk, that first pass took 32 s for M81's 191 subs and 127 s for M42's 816 the first time. A second run was faster, because Windows kept many of the files in memory.
+`stack` first reads, calibrates and measures every sub, at the speed of the drive that holds them. On the Windows PC in the [benchmarks](benchmarks.md), with the subs on a hard disk, that first pass took 32 s for M81's 191 subs and 127 s for M42's 816, against 3.4 s and 15 s from an SSD.
 
-Much worse is a session too large for the RAM budget (16 GB of calibrated frames, about 650 Seestar subs) with its output on a hard disk. The calibrated frames then go to a temporary file next to the output, and stacking reads that file back in small pieces, which a hard disk does slowly. For M31's 1,467 subs, the stack on the PC read the file at about 4 MB/s and had not finished after 40 minutes. With the work folder on an NVMe SSD the same step took about 150 s. Put the work folder on an SSD, or set `DARKROOM_STACK_RAM_GB` higher if the machine has the RAM.
+A session too large for the RAM budget (16 GB of calibrated frames, about 650 Seestar subs) also writes those frames to a temporary file next to the output and reads them back while stacking. For M31's 1,467 subs on that hard disk, the stack took 521 s, against 108 s with the work folder on an NVMe SSD. (Before the stacking speed-up of 10 December 2026, the same stack on the hard disk had not finished after 40 minutes.) Put the work folder on an SSD, or set `DARKROOM_STACK_RAM_GB` higher if the machine has the RAM.
 
 ## The models or the SPCC database are missing
 

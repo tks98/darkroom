@@ -74,7 +74,7 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 
 ## Speed
 
-On an M1 Max, the whole pipeline takes about a minute and a half for one night of subs (M81, 191 subs) and two and a half minutes for three nights (M31, 1,467 subs), StarNet included. The earlier Python version, which stacked with Siril, took two to three and a half times as long, mostly in stacking. On a Windows PC with an RTX 3080 Ti, CUDA or DirectML denoises in about 60% of the Mac's time. [Benchmarks](docs/benchmarks.md) has every stage on both machines.
+On an M1 Max, the whole pipeline takes about 40 seconds for one night of subs (M81, 191 subs) and under a minute and a half for three nights (M31, 1,467 subs), StarNet2 included. Without StarNet, that is 4 to 6.5 times as fast as the earlier Python version, which stacked with Siril. On a Windows PC with an RTX 3080 Ti, CUDA or DirectML denoises in about two-thirds of the Mac's time. [Benchmarks](docs/benchmarks.md) has every stage on both machines.
 
 ## Limitations
 
