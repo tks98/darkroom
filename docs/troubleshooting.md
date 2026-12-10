@@ -6,6 +6,20 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 `doctor` reports the GPU that `stack` found (Metal, DirectX 12 or Vulkan) and the ONNX Runtime execution providers (CoreML on macOS, DirectML on Windows, CUDA only in a `--features cuda` build). Without a usable GPU, `stack` falls back to the CPU by itself, and the AI stages fall back to the CPU too. They still work, but they are slower. `--cpu` on `stack`, `bge`, `denoise`, `deconv` and `run` forces the CPU. Use it to check whether a problem comes from the GPU.
 
+## CUDA is not used
+
+In a `--features cuda` build, darkroom tries CUDA first. If CUDA does not load, it uses DirectML on Windows or the CPU, without stopping. `doctor` and the stage logs (`bge backend: ...`, `denoise backend: ...`) say which one ran. CUDA needs CUDA 12 and cuDNN 9 for CUDA 12, with both `bin` folders on `PATH` (see [CUDA on an NVIDIA GPU](install.md#cuda-on-an-nvidia-gpu-windows-or-linux)). CUDA 13 alone is not enough: the ONNX Runtime that darkroom uses is built against CUDA 12. The two can be installed side by side.
+
+## The build stops in `ort-sys` with "The system cannot find the path specified"
+
+The ONNX Runtime crate darkroom uses (`ort-sys` 2.0.0-rc.10) copies its libraries next to the program, to a folder it works out from cargo's build layout. Newer cargo releases changed that layout (cargo 1.100 does), and on Windows the copy then fails. The repository pins Rust 1.86 in `rust-toolchain.toml` for this reason, and rustup uses it by itself. If you see the error, check that `cargo --version` in the repository says 1.86, and that `RUSTUP_TOOLCHAIN` or `rustup override` does not pick another version.
+
+## `stack` is slow on a hard disk
+
+`stack` first reads, calibrates and measures every sub, at the speed of the drive that holds them. On the Windows PC in the [benchmarks](benchmarks.md), with the subs on a hard disk, that first pass took 32 s for M81's 191 subs and 127 s for M42's 816 the first time. A second run was faster, because Windows kept many of the files in memory.
+
+Much worse is a session too large for the RAM budget (16 GB of calibrated frames, about 650 Seestar subs) with its output on a hard disk. The calibrated frames then go to a temporary file next to the output, and stacking reads that file back in small pieces, which a hard disk does slowly. For M31's 1,467 subs, the stack on the PC read the file at about 4 MB/s and had not finished after 40 minutes. With the work folder on an NVMe SSD the same step took about 150 s. Put the work folder on an SSD, or set `DARKROOM_STACK_RAM_GB` higher if the machine has the RAM.
+
 ## The models or the SPCC database are missing
 
 `bge`, `denoise` and `deconv` need GraXpert's models, and `color` needs Siril's SPCC database. `darkroom fetch-models` downloads them (add `--deconv` for the deconvolution model). It checks the size and SHA-256 of each file. `doctor` shows which are present. If a model is somewhere else, point `DARKROOM_BGE_MODEL`, `DARKROOM_GRAXPERT_MODEL` (denoise), `DARKROOM_DECONV_MODEL` or `DARKROOM_SPCC_DB` at it.

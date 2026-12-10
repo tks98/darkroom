@@ -1,8 +1,14 @@
 # Installing darkroom
 
-darkroom is one native program. You build it from source with Rust. It runs on macOS, Windows and Linux, and uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan), with a CPU fallback. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
+darkroom is one native program. You build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
 
-The author has run darkroom on macOS with Apple Silicon. The Windows and Linux builds compile in CI (`cargo build --release` and `cargo test` on all three systems), but I have not run the pipeline on them.
+| System | Stacking | AI models | Status |
+|---|---|---|---|
+| macOS, Apple Silicon | Metal | CoreML | full pipeline run on M31, M42 and M81 |
+| Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | `stack` to `stretch` run on M31, M42 and M81; StarNet and `finish` not run |
+| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | builds and passes the tests in CI; the pipeline has not been run |
+
+[Benchmarks](benchmarks.md) has the times for each.
 
 ## Install
 
@@ -16,9 +22,37 @@ cargo build --release          # the program is target/release/darkroom
 ./target/release/darkroom doctor
 ```
 
-The other docs write `darkroom` for the program. Run it as `./target/release/darkroom` until it is on your `PATH`. To install it onto your `PATH`, run `cargo install --path .`. For an NVIDIA GPU on Windows or Linux, build with `cargo build --release --features cuda`.
+The other docs write `darkroom` for the program. Run it as `./target/release/darkroom` until it is on your `PATH`. On macOS and Linux, `cargo install --path .` installs it onto your `PATH`. On Windows, run it from `target\release`: the ONNX Runtime libraries the build copies there must sit next to `darkroom.exe`.
 
-`bash setup.sh` does these steps in one go. It works on macOS and Linux:
+### Windows
+
+1. Install the C++ build tools and rustup. With winget:
+
+   ```powershell
+   winget install Microsoft.VisualStudio.2022.BuildTools --override "--quiet --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+   winget install Rustlang.Rustup
+   ```
+
+2. Build with `cargo build --release` in a new terminal. This build uses DirectML for the AI models, which works on any DirectX 12 GPU.
+
+### CUDA on an NVIDIA GPU (Windows or Linux)
+
+`cargo build --release --features cuda` makes ONNX Runtime try CUDA first, then DirectML on Windows, then the CPU. The CUDA build needs, at run time:
+
+- CUDA 12 (12.9 was tested). On Windows: `winget install Nvidia.CUDA --version 12.9`. CUDA 13 does not work with the ONNX Runtime version darkroom uses.
+- cuDNN 9 for CUDA 12. NVIDIA publishes it as a zip at [developer.download.nvidia.com/compute/cudnn/redist](https://developer.download.nvidia.com/compute/cudnn/redist/cudnn/) (on Windows, `cudnn-windows-x86_64-9.*_cuda12-archive.zip`). Check it against the SHA-256 in the `redistrib_9.*.json` beside it.
+- Both `bin` folders on `PATH` before you run darkroom. On Windows:
+
+  ```powershell
+  $env:PATH = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin;C:\path\to\cudnn\bin\x64;$env:PATH"
+  ```
+
+`darkroom doctor` shows `onnx runtime  CUDA + CPU (ort)` when CUDA loads. If it shows DirectML or CPU instead, a CUDA or cuDNN library was not found (see [troubleshooting](troubleshooting.md#cuda-is-not-used)). The stage logs also name the backend, for example `denoise backend: CUDA`.
+
+
+### setup.sh (macOS and Linux)
+
+`bash setup.sh` does these steps in one go:
 
 1. It builds the release program with `cargo build --release`.
 2. It links the agent skill into `~/.claude/skills/darkroom`. Use `--skill-dir DIR` for another agent, or `--no-skill` to skip this step. See [using darkroom with an AI agent](agents.md).

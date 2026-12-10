@@ -15,7 +15,7 @@ darkroom is one Rust program. It runs seven stages, plus an optional deconvoluti
 
 No stage needs Python, Siril or the GraXpert program. The AI models and the SPCC database are downloaded once with `darkroom fetch-models`. StarNet is the only external program, and `darkroom get-starnet` installs it after you accept its licence.
 
-Each section ends with what to check before you run the next stage. The images and numbers in this page come from earlier runs on one night of M31: 404 subs of 30 seconds from a Seestar S30 Pro. Those runs used the earlier Python version of darkroom (see [history](history.md)).
+Each section ends with what to check before you run the next stage. The images in this page come from the Rust version, on three nights of M31 from a Seestar S30 Pro (1,467 subs of 30 seconds). The numbers in the text come from earlier runs of the Python version on the first night alone, 404 subs (see [history](history.md)).
 
 ## stack
 

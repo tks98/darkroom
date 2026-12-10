@@ -2,15 +2,15 @@
 
 Targets processed with darkroom, with the settings that differ from the defaults. Every image here is a JPEG rebuilt from pixel data, with no metadata.
 
-I made these images with the earlier Python version of darkroom, which stacked with Siril. I have not remade them with the Rust version, so a Rust run on the same subs will differ in detail. The finishing settings listed here still exist under the same names.
+I made these images with the Rust version in December 2026, from the same subs and settings as the earlier Python version, which stacked with Siril. M13 is the exception: its raw subs are gone (see [below](#m13-the-hercules-cluster)). Some measurements in the text come from the Python version's stacks, and say so. [Rust and Python](#rust-and-python) compares the two versions' results, and [benchmarks](benchmarks.md) their speed.
 
 I took M31, M42 and M81/M82 from the same suburban site, under a Bortle 6 sky. A light-pollution atlas puts its brightness at about 19.3 mag/arcsec². I did not measure it. The scope is a ZWO Seestar S30 Pro in equatorial mode: 160 mm focal length and a Sony IMX585 one-shot-colour sensor. Calibration used its own 5-frame master dark, with no flats or bias.
 
 ## M31, the Andromeda Galaxy
 
-![M31, the Andromeda Galaxy, with M32 below the core and M110 at upper right, running diagonally across a dense star field.](images/m31_final.jpg)
+![M31, the Andromeda Galaxy, running diagonally across a dense star field: a cream-white core, a warm tan inner disk with brown dust lanes, and blue-violet outer arms, with M32 below the core and M110 at upper right.](images/m31_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6: three nights, 1,207 subs of 30 s, 10 h 4 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
+ZWO Seestar S30 Pro at gain 200, Bortle 6: three nights, 1,178 subs of 30 s, 9 h 49 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
 
 ```toml
 [denoise]
@@ -37,7 +37,7 @@ On M31 the gain is small, because ten hours left the sky almost free of noise al
 
 ![Three pairs of 1:1 crops from M31. Left of each pair, "before": the core is a bright white disc and the dust lanes are soft. Right, "core 0.3 + deconv 0.5": the core fades smoothly with no white disc, and the dust lanes and stars are slightly crisper. The bottom pair shows M110, whose core is also less washed out.](images/m31_core_deconv.jpg)
 
-These are full-size crops of the core, the dust lanes beside it and M110, from the first night alone. They show the image before and after the two additions from November 2026. Core compression (`[finish] core = 0.3`, now the galaxy look's default) leaves no pixel in the centre clipped. Before it, 7% of the centre 60 pixels across was at 98% brightness or more. Deconvolution makes the dust lanes and stars slightly crisper.
+These are full-size crops of the core, the dust lanes beside it and M110, from all three nights. They show the image before and after the two additions from November 2026. The measurement below is from the Python version on the first night alone. Core compression (`[finish] core = 0.3`, now the galaxy look's default) leaves no pixel in the centre clipped. Before it, 7% of the centre 60 pixels across was at 98% brightness or more. Deconvolution makes the dust lanes and stars slightly crisper.
 
 Both versions still show the blotchy texture in the faint outer disk. It comes from too little integration time, and a stronger denoise did not remove it. See [history](history.md#core-compression).
 
@@ -49,19 +49,19 @@ From one 30 s sub to the stack and the finished image. The middle panel is the s
 
 The first night (15 November) gave 404 subs of 30 s under a dark sky, all of them usable. The second night (20 November) gave 827 subs under an 84% Moon, 34° from M31. The sky was 1.6 to 2 times brighter, each frame was about 30% noisier, and stars were about 15% wider (5.2 against 4.5 pixels).
 
-I scored every sub for M31's altitude, the Sun's altitude, sky level, noise, star count and star size. All 404 subs from the first night went into one folder. So did the 487 from the second night taken before M31 dropped below 35°. After that the star count halved, and the last frames were in dawn light. The stack kept 734 of the 891, 6 h 7 min in total.
+I scored every sub for M31's altitude, the Sun's altitude, sky level, noise, star count and star size. All 404 subs from the first night went into one folder. So did the 487 from the second night taken before M31 dropped below 35°. After that the star count halved, and the last frames were in dawn light. The Rust stack kept 715 of the 891, 5 h 58 min in total (the Python version kept 734).
 
-Against the first night alone, the signal-to-noise ratio of the stack rose by about 18%. It went from 5.6 to 6.6 in the faint outer disk and from 19.5 to 23.2 in the bright disk. The moonlit frames add less than dark ones, so the gain is less than the 30% that the sky noise alone predicted. The outer disk is a little smoother, with less colour mottling. At the size of the image above, the two versions are hard to tell apart.
+On the Python version's stacks, against the first night alone, the signal-to-noise ratio of the stack rose by about 18%. It went from 5.6 to 6.6 in the faint outer disk and from 19.5 to 23.2 in the bright disk. The moonlit frames add less than dark ones, so the gain is less than the 30% that the sky noise alone predicted. The outer disk is a little smoother, with less colour mottling. At the size of the image above, the two versions are hard to tell apart.
 
-Colour calibration matched the first night's (factors 0.715 / 1.000 / 0.956). The area both nights cover is about 7% smaller than one night's, so the 2:3 crop is too.
+The area both nights cover is about 7% smaller than one night's, so the 2:3 crop is too.
 
 ### Three nights
 
-A third night (7 December) gave 576 subs of 30 s with a 4% Moon below the horizon. M31 stayed between 36° and 90° and the Sun was below −23° for every frame, so all of them went into the folder. The sky level in the raw frames was about 8% above the first night's, far below the moonlit second night's. The stack kept 1,207 of the 1,467 subs, 10 h 4 min in total. The settings were the same as above.
+A third night (7 December) gave 576 subs of 30 s with a 4% Moon below the horizon. M31 stayed between 36° and 90° and the Sun was below −23° for every frame, so all of them went into the folder. The sky level in the raw frames was about 8% above the first night's, far below the moonlit second night's. The stack kept 1,178 of the 1,467 subs, 9 h 49 min in total (the Python version kept 1,207). The settings were the same as above.
 
-![Two versions of M31 side by side. Left, "two nights, 6 h 7 min". Right, "three nights, 10 h 4 min": the faint outer disk reaches further, the star clouds along the disk are more distinct, and the frame is slightly tighter around the galaxy.](images/m31_three_nights.jpg)
+![Two versions of M31 side by side. Left, "two nights, 5h 58m". Right, "three nights, 9h 49m". At this size the two look almost the same; the three-night version's faint outer disk is slightly smoother.](images/m31_three_nights.jpg)
 
-Against the two-night stack, the signal-to-noise ratio rose by 26 to 40% along the disk:
+On the Python version's stacks, against the two-night stack, the signal-to-noise ratio rose by 26 to 40% along the disk:
 
 - bright disk: 26 to 27 before, about 35 after
 - outer disk: 9.5 to 11 before, 13 to 14 after
@@ -71,15 +71,15 @@ I measured it on the colour-calibrated linear stacks, in 60-pixel boxes at the s
 
 In the image, the faint outer disk reaches further and the star clouds in the disk are easier to separate. At 1:1 the texture of the outer disk is smoother.
 
-Colour calibration moved little (factors 0.737 / 1.000 / 0.932). The area all three nights cover is 1476 × 3377 pixels, against 1589 × 3497 for two, because each night's framing was a little different. The galaxy fills more of the 2:3 crop, so two corners of the image above are now galaxy halo rather than sky.
+Colour calibration moved little (factors 0.652 / 0.920 / 1.000 for two nights, 0.696 / 0.941 / 1.000 for three, with blue set to 1). The area all three nights cover is 1714 × 3376 pixels, against 1573 × 3505 for two, because each night's framing was a little different.
 
 ## M42, the Orion Nebula
 
-![The Orion Nebula: a pink and white cloud with dark lanes, the four Trapezium stars visible in its bright centre, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
+![The Orion Nebula: a pink-magenta cloud with blue-white outer wings and dark dust lanes, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. The stack kept 714 of the 816, 5 h 57 min in total.
+ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. The stack kept 703 of the 816, 5 h 52 min in total (the Python version kept 714).
 
-The second night more than doubled the integration. Against the one-night stack (262 frames, 2 h 11 min), the sky noise in the linear stack fell from 0.000175 to 0.000112, and the signal-to-noise of the bright nebula rose by 1.61 times. The square root of the frame ratio predicts 1.65. In the image, the sky is smoother and the brown dust at the edges of the frame shows more clearly. The bright nebula changed little.
+The second night more than doubled the integration. On the Python version's stacks, against the one-night stack (262 frames, 2 h 11 min), the sky noise in the linear stack fell from 0.000175 to 0.000112, and the signal-to-noise of the bright nebula rose by 1.61 times. The square root of the frame ratio predicts 1.65. In the image, the sky is smoother and the brown dust at the edges of the frame shows more clearly. The bright nebula changed little.
 
 Nebula look, plus:
 
@@ -118,23 +118,23 @@ So the image above uses `[denoise] sky_strength = 0.9` next to `strength = 0.6`.
 
 The nebula keeps the 0.6 version's colour and contrast: 44.9 and 51 before, 45.0 and 49 after. The sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. I first made the image by hand this way. The setting gives the same `stretched.tif`, pixel for pixel.
 
-![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a faint nebula with a white, blown-out centre and little outer gas. Right, "darkroom (714 frames, 2 nights)": the Trapezium region, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
+![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, "darkroom (703 frames, 2 nights)": a pink nebula with much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
 
 On the left is the Seestar app's own stack of both nights. After each night the app had a stack of that session only (430 and 497 frames). Its Deep Sky Stack tool (Post-Processing in the app) then restacked all 947 saved subs on the telescope in about an hour, and kept 946. That includes the 131 low subs from the first night that darkroom left out. The app's stack has no plate solution, so I plate-solved it with Siril, and it is resampled onto darkroom's field through the two solutions.
 
 What was not fixed:
 
 - The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). A second night does not change that. The core detail above is what survives it. A proper HDR image would need a set of short exposures.
-- SPCC reported its usual "imprecise solution" warning, with 934 stars and factors 0.653 / 0.959 / 1.000.
-- The bottom corners of the frame are about 12/255 brighter than the top ones. Some of that is dust below the nebula and some is a leftover gradient.
+- SPCC used 1,300 stars, with factors 0.598 / 0.875 / 1.000.
+- The bottom corners of the frame are about 11/255 brighter than the top ones. Some of that is dust below the nebula and some is a leftover gradient.
 
 ## M81 and M82 (work in progress)
 
-![The galaxies M81 and M82 in a star field. M81, below centre, is a yellow-white spiral seen at an angle, with its arms faint around a bright core. M82, near the top, is a thin edge-on galaxy crossed by a dark dust lane.](images/m81_m82_final.jpg)
+![The galaxies M81 and M82 in a star field. M81, below centre, is a yellow-white spiral seen at an angle, with its arms faint around a bright core. M82, near the top, is a thin, cream, edge-on galaxy.](images/m81_m82_final.jpg)
 
 This target is still in progress. It has one night so far, and I plan to add more.
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6, through the IR-cut filter: one night (8 December) after M42 set, from 3:32 to 5:50 am. Siril kept 167 of 191 subs of 30 s, 1 h 24 min in total. The sky brightened by only about 7% toward dawn, so no subs were left out. The galaxy look's defaults are unchanged. The only setting is the crop around the two galaxies:
+ZWO Seestar S30 Pro at gain 200, Bortle 6, through the IR-cut filter: one night (8 December) after M42 set, from 3:32 to 5:50 am. The stack kept 168 of 191 subs of 30 s, 1 h 24 min in total. The sky brightened by only about 7% toward dawn, so no subs were left out. The galaxy look's defaults are unchanged. The only setting is the crop around the two galaxies:
 
 ```toml
 [finish]
@@ -145,7 +145,7 @@ The plan named the target `M 81`, but the Seestar filed the subs as `NGC 3031`, 
 
 What it shows so far:
 
-- The background is even across the frame (23 to 26 out of 255) and neutral.
+- The background is even across the frame (22 to 26 out of 255) and neutral.
 - M81's inner spiral arms and M82's dust lane are visible.
 - Stars are round to the corners.
 
@@ -154,10 +154,22 @@ What one night does not yet show:
 - M81's faint outer arms.
 - The red hydrogen plumes above and below M82. Through the IR-cut filter from a Bortle 6 sky these need many hours.
 
-SPCC reported its usual "imprecise solution" warning, with 1468 stars and factors 0.732 / 1.000 / 0.959. The master dark was 14.8 °C warmer than the subs.
+SPCC used 1,464 stars, with factors 0.689 / 0.940 / 1.000. The master dark was 14.8 °C warmer than the subs.
 
 ## M13, the Hercules Cluster
 
-![The globular cluster M13: a dense ball of yellow-white stars with a resolved edge, in a square crop with a few field stars.](images/m13_final.jpg)
+![The globular cluster M13: a dense ball of white-gold stars with a resolved edge, in a square crop with an orange star at left, a bright blue star lower right and a small galaxy in the top-left corner.](images/m13_final.jpg)
 
-ZWO Seestar S30 Pro: 15 of 18 subs of 30 s, 7.5 minutes in total, cut short by cloud. It uses the cluster look, which keeps the stars and skips StarNet. The crop is `crop = "1:1"` with `crop_scale = 0.45`, because the cluster is small in the frame. With so little integration time the sky is noisy at full size.
+ZWO Seestar S30 Pro: 15 of 18 subs of 30 s, 7.5 minutes in total, cut short by cloud. It uses the cluster look, which keeps the stars and skips StarNet. The crop is `crop = "1:1"` with `crop_scale = 0.45`, because the cluster is small in the frame. With so little integration time the sky is noisy at full size. The raw subs are no longer kept, so this image starts from the Python version's background-extracted stack (`bge.fits`). The Rust version ran everything after it: `color`, `denoise`, `stretch` and `finish`.
+
+## Rust and Python
+
+The same subs and settings through both versions, resampled onto the same field. The Python version stacked with Siril and ran GraXpert's programs. The Rust version does all of it itself.
+
+![M81 and M82 side by side. Left, "Python version (Siril, GraXpert)"; right, "Rust version". The two are nearly identical.](images/m81_rust_vs_python.jpg)
+
+![M42 side by side. Left, "Python version (Siril, GraXpert)"; right, "Rust version". The two are nearly identical.](images/m42_rust_vs_python.jpg)
+
+![M31 side by side. Left, "Python version (Siril, GraXpert)": a warmer outer disk with stronger dust contrast. Right, "Rust version": the same galaxy with a more violet outer disk.](images/m31_rust_vs_python.jpg)
+
+The two agree closely. The Rust version's colour factors are 8 to 12% lower in red and green than Siril's (see [benchmarks](benchmarks.md#do-the-two-versions-and-the-two-machines-agree)), which shows most in M31's outer disk.
