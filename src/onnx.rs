@@ -78,10 +78,13 @@ fn build_session(
         use ort::execution_providers::coreml::{
             CoreMLComputeUnits, CoreMLExecutionProvider, CoreMLModelFormat,
         };
-        let ep = CoreMLExecutionProvider::default()
+        let mut ep = CoreMLExecutionProvider::default()
             .with_model_format(CoreMLModelFormat::MLProgram)
-            .with_compute_units(CoreMLComputeUnits::All)
-            .build();
+            .with_compute_units(CoreMLComputeUnits::All);
+        if let Some(dir) = coreml_cache_dir(model_path, dim_override) {
+            ep = ep.with_model_cache_dir(dir.to_string_lossy());
+        }
+        let ep = ep.build();
         if let Ok(b) = builder.with_execution_providers([ep]) {
             if let Ok(sess) = b.commit_from_file(model_path) {
                 return Ok((sess, "CoreML"));
@@ -122,6 +125,22 @@ fn build_session(
         .commit_from_file(model_path)
         .map_err(|e| StageError::new(format!("ort load {}: {e}", model_path.display())))?;
     Ok((sess, "CPU"))
+}
+
+/// Folder for CoreML's compiled copy of `model_path`, so later runs skip the 2-3 s compile.
+/// ONNX Runtime reuses a compiled model when the graph's structure matches, even if the weights
+/// differ, so the folder name carries the model's path, size and modification time (and the
+/// batch override): a changed model file gets a folder of its own. `None` if it cannot be made.
+#[cfg(target_os = "macos")]
+fn coreml_cache_dir(model_path: &Path, dim_override: Option<(&str, i64)>) -> Option<std::path::PathBuf> {
+    use sha2::{Digest, Sha256};
+    let meta = std::fs::metadata(model_path).ok()?;
+    let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
+    let key = format!("{}|{}|{mtime}|{dim_override:?}", model_path.display(), meta.len());
+    let name = hex::encode(&Sha256::digest(key.as_bytes())[..8]);
+    let dir = crate::paths::cache_dir().join("coreml").join(name);
+    std::fs::create_dir_all(&dir).ok()?;
+    Some(dir)
 }
 
 // ---------------------------------------------------------------- shared tile padding
