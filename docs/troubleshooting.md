@@ -4,7 +4,7 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 ## `doctor` says the GPU or ONNX Runtime is missing
 
-`doctor` reports the GPU that `stack` found (Metal, DirectX 12 or Vulkan) and the ONNX Runtime execution providers (CoreML on macOS, DirectML on Windows, CUDA only in a `--features cuda` build). Without a usable GPU, `stack` falls back to the CPU by itself, and the AI stages fall back to the CPU too. They still work, but they are slower. `--cpu` on `stack`, `bge`, `denoise`, `deconv` and `run` forces the CPU. Use it to check whether a problem comes from the GPU.
+`doctor` reports the GPU that `stack` found (Metal, DirectX 12 or Vulkan) and the ONNX Runtime execution providers (CoreML on macOS, DirectML on Windows, CUDA only in a `--features cuda` build). Without a usable GPU, `stack` falls back to the CPU by itself, and the AI stages fall back to the CPU too. They still work, but they are slower. `stack` also uses the CPU when the only adapter is a software one, such as WARP on a Windows machine with no GPU, because the software adapter is slower than darkroom's own CPU code. `--cpu` on `stack`, `bge`, `denoise`, `deconv` and `run` forces the CPU. Use it to check whether a problem comes from the GPU.
 
 ## CUDA is not used
 
