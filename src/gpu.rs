@@ -232,8 +232,12 @@ impl GpuStacker {
         let out_h = canvas.height;
         let npix_total = out_w * out_h;
 
-        // Size strips so strip_all_buf stays well under both 256 MB and max_storage_binding
-        let max_strip_bytes = (256usize << 20).min(self.max_storage_binding as usize / 2);
+        // Size strips so strip_all_buf stays within 1 GB, half of max_storage_binding and
+        // max_buffer. Each strip debayers a source window of every frame that is tens of rows
+        // taller than the strip, so short strips repeat most of that work: with 1,178 frames a
+        // 256 MB cap gave 7-row strips and debayered every row about five times.
+        let max_strip_bytes =
+            (1usize << 30).min(self.max_storage_binding as usize / 2).min(self.max_buffer as usize);
         let bytes_per_row = (n_frames * out_w * 16).max(1);
         let strip_h_max = (max_strip_bytes / bytes_per_row).clamp(1, 256).min(out_h);
 

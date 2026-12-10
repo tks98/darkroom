@@ -1,6 +1,13 @@
 //! Calibrated f16 CFA frames, held in RAM when they fit the budget, otherwise in a scratch
 //! file next to the output that is read back a row window at a time.
 //!
+//! Stacking walks the output in strips, and with many frames a strip is only a few rows tall,
+//! while each frame's source window for it is tens of rows. Read straight from disk, that read
+//! the whole file several times over in small pieces, which was slow on Windows and hopeless on
+//! a hard disk. So the disk backing keeps, per frame, a block of rows read ahead in one piece
+//! (about [`FrameStore::set_read_budget`] bytes across all kept frames), and serves the strips
+//! from it: the file is then read about once, in large sequential pieces.
+//!
 //! The stacker only ever needs, for one output strip, the few hundred source rows each frame
 //! maps onto it, so nothing has to hold every frame at once: not RAM, and not the GPU (which on
 //! Apple silicon shares RAM; uploading 20 GB of frames there made allocations fail without an
@@ -8,13 +15,25 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use crate::error::{Result, StageError};
 
 enum Backing {
     Ram(Vec<Option<Vec<u16>>>),
-    Disk { file: File, path: PathBuf },
+    Disk { file: File, path: PathBuf, windows: Vec<Mutex<Window>> },
 }
+
+/// Rows `[y0, y0 + rows)` of one frame, read from the scratch file in one piece.
+#[derive(Default)]
+struct Window {
+    y0: usize,
+    rows: usize,
+    data: Vec<u16>,
+}
+
+/// Bytes of read-ahead rows held across all kept frames unless set otherwise.
+const DEFAULT_READ_BUDGET: u64 = 2_000_000_000;
 
 pub struct FrameStore {
     backing: Backing,
@@ -22,6 +41,8 @@ pub struct FrameStore {
     pub height: usize,
     /// Store slot of each frame in use, in stacking order (set by [`FrameStore::keep`]).
     order: Vec<usize>,
+    /// Bytes of read-ahead rows across all kept frames (disk backing only).
+    read_budget: u64,
 }
 
 impl FrameStore {
@@ -47,9 +68,21 @@ impl FrameStore {
                     bytes as f64 / 1e9
                 ))
             })?;
-            Backing::Disk { file, path }
+            Backing::Disk { file, path, windows: (0..n).map(|_| Mutex::new(Window::default())).collect() }
         };
-        Ok(Self { backing, width, height, order: (0..n).collect() })
+        Ok(Self { backing, width, height, order: (0..n).collect(), read_budget: DEFAULT_READ_BUDGET })
+    }
+
+    /// Bytes of rows the disk backing may hold read ahead, across all kept frames.
+    pub fn set_read_budget(&mut self, bytes: u64) {
+        self.read_budget = bytes;
+    }
+
+    /// Rows read ahead per frame: the budget shared by the kept frames, at least `need`.
+    fn read_ahead_rows(&self, need: usize) -> usize {
+        let per_row = (self.order.len().max(1) as u64) * (self.width as u64) * 2;
+        let rows = (self.read_budget / per_row.max(1)) as usize;
+        rows.max(need).min(self.height)
     }
 
     pub fn in_ram(&self) -> bool {
@@ -84,6 +117,11 @@ impl FrameStore {
 
     /// Keep only these slots, in this order; frames are then addressed 0..len().
     pub fn keep(&mut self, slots: &[usize]) {
+        if let Backing::Disk { windows, .. } = &mut self.backing {
+            for w in windows.iter_mut() {
+                *w.get_mut().unwrap_or_else(|e| e.into_inner()) = Window::default();
+            }
+        }
         if let Backing::Ram(v) = &mut self.backing {
             let mut keep = vec![false; v.len()];
             for &s in slots {
@@ -118,10 +156,24 @@ impl FrameStore {
                 .as_ref()
                 .map(|f| f[a..b].to_vec())
                 .ok_or_else(|| StageError::new("stack cache: frame was dropped")),
-            Backing::Disk { file, .. } => {
-                let mut out = vec![0u16; b - a];
-                read_at(file, bytemuck::cast_slice_mut(&mut out), slot_offset(slot, self.frame_px()) + (a as u64) * 2)?;
-                Ok(out)
+            Backing::Disk { file, windows, .. } => {
+                let mut win = windows[slot].lock().unwrap_or_else(|e| e.into_inner());
+                if y0 < win.y0 || y0 + rows > win.y0 + win.rows {
+                    // Refill: read ahead in the direction the strips move. Strips go down the
+                    // output; a frame turned upside down walks its rows upwards instead.
+                    let n = self.read_ahead_rows(rows);
+                    let start = if win.rows > 0 && y0 < win.y0 { (y0 + rows).saturating_sub(n) } else { y0.min(self.height - n) };
+                    win.data.resize(n * self.width, 0);
+                    read_at(
+                        file,
+                        bytemuck::cast_slice_mut(&mut win.data),
+                        slot_offset(slot, self.frame_px()) + (start * self.width) as u64 * 2,
+                    )?;
+                    win.y0 = start;
+                    win.rows = n;
+                }
+                let off = (y0 - win.y0) * self.width;
+                Ok(win.data[off..off + rows * self.width].to_vec())
             }
         }
     }

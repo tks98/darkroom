@@ -637,6 +637,8 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
 
     // Keep only the selected frames (frees the RAM held by the others)
     store.keep(&kept_indices);
+    // Read-ahead for the disk cache: a quarter of the RAM budget, at most 4 GB.
+    store.set_read_budget((cfg.ram_budget_bytes as u64 / 4).min(4_000_000_000));
 
     // Pass 3: GPU (wgpu) or Rayon CPU strip stacking
     let t_stack = Instant::now();
@@ -904,6 +906,28 @@ mod tests {
             assert_eq!(st.read_rows(1, 0, 1).unwrap(), vec![1u16; w]);
             assert!(st.read_rows(0, 6, 3).is_err());
         }
+    }
+
+    #[test]
+    fn disk_read_ahead_returns_the_same_rows_in_any_order() {
+        let (w, h) = (16usize, 40usize);
+        // Every pixel distinct: frame * 10000 + row * 100 + column
+        let frames: Vec<Vec<u16>> =
+            (0..3).map(|f| (0..w * h).map(|i| (f * 10000 + (i / w) * 100 + i % w) as u16).collect()).collect();
+        let dir = std::env::temp_dir().join(format!("darkroom-readahead-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut st = store_of(&frames, w, h, false, &dir);
+        st.keep(&[2, 0]);
+        // 5 rows of read-ahead per frame: small enough to refill often, in both directions
+        st.set_read_budget((2 * w * 2 * 5) as u64);
+        let want = |f: usize, y0: usize, rows: usize| frames[f][y0 * w..(y0 + rows) * w].to_vec();
+        for &(y0, rows) in &[(0, 3), (2, 3), (4, 2), (9, 7), (30, 10), (35, 5), (12, 4), (10, 3), (0, 40), (1, 1)] {
+            assert_eq!(st.read_rows(0, y0, rows).unwrap(), want(2, y0, rows), "rows {y0}+{rows}");
+            assert_eq!(st.read_rows(1, y0, rows).unwrap(), want(0, y0, rows), "rows {y0}+{rows}");
+        }
+        assert!(st.read_rows(0, 38, 3).is_err());
+        drop(st);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
