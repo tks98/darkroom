@@ -28,9 +28,9 @@ doctor_args=()
 
 expand_dir() {
     local d="$1"
+    # shellcheck disable=SC2088  # the "~/"* pattern matches a literal "~/" typed by the user
     case "$d" in
         "~") d="$HOME" ;;
-        # shellcheck disable=SC2088  # matches a literal "~/" typed by the user
         "~/"*) d="$HOME/${d#\~/}" ;;
         /*) ;;
         *) d="$orig_pwd/$d" ;;
