@@ -67,7 +67,7 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 - [Planning a night](docs/planning.md): Seestar plans as files, and the QR code the app imports
 - [Troubleshooting](docs/troubleshooting.md)
 - [Glossary](docs/glossary.md)
-- [Gallery](docs/gallery.md): M31, M42 and M13
+- [Gallery](docs/gallery.md): M31, M42, M81/M82 (in progress) and M13
 - [Using darkroom with an AI agent](docs/agents.md)
 - [History](docs/history.md) and [design notes](docs/design-notes.md): how darkroom was built and checked
 

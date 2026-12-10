@@ -174,7 +174,7 @@ FITS and TIFF headers from the Seestar contain the observing site's latitude and
 
 I develop the Rust version of darkroom on macOS on Apple Silicon (Metal and CoreML). It compiles for Windows and Linux, but I have not run it there. Nobody has checked it end to end on every target below. I have not rerun the whole set of targets below with the Rust version. They were processed with the earlier Python version:
 
-- Seestar S30 Pro: three targets (M31, M42 and M13).
+- Seestar S30 Pro: four targets (M31, M42, M81/M82 and M13).
 - Original Seestar S30: two mosaics.
 - ZWO ASI294MC Pro: two targets, calibrated with raw darks, bias frames and flats.
 
