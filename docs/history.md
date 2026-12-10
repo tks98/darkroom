@@ -226,3 +226,27 @@ I rewrote darkroom as one Rust program, on the branch `rust-v2`. It no longer ne
 The skip records moved to `<work>/logs/<stage>.params.json`, and every stage has algorithm version 2. A work directory made by the Python version therefore reruns every stage.
 
 I have not compared the Rust output with the Python output pixel by pixel. The two will differ, because the stacker, the plate solver, SPCC and the stretch are new code. Treat any image from the Python version as a different process, and look at the Rust result stage by stage.
+
+## One curve for the sky blend, and a soft black point
+
+On two nights of M81 with `sky_strength = 1.0` and `black = 0.10`, the sky was darker but each galaxy sat in a hazy zone with an edge. Going outward from M81, the finished image held a plateau of about 15/255 out to 420 px and then dropped to 7. Without the sky blend, the same range fell only from 23 to 21.
+
+The cause was in `stretch`. It measured a curve on each of the two denoised images (GHS's sky point, the autostretch's shadow clip and midtone, and the saturation floor). The cleaner sky image got a harder stretch, so the faint glow around the galaxy was brighter in one version than in the other, and the mask's hand-over showed as a ring. `stretch` now measures the curve on the `strength` image and applies it to both. Blending before the stretch would not fix it either: the stretch would then measure the cleaner sky and stretch the whole image harder, which made M42 paler in an earlier test.
+
+The hard black point made it worse. It cut the sky to near black, while the galaxy's faint glow stayed above the clip and got multiplied up. `[finish] black_knee` adds a soft knee, so values just below `black` are compressed instead of cut. With the shared curve and `black_knee = 0.08`, the profile fell smoothly from 13 to 11, and the sky noise dropped from 9.1 to 1.1. The faintest outer arms got a little softer, because they sit where the mask hands over.
+
+`stretch` is now algorithm version 3, so existing work directories rerun it once. Without `sky_strength` its output is unchanged, byte for byte. `black_knee` defaults to 0, which is the old hard clip.
+
+I reran both gallery images with their settings to see how much this moves them (both use `sky_strength = 0.9`). With the old code the sky version got the harder stretch, so where the mask hands over (10 to 14% of the image) the blend was lifted by 2 to 4 levels out of 255, and on M31 the sky itself was 2 levels lower. With one curve that difference is 0. On M42 the finished image is 3 levels darker on average, mostly in the faint gas (9 levels at most). On M31 the sky went from 20 to 17, and the colour moved more than the brightness. The old sky version came out bluer, so `[finish] neutral` took more blue out of the whole image, and the gallery's `balance = "0.92,0.90,1.18"` was tuned with that. With the new code the same settings give a bluer, more violet disk. A blue balance of about 1.10 brings the inner disk back to the old tan. I left the gallery images alone in this change. The next entry rebuilds them.
+
+## HDR for bright regions, green removal, and natural colour for M31
+
+I looked at the M31 and M42 images again at 1:1. The middle of M42 was one flat pink shade with a green glow at the Trapezium. The linear stack is not clipped there: the centre is about 22 times the sky and no pixel is near saturation. The stretch had flattened it, and `core`, which lowers a bright region through a 12-pixel blur, kept it flat. Raising `core` or GHS's highlight protection changed little.
+
+`[finish] hdr` splits the starless layer's log brightness into a base, from a guided filter with a radius of 30 pixels, and the detail on top. Above 35% brightness it compresses the base and strengthens the detail. The guided filter follows edges, so no halo forms where a bright region ends. It works on the starless layer, so the stars keep their brightness. `[finish] green` removes a green cast from the finished image (SCNR, average neutral). Both default to 0, and with that `finish` gives the same output, byte for byte.
+
+M42 now uses `hdr = 0.5` and `green = 0.8`. The folds of gas around the Trapezium show, and the green glow is gone.
+
+Most of M31's blue-violet disk came from `balance = "0.92,0.90,1.18"` and `blue_shift = 1`. The balance multiplies every pixel before the stretch, and `neutral` only removes the sky's colour, so it turned the stars blue as well: 20% of the bright stars were blue-dominant and 1% red. M31 now uses SPCC's colour with `sat = 2.0`, `yb = 2.1`, `mid = 0.40` and `hdr = 0.3`. The core is golden, and the bluer outer disk and the star cloud NGC 206 come from the data.
+
+I also checked whether SPCC itself leans blue. It weights the Gaia star spectra by wavelength (energy to photon counts) but not the white reference. That looked like a bug at first. Siril does the same, though, and its source says the white references are already stored as photon counts, so darkroom matches Siril and I left it alone. The field stars toward M31 come out bluer than the galaxy because the galaxy's light is mostly from old, red stars.

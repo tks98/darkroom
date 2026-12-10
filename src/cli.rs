@@ -218,6 +218,12 @@ enum Cmd {
         #[arg(long)]
         black: Option<f64>,
         #[arg(long)]
+        black_knee: Option<f64>,
+        #[arg(long)]
+        hdr: Option<f64>,
+        #[arg(long)]
+        green: Option<f64>,
+        #[arg(long)]
         erode: Option<i64>,
         #[arg(long)]
         blue_shift: Option<f64>,
@@ -578,7 +584,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Finish {
             work, config, gamma, star_strength, mid, sat, yb, core, sharpen, sharpen_radius,
-            black, erode, blue_shift, core_white, no_neutral, crop, crop_center, crop_scale,
+            black, black_knee, hdr, green, erode, blue_shift, core_white, no_neutral, crop, crop_center, crop_scale,
             stars, out,
         } => {
             let mut ov = HashMap::new();
@@ -591,6 +597,9 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(v) = sharpen { ov.insert(("finish".into(), "sharpen".into()), Val::Float(v)); }
             if let Some(v) = sharpen_radius { ov.insert(("finish".into(), "sharpen_radius".into()), Val::Float(v)); }
             if let Some(v) = black { ov.insert(("finish".into(), "black".into()), Val::Float(v)); }
+            if let Some(v) = black_knee { ov.insert(("finish".into(), "black_knee".into()), Val::Float(v)); }
+            if let Some(v) = hdr { ov.insert(("finish".into(), "hdr".into()), Val::Float(v)); }
+            if let Some(v) = green { ov.insert(("finish".into(), "green".into()), Val::Float(v)); }
             if let Some(v) = erode { ov.insert(("finish".into(), "erode".into()), Val::Int(v)); }
             if let Some(v) = blue_shift { ov.insert(("finish".into(), "blue_shift".into()), Val::Float(v)); }
             if let Some(v) = core_white { ov.insert(("finish".into(), "core_white".into()), Val::Float(v)); }

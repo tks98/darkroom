@@ -43,8 +43,12 @@ pub const STRETCHED_TIF: &str = "stretched.tif";
 pub const STARLESS_FILE: &str = "starless.tif";
 pub const FINAL_BASE: &str = "final";
 
-pub fn algorithm_version(_stage: &str) -> u32 {
-    2 // v2 pure-Rust native pipeline
+pub fn algorithm_version(stage: &str) -> u32 {
+    match stage {
+        // 3: with sky_strength, the sky version is stretched with the target's curve.
+        "stretch" => 3,
+        _ => 2, // v2 pure-Rust native pipeline
+    }
 }
 
 pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
@@ -110,6 +114,9 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
         sharpen: s.get_f64("finish", "sharpen"),
         sharpen_radius: s.get_f64("finish", "sharpen_radius"),
         black: s.get_f64("finish", "black"),
+        black_knee: s.get_f64("finish", "black_knee"),
+        hdr: s.get_f64("finish", "hdr"),
+        green: s.get_f64("finish", "green"),
         erode: s.get_i64("finish", "erode").max(0) as usize,
         neutral: s.get_bool("finish", "neutral"),
         crop: crop.clone(),
@@ -647,7 +654,8 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             serde_json::Value::Object(m)
         }
         "starnet" => starnet_params(s),
-        "finish" => serde_json::json!({
+        "finish" => {
+            let mut v = serde_json::json!({
             "gamma": s.get_f64("finish", "gamma"),
             "star_strength": s.get_f64("finish", "star_strength"),
             "mid": s.get_f64("finish", "mid"),
@@ -665,7 +673,20 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             "stars": s.get_str("finish", "stars").unwrap_or("reduce"),
             "blue_shift": s.get_f64("finish", "blue_shift"),
             "core_white": s.get_f64("finish", "core_white"),
-        }),
+            });
+            // Recorded only when set, so work directories from before the setting stay up to date.
+            let knee = s.get_f64("finish", "black_knee");
+            if knee != 0.0 {
+                v["black_knee"] = serde_json::json!(knee);
+            }
+            for key in ["hdr", "green"] {
+                let x = s.get_f64("finish", key);
+                if x != 0.0 {
+                    v[key] = serde_json::json!(x);
+                }
+            }
+            v
+        }
         _ => serde_json::json!({}),
     }
 }

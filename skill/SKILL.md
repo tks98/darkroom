@@ -212,7 +212,8 @@ the end.
   denoise removes detail, lower `[denoise] strength`.
 - A stronger denoise can clean a grainy sky but make the target paler. In
   that case, keep `strength` for the target. Set `[denoise] sky_strength` for
-  the sky (0.9 on M42). darkroom blends the two after the stretch. Check
+  the sky (0.9 on M42). darkroom stretches both with the curve measured on
+  the `strength` version and blends them after the stretch. Check
   `stretched_mask.jpg`: white should cover the target and bright stars. Look
   for a seam at 1:1.
 
@@ -240,6 +241,11 @@ the end.
   near the linear level of the sky (0.0023 on M31), not 0.
 - If `[stretch] balance` is not 1,1,1, look for a colour cast (teal, purple)
   in the sky and the outer disk. Do this before you continue.
+- A balance multiplies every pixel. `[finish] neutral` removes only the
+  colour of the sky, so the balance also changes the colour of every star. On
+  M31, a blue balance of 1.18 made 20% of the bright stars blue. To change
+  the colour of a galaxy, first try a higher `[finish] sat` on the
+  calibrated colour.
 
 ### After `starnet`
 - Look at `starless.tif`. Look for blotches or holes where bright stars were.
@@ -257,7 +263,13 @@ an outer part of the target:
 - Stars smaller, but all still present. If faint stars vanished, the star
   reduction is too strong.
 - Colour plausible for the object. No colour fringe where the galaxy mask
-  ends.
+  ends. A green cast in a nebula's centre: try `[finish] green` (0.8 on M42).
+- A large bright region should show structure, not one flat shade. If it is
+  flat and the linear stack is not clipped there, try `[finish] hdr` (0.3 to
+  0.5) as variants.
+- With a dark sky, measure a radial profile outward from the target. A
+  plateau that ends in a step is a hazy zone from processing: add
+  `[finish] black_knee`. See `skills/astro-artifact-diagnosis/SKILL.md`.
 
 ## Tuning: always compare variants
 
@@ -292,9 +304,12 @@ The main `finish` settings, their effect, and what too far looks like:
 | `sat` | overall saturation of the starless layer | noise turns into colour blotches |
 | `yb` | stretches yellow/blue differences inside the target only | core goes green-yellow, arms purple (seen at 2.6 on M31) |
 | `core` | lowers a near-white core, keeps its detail | flat, greyish core (0.4 on M31) |
+| `hdr` | compresses a large bright region and brings out the structure inside it, with no halo (M42: 0.5) | red specks and grain in the brightest gas (0.7 on M42) |
+| `green` | removes a green cast, such as M42's green centre (M42: 0.8) | real teal gas turns grey at 1 |
 | `sharpen` | masked unsharp mask on the target | halos along dust lanes, grain |
 | `sharpen_radius` | 2 sharpens fine detail. Around 25 acts as local contrast and clears a hazy look (M31 with GHS: `sharpen` 0.8, radius 25) | `sharpen` 1.2 at radius 25 looked crunchy and grainy at 1:1 |
-| `black` | black point on the starless layer. Raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk |
+| `black` | black point on the starless layer. Raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk. With a hard clip, a high `black` leaves a hazy zone around a galaxy: add `black_knee` |
+| `black_knee` | soft knee at the black point, so the sky darkens without a step around the target (M81: `black = 0.10`, `black_knee = 0.08`) | a wide knee lifts the darkest sky again |
 | `crop` | `"W:H"` (largest box of that shape centred on the brightest part of the target), or `"x,y,w,h"` | target touching the edge. Use `crop_center` if the centre is wrong |
 
 These `[stretch]` settings are worth varying for a galaxy. `stretch`

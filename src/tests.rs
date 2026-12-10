@@ -699,3 +699,92 @@ fn test_calibrate_cfa_rows_and_fits_direct_match_full_frame() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn test_black_point_knee() {
+    use crate::finish::BlackPoint;
+    // Without a knee it is the plain clip.
+    let hard = BlackPoint::new(0.1, 0.0);
+    assert_eq!(hard.apply(0.05), 0.0);
+    assert!((hard.apply(0.55) - 0.5).abs() < 1e-6);
+    // With a knee: ends fixed, monotonic, and nothing just below the black point is cut to 0.
+    let soft = BlackPoint::new(0.1, 0.08);
+    assert!(soft.apply(0.0).abs() < 1e-6);
+    assert!((soft.apply(1.0) - 1.0).abs() < 1e-6);
+    assert!(soft.apply(0.09) > 0.0);
+    let mut prev = -1.0f32;
+    for i in 0..=1000 {
+        let y = soft.apply(i as f32 / 1000.0);
+        assert!(y >= prev);
+        prev = y;
+    }
+}
+
+#[test]
+fn test_box_mean_matches_brute_force() {
+    use crate::finish::box_mean;
+    let (w, h, r) = (9usize, 7usize, 2usize);
+    let src: Vec<f32> = (0..w * h).map(|i| ((i * 37) % 11) as f32).collect();
+    let refl = |i: isize, n: usize| -> usize {
+        let p = 2 * n as isize;
+        let mut k = i.rem_euclid(p);
+        if k >= n as isize {
+            k = p - 1 - k;
+        }
+        k as usize
+    };
+    let got = box_mean(&src, w, h, r);
+    for y in 0..h {
+        for x in 0..w {
+            let mut s = 0.0f64;
+            for dy in -(r as isize)..=(r as isize) {
+                for dx in -(r as isize)..=(r as isize) {
+                    s += src[refl(y as isize + dy, h) * w + refl(x as isize + dx, w)] as f64;
+                }
+            }
+            let want = s / ((2 * r + 1) * (2 * r + 1)) as f64;
+            assert!((got[y * w + x] as f64 - want).abs() < 1e-4, "({x},{y}) {} vs {want}", got[y * w + x]);
+        }
+    }
+}
+
+#[test]
+fn test_hdr_compress_leaves_faint_parts_and_keeps_order() {
+    use crate::finish::hdr_compress;
+    let (w, h) = (80usize, 80usize);
+    // faint sky with a bright disc in the middle that has some ripple on it
+    let mut rgb = vec![0.0f32; w * h * 3];
+    for y in 0..h {
+        for x in 0..w {
+            let d = ((x as f32 - 40.0).powi(2) + (y as f32 - 40.0).powi(2)).sqrt();
+            let v = if d < 20.0 { 0.85 + 0.05 * ((x as f32) * 0.8).sin() } else { 0.08 };
+            for c in 0..3 {
+                rgb[(y * w + x) * 3 + c] = v * [1.0, 0.9, 0.8][c];
+            }
+        }
+    }
+    assert_eq!(hdr_compress(&rgb, w, h, 0.0), rgb);
+    let out = hdr_compress(&rgb, w, h, 0.5);
+    let px = |img: &[f32], x: usize, y: usize, c: usize| img[(y * w + x) * 3 + c];
+    // the faint sky far from the disc does not change
+    assert!((px(&out, 2, 2, 0) - px(&rgb, 2, 2, 0)).abs() < 1e-5);
+    // the bright disc gets darker but stays brighter than the sky
+    assert!(px(&out, 40, 40, 0) < px(&rgb, 40, 40, 0) - 0.05);
+    assert!(px(&out, 40, 40, 0) > px(&out, 2, 2, 0) * 2.0);
+    // colour ratios are kept
+    let r0 = px(&rgb, 40, 40, 2) / px(&rgb, 40, 40, 0);
+    let r1 = px(&out, 40, 40, 2) / px(&out, 40, 40, 0);
+    assert!((r0 - r1).abs() < 1e-3);
+}
+
+#[test]
+fn test_remove_green() {
+    use crate::finish::remove_green;
+    let mut a = vec![0.2f32, 0.6, 0.4, 0.5, 0.3, 0.5];
+    remove_green(&mut a, 1.0);
+    assert!((a[1] - 0.3).abs() < 1e-6); // green clipped to the mean of red and blue
+    assert!((a[4] - 0.3).abs() < 1e-6); // not green: unchanged
+    let mut b = vec![0.2f32, 0.6, 0.4];
+    remove_green(&mut b, 0.5);
+    assert!((b[1] - 0.45).abs() < 1e-6);
+}
