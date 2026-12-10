@@ -284,3 +284,9 @@ A review before merging fixed these problems:
 - `inspect` counted at most 200 stars per sub, so the star count could not show cloud. It now counts up to 2000. It still measures FWHM and roundness on 200 stars, as `stack` does. Its `--keep-fwhm` tip now counts only the subs with wide stars.
 - The release job called `gh release` with no repository named, so it would have failed.
 
+## Denoise stride 192 by default, and M81 from two sessions
+
+I reran M31, M42 and M81/M82 with the current `main` and the gallery settings, once with `[denoise] stride = 192` and once with 128. On all three, 192 halved `denoise`: 10 to 11.5 s against 18 to 20.5 s. Each target runs the model twice, because each uses `sky_strength`. The finished images differed by about 1 level out of 255 on average, spread evenly as grain, with no pattern at the tile edges. Two runs at 128 differ from each other by 0.2 to 0.5 levels. `stride = 192` is now the default. A work directory denoised before this change has no `stride` in its record, so it runs `denoise` again once. With `stride = 128` the result is the same as before.
+
+The M31 and M42 images in the gallery are from the earlier runs at 128. The reruns look the same, so I left them. The M81/M82 image is new. It uses both sessions, 1 h 46 min, and the settings from [one curve for the sky blend](#one-curve-for-the-sky-blend-and-a-soft-black-point). See the [gallery](gallery.md#m81-and-m82-work-in-progress).
+

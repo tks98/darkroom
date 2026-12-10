@@ -1,6 +1,6 @@
 # Benchmarks
 
-How long darkroom takes on three real sessions, on a Mac and on a Windows PC, and how the Rust version compares with the earlier Python version (Siril and GraXpert). I measured everything on 9 and 10 December 2026. The Rust numbers are for `main` after the stacking speed-up (tks98/darkroom#35), with StarNet2 2.6.2.
+This page gives how long darkroom takes on three real sessions, on a Mac and on a Windows PC. It also compares the Rust version with the earlier Python version (Siril and GraXpert). [The current version](#the-current-version-on-the-mac) has the latest numbers. The sections after it compare the machines and the two versions. I measured them on 9 and 10 December 2026, for `main` after the stacking speed-up (tks98/darkroom#35), with StarNet2 2.6.2.
 
 ## The data
 
@@ -26,6 +26,27 @@ Each run used the target's `darkroom.toml` from the gallery, with the same setti
 | Stacking | wgpu Metal | wgpu Vulkan |
 | AI models | ONNX Runtime CoreML | ONNX Runtime CUDA 12.9 + cuDNN 9 (`--features cuda`), or DirectML |
 | StarNet | StarNet2 2.6.2 (Apple Silicon, CoreML) for Rust; the older StarNet v2.0.2 for Python | not installed |
+
+## The current version on the Mac
+
+Seconds for each stage, from the `timings:` line of one `run` on the M1 Max, on 10 December 2026. The build is `main` after the GPU stacking change (tks98/darkroom#40), the deconvolution fix (tks98/darkroom#43) and with `[denoise] stride = 192`, the default since then. Each target used its settings from the [gallery](gallery.md). M81/M82 now has two sessions, 261 subs, so its numbers do not compare with the tables below. Both `denoise` columns run the model twice, because each target also uses `sky_strength`.
+
+| Stage | M81/M82 | M42 | M31 |
+|---|---|---|---|
+| subs (kept) | 261 (211) | 816 (703) | 1,467 (1,178) |
+| `stack` | 5.8 | 17.7 | 37.9 |
+| `bge` | 0.9 | 1.0 | 0.9 |
+| `color` | 0.2 | 0.4 | 0.2 |
+| `denoise`, stride 192 | 11.5 | 9.8 | 10.6 |
+| `denoise`, stride 128 | 20.5 | 18.2 | 20.1 |
+| `deconv` | | | 14.7 |
+| `stretch` | 0.7 | 0.6 | 0.7 |
+| `starnet` | 7.6 | 6.5 | 7.3 |
+| `finish` | 0.8 | 0.9 | 1.1 |
+| **total** | **27.7** | **36.9** | **73.4** |
+
+- With stride 192, `denoise` takes about half as long, and it is no longer the longest stage. The finished images differ from stride 128 by about 1 level out of 255 on average. The difference is spread evenly as grain, with no pattern at the tile edges. Two runs at 128 differ from each other by 0.2 to 0.5 levels, mostly in StarNet's output.
+- `stack` varied by up to 4.6 s between runs of the same target.
 
 ## Mac: Rust and Python
 

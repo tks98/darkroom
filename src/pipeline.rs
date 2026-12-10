@@ -656,6 +656,8 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             let mut m = serde_json::Map::new();
             m.insert("strength".into(), serde_json::json!(s.get_f64("denoise", "strength")));
             let dstride = s.get_i64("denoise", "stride");
+            // Recorded unless it is 128, the only stride before 10 December 2026. Work folders
+            // denoised then have no `stride` key, so they rerun denoise once at the new default.
             if dstride != 128 {
                 m.insert("stride".into(), serde_json::json!(dstride));
             }

@@ -114,7 +114,7 @@ Look at each night's frames before you add them. `darkroom inspect` helps (see [
 - `bright-sky`: sky much brighter than the median (Moon, twilight or haze)
 - `few-stars`: less than half the median number of stars (cloud)
 
-Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dark first. On the two nights of M81 (261 subs) it took about 1 s. It flagged 70 subs as `bright-sky` and `few-stars`. They are the first night's early subs, from twilight. The FWHM and roundness are the numbers that `stack` uses for `keep_fwhm` and `keep_round`. `inspect` does not change what `stack` keeps. To leave subs out, move them out of the folder, or set `keep_*`.
+Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dark first. On the two nights of M81 (261 subs) it took about 1 s. It flagged 70 subs as `bright-sky` and `few-stars`. They are the second session's subs, taken at the end of twilight. The FWHM and roundness are the numbers that `stack` uses for `keep_fwhm` and `keep_round`. `inspect` does not change what `stack` keeps. To leave subs out, move them out of the folder, or set `keep_*`.
 
 ## Re-running
 
