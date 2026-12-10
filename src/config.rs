@@ -339,7 +339,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         // [denoise]
         SchemaEntry { section: "denoise", key: "strength", typ: Float, default: Val::Float(0.6), doc: "denoise strength 0..1" },
         SchemaEntry { section: "denoise", key: "sky_strength", typ: Float, default: Val::Float(0.0), doc: "denoise strength 0..1 for the sky, blended in after the stretch (strength then sets the target); 0 = off" },
-        SchemaEntry { section: "denoise", key: "stride", typ: Int, default: Val::Int(128), doc: "denoise tile stride in pixels (64..224; default 128 matches GraXpert; 192 uses cosine overlap blending for ~2.2x speedup)" },
+        SchemaEntry { section: "denoise", key: "stride", typ: Int, default: Val::Int(192), doc: "step between denoise tiles in pixels, 64 to 224; 128 keeps the centre of each tile as GraXpert does, other values blend overlapping tiles (192: about half the time of 128)" },
         SchemaEntry { section: "denoise", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run on the CPU instead of the GPU (CoreML / DirectML / CUDA)" },
         // [deconv]
         SchemaEntry { section: "deconv", key: "strength", typ: Float, default: Val::Float(0.0), doc: "GraXpert object deconvolution strength 0..1; 0 = off (the stage is skipped)" },

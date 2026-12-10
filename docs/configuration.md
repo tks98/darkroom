@@ -138,10 +138,10 @@ The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `
 |---|---|---|
 | `strength` | 0.6 | 0 to 1 |
 | `sky_strength` | 0 (off) | 0 to 1: a second strength for the sky, blended in after the stretch. `strength` then sets the target. See below |
-| `stride` | 128 | step between the model's 256-pixel tiles, from 64 to 224 (flag `--stride` on `denoise`, `--denoise-stride` on `run`). `128` keeps the centre of each tile, as GraXpert does. Any other value blends the overlapping tiles with a cosine weight. See below |
+| `stride` | 192 | step between the model's 256-pixel tiles, from 64 to 224 (flag `--stride` on `denoise`, `--denoise-stride` on `run`). `128` keeps the centre of each tile, as GraXpert does. Any other value blends the overlapping tiles with a cosine weight. See below |
 | `cpu` | false | run on the CPU instead of the GPU (CoreML / DirectML / CUDA) |
 
-A larger `stride` makes fewer tiles. On M42, `stride = 192` took 7.2 s against 15.6 s for 128, with no seams at the tile edges. The two results differed by about 1/30 of the step between neighbouring pixels. The default stays at 128, so existing work directories stay up to date.
+A larger `stride` makes fewer tiles. On M42, `stride = 192` took 7.2 s against 15.6 s for 128, with no seams at the tile edges. The two results differed by about 1/30 of the step between neighbouring pixels. On M31, M42 and M81 the finished images differed by about 1 level out of 255. So 192 has been the default since 10 December 2026. A work directory denoised before then runs `denoise` again once. To get the earlier result exactly, set `stride = 128`.
 
 `sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 

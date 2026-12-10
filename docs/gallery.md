@@ -138,31 +138,49 @@ What was not fixed:
 
 ## M81 and M82 (work in progress)
 
-![The galaxies M81 and M82 in a star field. M81, below centre, is a yellow-white spiral seen at an angle, with its arms faint around a bright core. M82, near the top, is a thin, cream, edge-on galaxy.](images/m81_m82_final.jpg)
+![The galaxies M81 and M82 on a dark, even sky with many small stars. M81, lower centre, is a yellow-white spiral seen at an angle, with blue-grey arms that wind out from a bright core. M82, upper centre, is a thin, cream, edge-on galaxy with a dark dust lane and a reddish centre.](images/m81_m82_final_2026-12-10.jpg)
 
-This target is still in progress. It has one night so far, and I plan to add more.
+This target is still in progress. It has two sessions so far, and it needs more hours.
 
-ZWO Seestar S30 Pro at gain 200, Bortle 6, through the IR-cut filter: one night (8 December) after M42 set, from 3:32 to 5:50 am. The stack kept 168 of 191 subs of 30 s, 1 h 24 min in total. The sky brightened by only about 7% toward dawn, so no subs were left out. The galaxy look's defaults are unchanged. The only setting is the crop around the two galaxies:
+ZWO Seestar S30 Pro at gain 200, Bortle 6, through the IR-cut filter, in two sessions:
+
+- 9 December, 3:32 to 5:49 am, after M42 set: 191 subs of 30 s. The sky brightened by only about 7% toward dawn.
+- 9 December, 6:59 to 7:39 pm: 70 subs, at the end of twilight. The sky in these subs was about 2.5 times brighter, and the background step removed a strong gradient.
+
+The stack kept 211 of the 261 subs, 1 h 46 min in total. Galaxy look, plus:
 
 ```toml
+[denoise]
+sky_strength = 1.0             # the strongest denoise on the sky, blended in after the stretch
+
+[stretch]
+method = "ghs"                 # keeps M82 and M81's core from clipping
+
 [finish]
-crop = "404,970,1200,1600"     # M81 and M82; the full frame also holds NGC 3077 and a fourth, smaller galaxy
+hdr = 0.4                      # M82 and M81's core no longer clip to white
+black = 0.10                   # darker sky
+black_knee = 0.08              # the faint glow fades into the sky without a step
+sharpen = 0.5                  # large-radius local contrast for the arms
+sharpen_radius = 25
+crop = "285,687,1200,1600"     # M81 and M82; the full frame also holds NGC 3077 and a fourth, smaller galaxy
 ```
 
 The plan named the target `M 81`, but the Seestar filed the subs as `NGC 3031`, M81's catalogue name.
 
-What it shows so far:
+Against the one-night image:
 
-- The background is even across the frame (22 to 26 out of 255) and neutral.
-- M81's inner spiral arms and M82's dust lane are visible.
-- Stars are round to the corners.
+- The sky is darker and smoother: about 10 out of 255 against 23, with noise of 1.7 levels against 7.7 in the emptiest parts. It is even across the frame, within 4 levels, and neutral.
+- M81's spiral arms show further out from the core.
+- M82 shows more of its faint outer disk.
 
-What one night does not yet show:
+The first try at these settings left a hazy zone with an edge around each galaxy. [History](history.md#one-curve-for-the-sky-blend-and-a-soft-black-point) describes the cause and the fix. `black_knee` is part of the fix. A brighter stretch turned M82 solid white, so GHS stays. `sharpen` at 0.8 whitened M82 again, so it is 0.5 here. Even so, `finish` clipped 1,144 pixels of M82 to white, and 555 of M81's core. The stretch left them below white, and the midtone, the black point and the sharpening pushed them over. `hdr = 0.4` compresses the bright parts and keeps their detail. It brings M82 down to 21 clipped pixels and M81's core to none, and the dust lane and reddish centre of M82 show. At 0.5 and above, both galaxies looked flat and grey. At 0.3, about 200 pixels of M82 still clipped.
 
-- M81's faint outer arms.
+What the data does not yet show:
+
+- M81's faintest outer arms.
 - The red hydrogen plumes above and below M82. Through the IR-cut filter from a Bortle 6 sky these need many hours.
 
-SPCC used 1,464 stars, with factors 0.689 / 0.940 / 1.000. The master dark was 14.8 °C warmer than the subs.
+SPCC used 1,457 stars, with factors 0.678 / 0.933 / 1.000. The master dark was 14.6 °C warmer than the subs' median temperature.
 
 ## M13, the Hercules Cluster
 
