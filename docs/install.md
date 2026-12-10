@@ -6,7 +6,7 @@ The author has run darkroom on macOS with Apple Silicon. The Windows and Linux b
 
 ## Install
 
-You need Rust 1.86 or later (from [rustup.rs](https://rustup.rs)).
+You need [rustup](https://rustup.rs). The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build. Newer cargo releases lay out `target/` differently, and the ONNX Runtime crate darkroom uses then fails to build on Windows.
 
 ```sh
 git clone https://github.com/tks98/darkroom.git

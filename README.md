@@ -32,7 +32,7 @@ An optional `deconv` stage sharpens the linear image with GraXpert's deconvoluti
 
 ## Quick start
 
-You need Rust 1.86 or later (from [rustup.rs](https://rustup.rs)) on macOS, Windows, or Linux.
+You need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
 
 ```sh
 git clone https://github.com/tks98/darkroom.git

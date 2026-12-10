@@ -5,6 +5,7 @@
 use std::fs::{self, File};
 use std::io::{self, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -18,9 +19,11 @@ use crate::error::{Result, StageError};
 use crate::models::sha256_file;
 use crate::paths::{expand_str, resolve_path};
 use crate::starnet::{
-    installed, installs_root, read_accepted, version_tuple, ACCEPTED_FILE, QUARANTINE_ATTR,
+    installed, installs_root, read_accepted, version_tuple, ACCEPTED_FILE,
     STARNET2_EXE,
 };
+#[cfg(target_os = "macos")]
+use crate::starnet::QUARANTINE_ATTR;
 
 pub const CLI_PAGE: &str = "https://starnetastro.com/cli-tools/starnet/";
 pub const DOWNLOAD_HOST: &str = "download.starnetastro.com";

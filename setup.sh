@@ -30,6 +30,7 @@ expand_dir() {
     local d="$1"
     case "$d" in
         "~") d="$HOME" ;;
+        # shellcheck disable=SC2088  # matches a literal "~/" typed by the user
         "~/"*) d="$HOME/${d#\~/}" ;;
         /*) ;;
         *) d="$orig_pwd/$d" ;;
