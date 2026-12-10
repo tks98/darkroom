@@ -215,6 +215,19 @@ pub fn read_header(path: &Path) -> Result<FitsHeader> {
 }
 
 pub fn read_fits(path: &Path) -> Result<FitsImage> {
+    let mut raw = Vec::new();
+    let mut data = Vec::new();
+    let header = read_fits_into(path, &mut raw, &mut data)?;
+    Ok(FitsImage { header, data })
+}
+
+/// Read a FITS image reusing caller-provided `raw` and `data` scratch buffers
+/// (eliminates per-frame `mmap`/page-fault overhead in tight parallel loops).
+pub fn read_fits_into(
+    path: &Path,
+    raw: &mut Vec<u8>,
+    data: &mut Vec<f32>,
+) -> Result<FitsHeader> {
     let f = File::open(path)
         .map_err(|e| StageError::new(format!("cannot open {}: {e}", path.display())))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
@@ -245,15 +258,15 @@ pub fn read_fits(path: &Path) -> Result<FitsImage> {
             )));
         }
     }
-    let mut raw = vec![0u8; total_bytes];
+    raw.resize(total_bytes, 0);
     reader
-        .read_exact(&mut raw)
+        .read_exact(raw)
         .map_err(|e| StageError::new(format!("read pixels {}: {e}", path.display())))?;
 
-    let mut data = vec![0.0f32; npix];
-    decode_pixels(&raw, header.bitpix, header.bscale, header.bzero, &mut data, path)?;
+    data.resize(npix, 0.0);
+    decode_pixels(raw, header.bitpix, header.bscale, header.bzero, data, path)?;
 
-    Ok(FitsImage { header, data })
+    Ok(header)
 }
 
 /// Decode raw big-endian FITS pixel bytes into normalized `f32` values (`[0, 1]` for integer BITPIX).

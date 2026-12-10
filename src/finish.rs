@@ -619,8 +619,12 @@ pub fn run_finish<F: FnMut(&str)>(
     check_finite(&out_img.data, "finish")?;
     let tif_dst = Path::new(&format!("{}.tif", out_base.display())).to_path_buf();
     let jpg_dst = Path::new(&format!("{}.jpg", out_base.display())).to_path_buf();
-    write_tiff_u16_rgb(&tif_dst, &out_img)?;
-    write_jpeg_rgb(&jpg_dst, &out_img, 95)?;
+    let (r_tif, r_jpg) = rayon::join(
+        || write_tiff_u16_rgb(&tif_dst, &out_img),
+        || write_jpeg_rgb(&jpg_dst, &out_img, 95),
+    );
+    r_tif?;
+    r_jpg?;
     log(&format!(
         "saved {}.tif/.jpg ({}x{}x3)",
         out_base.display(),

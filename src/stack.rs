@@ -11,13 +11,13 @@ use rayon::prelude::*;
 use crate::calib::{debayer_rcd_rows_f16, pack_cfa_f16, BayerPattern, CalibrationContext};
 use crate::framestore::{FitsFrameSource, FrameStore};
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, write_rgb_f32_fits, FitsHeader};
+use crate::fits::{read_fits, read_fits_into, write_rgb_f32_fits, FitsHeader};
 use crate::gpu::GpuStacker;
 use crate::register::{
-    choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame, Canvas,
-    Framing, Homography, RefIndex, Registration,
+    choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame,
+    register_frame_with_seed, Canvas, Framing, Homography, RefIndex, Registration,
 };
-use crate::stars::{analyze_cfa, FrameMetrics};
+use crate::stars::{analyze_cfa_with_buf, FrameMetrics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp {
@@ -436,6 +436,8 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     let disk_ref = disk_store.as_ref();
 
     // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM).
+    // Each Rayon worker reuses its own (raw_u8, cfa_f32, lum_f32) scratch buffers across
+    // frames to avoid tens of GB of per-frame mmap/page-fault churn.
     // When spilling to a TempFile, funnel writes through one dedicated I/O thread (bounded
     // queue of 16 frames) so Rayon workers don't contend on filesystem extent locks.
     let t_p1 = Instant::now();
@@ -453,34 +455,37 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     .subs
                     .par_iter()
                     .enumerate()
-                    .map(|(slot, path)| {
-                        let mut img = read_fits(path)?;
-                        if img.header.width != w || img.header.height != h || img.header.channels != 1 {
-                            return Err(StageError::new(format!(
-                                "{}: frame size {}x{}x{} does not match {}x{}x1",
-                                path.display(),
-                                img.header.width,
-                                img.header.height,
-                                img.header.channels,
-                                w,
-                                h
-                            )));
-                        }
-                        let src = FitsFrameSource {
-                            path: path.clone(),
-                            data_offset: img.header.data_offset,
-                            bitpix: img.header.bitpix,
-                            bscale: img.header.bscale,
-                            bzero: img.header.bzero,
-                        };
-                        calib.calibrate_cfa(&mut img.data);
-                        let m = analyze_cfa(&img.data, w, h, bayer, 200);
-                        let packed = pack_cfa_f16(&img.data);
-                        tx.send((slot, packed)).map_err(|_| {
-                            StageError::new("stack cache writer thread terminated unexpectedly")
-                        })?;
-                        Ok((m, None, src))
-                    })
+                    .map_init(
+                        || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
+                        |(raw_buf, data_buf, lum_buf), (slot, path)| {
+                            let hdr = read_fits_into(path, raw_buf, data_buf)?;
+                            if hdr.width != w || hdr.height != h || hdr.channels != 1 {
+                                return Err(StageError::new(format!(
+                                    "{}: frame size {}x{}x{} does not match {}x{}x1",
+                                    path.display(),
+                                    hdr.width,
+                                    hdr.height,
+                                    hdr.channels,
+                                    w,
+                                    h
+                                )));
+                            }
+                            let src = FitsFrameSource {
+                                path: path.clone(),
+                                data_offset: hdr.data_offset,
+                                bitpix: hdr.bitpix,
+                                bscale: hdr.bscale,
+                                bzero: hdr.bzero,
+                            };
+                            calib.calibrate_cfa(data_buf);
+                            let m = analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf);
+                            let packed = pack_cfa_f16(data_buf);
+                            tx.send((slot, packed)).map_err(|_| {
+                                StageError::new("stack cache writer thread terminated unexpectedly")
+                            })?;
+                            Ok((m, None, src))
+                        },
+                    )
                     .collect();
                 drop(tx);
                 let write_res = writer.join().unwrap_or_else(|_| {
@@ -494,35 +499,38 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         } else {
             cfg.subs
                 .par_iter()
-                .map(|path| {
-                    let mut img = read_fits(path)?;
-                    if img.header.width != w || img.header.height != h || img.header.channels != 1 {
-                        return Err(StageError::new(format!(
-                            "{}: frame size {}x{}x{} does not match {}x{}x1",
-                            path.display(),
-                            img.header.width,
-                            img.header.height,
-                            img.header.channels,
-                            w,
-                            h
-                        )));
-                    }
-                    let src = FitsFrameSource {
-                        path: path.clone(),
-                        data_offset: img.header.data_offset,
-                        bitpix: img.header.bitpix,
-                        bscale: img.header.bscale,
-                        bzero: img.header.bzero,
-                    };
-                    calib.calibrate_cfa(&mut img.data);
-                    let m = analyze_cfa(&img.data, w, h, bayer, 200);
-                    let cached = if cache_in_ram {
-                        Some(pack_cfa_f16(&img.data))
-                    } else {
-                        None
-                    };
-                    Ok((m, cached, src))
-                })
+                .map_init(
+                    || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
+                    |(raw_buf, data_buf, lum_buf), path| {
+                        let hdr = read_fits_into(path, raw_buf, data_buf)?;
+                        if hdr.width != w || hdr.height != h || hdr.channels != 1 {
+                            return Err(StageError::new(format!(
+                                "{}: frame size {}x{}x{} does not match {}x{}x1",
+                                path.display(),
+                                hdr.width,
+                                hdr.height,
+                                hdr.channels,
+                                w,
+                                h
+                            )));
+                        }
+                        let src = FitsFrameSource {
+                            path: path.clone(),
+                            data_offset: hdr.data_offset,
+                            bitpix: hdr.bitpix,
+                            bscale: hdr.bscale,
+                            bzero: hdr.bzero,
+                        };
+                        calib.calibrate_cfa(data_buf);
+                        let m = analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf);
+                        let cached = if cache_in_ram {
+                            Some(pack_cfa_f16(data_buf))
+                        } else {
+                            None
+                        };
+                        Ok((m, cached, src))
+                    },
+                )
                 .collect()
         };
 
@@ -650,6 +658,27 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             .collect()
     } else {
         let ref_index = RefIndex::new(&metrics[ref_idx_num].stars);
+        // Register anchor frames (every 16th) in parallel first, then register all remaining
+        // frames in parallel seeded by their nearest anchor's homography (fast-path skips
+        // 11,480-triangle hashing for ~95%+ of frames while keeping exact 3-pass refinement).
+        const ANCHOR_STRIDE: usize = 16;
+        let anchor_indices: Vec<usize> = (0..metrics.len()).step_by(ANCHOR_STRIDE).collect();
+        let anchors: Vec<Option<Registration>> = anchor_indices
+            .par_iter()
+            .map(|&i| {
+                if i == ref_idx_num {
+                    Some(Registration {
+                        ref_to_src: Homography::identity(),
+                        src_to_ref: Homography::identity(),
+                        inliers: metrics[i].nbstars,
+                        rms_px: 0.0,
+                    })
+                } else {
+                    register_frame(&ref_index, &metrics[i].stars)
+                }
+            })
+            .collect();
+
         metrics
             .par_iter()
             .enumerate()
@@ -661,8 +690,19 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                         inliers: m.nbstars,
                         rms_px: 0.0,
                     })
+                } else if i % ANCHOR_STRIDE == 0 {
+                    anchors[i / ANCHOR_STRIDE].clone()
                 } else {
-                    register_frame(&ref_index, &m.stars)
+                    let a_idx = i / ANCHOR_STRIDE;
+                    let seed = anchors
+                        .get(a_idx)
+                        .and_then(|r| r.as_ref().map(|reg| &reg.ref_to_src))
+                        .or_else(|| {
+                            anchors
+                                .get(a_idx + 1)
+                                .and_then(|r| r.as_ref().map(|reg| &reg.ref_to_src))
+                        });
+                    register_frame_with_seed(&ref_index, &m.stars, seed)
                 }
             })
             .collect()

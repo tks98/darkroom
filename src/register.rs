@@ -349,74 +349,110 @@ fn match_inliers(h: &Homography, ref_stars: &[Star], src_stars: &[Star], tol: f6
 }
 
 pub fn register_frame(ref_idx: &RefIndex, src_stars: &[Star]) -> Option<Registration> {
+    register_frame_with_seed(ref_idx, src_stars, None)
+}
+
+/// Register `src_stars` against `ref_idx`, optionally trying a `seed` homography (e.g., from a
+/// neighboring sub in the same session) before falling back to full triangle hashing.
+pub fn register_frame_with_seed(
+    ref_idx: &RefIndex,
+    src_stars: &[Star],
+    seed: Option<&Homography>,
+) -> Option<Registration> {
     if ref_idx.stars.len() < 6 || src_stars.len() < 6 {
         return None;
     }
-    let src_tris = build_triangles(src_stars, 42);
-    let mut best_h: Option<Homography> = None;
-    let mut best_count = 0usize;
-
-    let mut votes: HashMap<(usize, usize), u32> = HashMap::new();
-    for st in &src_tris {
-        let gx = (st.ba / ref_idx.cell).floor() as i32;
-        let gy = (st.ca / ref_idx.cell).floor() as i32;
-        for dy in -1..=1 {
-            for dx in -1..=1 {
-                let Some(bucket) = ref_idx.grid.get(&(gx + dx, gy + dy)) else {
-                    continue;
-                };
-                for &ri in bucket {
-                    let rt = &ref_idx.tris[ri];
-                    if rt.ccw != st.ccw {
-                        continue;
-                    }
-                    if (rt.ba - st.ba).abs() > 0.012 || (rt.ca - st.ca).abs() > 0.012 {
-                        continue;
-                    }
-                    let scale = st.a / rt.a;
-                    if !(0.95..=1.05).contains(&scale) {
-                        continue;
-                    }
-                    for v in 0..3 {
-                        *votes.entry((rt.verts[v], st.verts[v])).or_insert(0) += 1;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut ranked: Vec<((usize, usize), u32)> = votes.into_iter().collect();
-    ranked.sort_by(|a, b| b.1.cmp(&a.1));
-    ranked.truncate(30);
 
     let ref_top = &ref_idx.stars[..ref_idx.stars.len().min(80)];
     let src_top = &src_stars[..src_stars.len().min(80)];
 
-    let seed_n = ranked.len().min(18);
-    for i in 0..seed_n {
-        let (r0, s0) = ranked[i].0;
-        let p0 = (ref_idx.stars[r0].x, ref_idx.stars[r0].y, src_stars[s0].x, src_stars[s0].y);
-        for j in (i + 1)..seed_n {
-            let (r1, s1) = ranked[j].0;
-            if r0 == r1 || s0 == s1 {
-                continue;
-            }
-            let p1 = (ref_idx.stars[r1].x, ref_idx.stars[r1].y, src_stars[s1].x, src_stars[s1].y);
-            let Some(h) = fit_similarity(&[p0, p1]) else {
-                continue;
-            };
-            let inl = match_inliers(&h, ref_top, src_top, 3.0);
-            if inl.len() > best_count {
-                best_count = inl.len();
-                best_h = Some(h);
+    // Fast path: try the temporal seed (or identity) first. If enough stars match directly,
+    // skip building 11,480 triangles and go straight to the exact 3-pass homography refinement.
+    let mut fast_h: Option<Homography> = None;
+    let mut fast_count = 0usize;
+    let try_seed = |h0: &Homography, best_c: &mut usize, best_h: &mut Option<Homography>| {
+        let inl = match_inliers(h0, ref_top, src_top, 10.0);
+        if inl.len() >= 18 && inl.len() > *best_c {
+            if let Some(hf) = fit_affine(&inl) {
+                let inl2 = match_inliers(&hf, ref_top, src_top, 4.0);
+                if inl2.len() >= 16 && inl2.len() > *best_c {
+                    *best_c = inl2.len();
+                    *best_h = Some(hf);
+                }
             }
         }
+    };
+    if let Some(sh) = seed {
+        try_seed(sh, &mut fast_count, &mut fast_h);
+    }
+    if fast_h.is_none() {
+        try_seed(&Homography::identity(), &mut fast_count, &mut fast_h);
     }
 
-    let id_inl = match_inliers(&Homography::identity(), ref_top, src_top, 5.0);
-    if id_inl.len() > best_count {
-        best_count = id_inl.len();
-        best_h = Some(Homography::identity());
+    let mut best_h: Option<Homography> = fast_h;
+    let mut best_count = fast_count;
+
+    if best_h.is_none() {
+        let src_tris = build_triangles(src_stars, 42);
+        let mut votes: HashMap<(usize, usize), u32> = HashMap::new();
+        for st in &src_tris {
+            let gx = (st.ba / ref_idx.cell).floor() as i32;
+            let gy = (st.ca / ref_idx.cell).floor() as i32;
+            for dy in -1..=1 {
+                for dx in -1..=1 {
+                    let Some(bucket) = ref_idx.grid.get(&(gx + dx, gy + dy)) else {
+                        continue;
+                    };
+                    for &ri in bucket {
+                        let rt = &ref_idx.tris[ri];
+                        if rt.ccw != st.ccw {
+                            continue;
+                        }
+                        if (rt.ba - st.ba).abs() > 0.012 || (rt.ca - st.ca).abs() > 0.012 {
+                            continue;
+                        }
+                        let scale = st.a / rt.a;
+                        if !(0.95..=1.05).contains(&scale) {
+                            continue;
+                        }
+                        for v in 0..3 {
+                            *votes.entry((rt.verts[v], st.verts[v])).or_insert(0) += 1;
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut ranked: Vec<((usize, usize), u32)> = votes.into_iter().collect();
+        ranked.sort_by(|a, b| b.1.cmp(&a.1));
+        ranked.truncate(30);
+
+        let seed_n = ranked.len().min(18);
+        for i in 0..seed_n {
+            let (r0, s0) = ranked[i].0;
+            let p0 = (ref_idx.stars[r0].x, ref_idx.stars[r0].y, src_stars[s0].x, src_stars[s0].y);
+            for j in (i + 1)..seed_n {
+                let (r1, s1) = ranked[j].0;
+                if r0 == r1 || s0 == s1 {
+                    continue;
+                }
+                let p1 = (ref_idx.stars[r1].x, ref_idx.stars[r1].y, src_stars[s1].x, src_stars[s1].y);
+                let Some(h) = fit_similarity(&[p0, p1]) else {
+                    continue;
+                };
+                let inl = match_inliers(&h, ref_top, src_top, 3.0);
+                if inl.len() > best_count {
+                    best_count = inl.len();
+                    best_h = Some(h);
+                }
+            }
+        }
+
+        let id_inl = match_inliers(&Homography::identity(), ref_top, src_top, 5.0);
+        if id_inl.len() > best_count {
+            best_count = id_inl.len();
+            best_h = Some(Homography::identity());
+        }
     }
 
     let mut h = best_h?;

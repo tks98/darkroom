@@ -80,13 +80,15 @@ fn build_session(
             CoreMLComputeUnits, CoreMLExecutionProvider, CoreMLModelFormat,
             CoreMLSpecializationStrategy,
         };
+        // Use CPUAndGPU on macOS: keeps the entire FP16/FP32 U-Net on the Metal GPU
+        // without ANE<->CPU graph-partition thrashing on 1920-channel layers.
         let mut ep = CoreMLExecutionProvider::default()
             .with_model_format(CoreMLModelFormat::MLProgram)
-            .with_compute_units(CoreMLComputeUnits::All)
+            .with_compute_units(CoreMLComputeUnits::CPUAndGPU)
             .with_static_input_shapes(true)
             .with_specialization_strategy(CoreMLSpecializationStrategy::FastPrediction)
             .with_low_precision_accumulation_on_gpu(true);
-        if let Some(dir) = coreml_cache_dir(model_path, dim_override, "mlprog-all-fast-lp1") {
+        if let Some(dir) = coreml_cache_dir(model_path, dim_override, "mlprog-gpu-fast-lp1") {
             ep = ep.with_model_cache_dir(dir.to_string_lossy());
         }
         let ep = ep.build();
@@ -433,8 +435,8 @@ pub fn run_denoise<F: FnMut(&str)>(
     }
 
     let t_load = Instant::now();
-    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", DN_BATCH as i64)))?;
     let dn_batch = DN_BATCH;
+    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", dn_batch as i64)))?;
     log(&format!(
         "denoise backend: {backend}{}  (load {:.1}s)",
         if cpu { " (--cpu)" } else { "" },
