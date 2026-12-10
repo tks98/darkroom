@@ -281,9 +281,39 @@ pub fn decode_pixels(
     match bitpix {
         16 if bscale == 1.0 && bzero == 32768.0 => {
             // Fast path for standard unsigned 16-bit astronomical FITS (bit-exact with f64 formula).
-            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(2)) {
-                let u = u16::from_be_bytes([b[0], b[1]]) ^ 0x8000;
-                *dst = (u as f32) / 65535.0_f32;
+            #[cfg(target_arch = "aarch64")]
+            {
+                use std::arch::aarch64::*;
+                let n = out.len().min(raw.len() / 2);
+                let chunks = n / 8;
+                unsafe {
+                    let xor_mask = vdupq_n_u16(0x8000);
+                    let denom = vdupq_n_f32(65535.0_f32);
+                    let mut rp = raw.as_ptr();
+                    let mut op = out.as_mut_ptr();
+                    for _ in 0..chunks {
+                        let bytes = vld1q_u8(rp);
+                        let swapped = vreinterpretq_u16_u8(vrev16q_u8(bytes));
+                        let u = veorq_u16(swapped, xor_mask);
+                        let lo_f = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_low_u16(u))), denom);
+                        let hi_f = vdivq_f32(vcvtq_f32_u32(vmovl_u16(vget_high_u16(u))), denom);
+                        vst1q_f32(op, lo_f);
+                        vst1q_f32(op.add(4), hi_f);
+                        rp = rp.add(16);
+                        op = op.add(8);
+                    }
+                }
+                for i in (chunks * 8)..n {
+                    let u = u16::from_be_bytes([raw[i * 2], raw[i * 2 + 1]]) ^ 0x8000;
+                    out[i] = (u as f32) / 65535.0_f32;
+                }
+            }
+            #[cfg(not(target_arch = "aarch64"))]
+            {
+                for (dst, b) in out.iter_mut().zip(raw.chunks_exact(2)) {
+                    let u = u16::from_be_bytes([b[0], b[1]]) ^ 0x8000;
+                    *dst = (u as f32) / 65535.0_f32;
+                }
             }
         }
         16 if bscale == 1.0 && bzero == 0.0 => {

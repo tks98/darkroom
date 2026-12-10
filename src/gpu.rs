@@ -440,26 +440,68 @@ impl GpuStacker {
             mapped_at_creation: false,
         });
 
-        let stage_r = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stage_r"),
-            size: (max_strip_pix * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let stage_g = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stage_g"),
-            size: (max_strip_pix * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let stage_b = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("stage_b"),
-            size: (max_strip_pix * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let stage_r = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stage_r_0"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stage_r_1"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let stage_g = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stage_g_0"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stage_g_1"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let stage_b = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stage_b_0"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("stage_b_1"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
 
         let stack_bgl = self.stack_pipeline.get_bind_group_layout(0);
+        let sp_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("sp"),
+            size: std::mem::size_of::<StackParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let stack_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("stack_bg"),
+            layout: &stack_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: strip_all_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: weights_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: out_r_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: out_g_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: out_b_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: sp_buf.as_entire_binding() },
+            ],
+        });
 
         let mut out_r = vec![0.0f32; npix_total];
         let mut out_g = vec![0.0f32; npix_total];
@@ -631,6 +673,71 @@ impl GpuStacker {
             }
         }
 
+        type PendingReadback = (
+            usize, // slot (0 or 1)
+            usize, // strip_y0
+            usize, // n_pixels
+            u64,   // copy_bytes
+            std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+            std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+            std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+        );
+        let mut pending: Option<PendingReadback> = None;
+
+        let finish_pending = |pending: &mut Option<PendingReadback>,
+                              out_r: &mut [f32],
+                              out_g: &mut [f32],
+                              out_b: &mut [f32],
+                              blocking: bool|
+         -> Result<()> {
+            if let Some((slot, p_y0, p_npix, p_bytes, rx_r, rx_g, rx_b)) = pending.take() {
+                if blocking {
+                    self.device.poll(wgpu::Maintain::Wait);
+                }
+                let wait_one = |rx: std::sync::mpsc::Receiver<
+                    std::result::Result<(), wgpu::BufferAsyncError>,
+                >|
+                 -> Result<()> {
+                    loop {
+                        match rx.try_recv() {
+                            Ok(res) => {
+                                return res.map_err(|e| {
+                                    StageError::new(format!("wgpu map failed: {e:?}"))
+                                });
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                self.device.poll(wgpu::Maintain::Poll);
+                                std::thread::yield_now();
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                return Err(StageError::new("wgpu map recv disconnected"));
+                            }
+                        }
+                    }
+                };
+                wait_one(rx_r)?;
+                wait_one(rx_g)?;
+                wait_one(rx_b)?;
+                let off = p_y0 * out_w;
+                {
+                    let view = stage_r[slot].slice(0..p_bytes).get_mapped_range();
+                    out_r[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
+                }
+                {
+                    let view = stage_g[slot].slice(0..p_bytes).get_mapped_range();
+                    out_g[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
+                }
+                {
+                    let view = stage_b[slot].slice(0..p_bytes).get_mapped_range();
+                    out_b[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
+                }
+                stage_r[slot].unmap();
+                stage_g[slot].unmap();
+                stage_b[slot].unmap();
+            }
+            Ok(())
+        };
+
         for s_idx in 0..plans.len() {
             let plan = &plans[s_idx];
             let strip_y0 = plan.y0;
@@ -760,8 +867,8 @@ impl GpuStacker {
                         pass.set_pipeline(&self.warp_pipeline);
                         pass.set_bind_group(0, &warp_bg, &[dyn_off]);
                         pass.dispatch_workgroups(
-                            (out_w as u32).div_ceil(16),
-                            (strip_h as u32).div_ceil(16),
+                            (out_w as u32).div_ceil(32),
+                            (strip_h as u32).div_ceil(8),
                             b_len,
                         );
                     }
@@ -769,11 +876,6 @@ impl GpuStacker {
                 self.queue.submit(Some(encoder.finish()));
             }
 
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("strip_stack"),
-                });
             let sp = StackParams {
                 n_frames: n_frames as u32,
                 n_pixels: n_pixels as u32,
@@ -784,25 +886,13 @@ impl GpuStacker {
                 _pad1: 0,
                 _pad2: 0,
             };
-            let sp_buf = self
+            self.queue.write_buffer(&sp_buf, 0, bytemuck::bytes_of(&sp));
+
+            let mut encoder = self
                 .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("sp"),
-                    contents: bytemuck::bytes_of(&sp),
-                    usage: wgpu::BufferUsages::UNIFORM,
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("strip_stack"),
                 });
-            let stack_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("stack_bg"),
-                layout: &stack_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: strip_all_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: weights_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: out_r_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: out_g_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: out_b_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: sp_buf.as_entire_binding() },
-                ],
-            });
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("winsorized_pass"),
@@ -813,66 +903,39 @@ impl GpuStacker {
                 pass.dispatch_workgroups((n_pixels as u32).div_ceil(256), 1, 1);
             }
 
+            let slot = s_idx & 1;
             let copy_bytes = (n_pixels * 4) as u64;
-            encoder.copy_buffer_to_buffer(&out_r_buf, 0, &stage_r, 0, copy_bytes);
-            encoder.copy_buffer_to_buffer(&out_g_buf, 0, &stage_g, 0, copy_bytes);
-            encoder.copy_buffer_to_buffer(&out_b_buf, 0, &stage_b, 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&out_r_buf, 0, &stage_r[slot], 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&out_g_buf, 0, &stage_g[slot], 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&out_b_buf, 0, &stage_b[slot], 0, copy_bytes);
 
             self.queue.submit(Some(encoder.finish()));
 
-            // Request all three readback mappings before polling once, and overlap CPU
-            // prefetch of the next strip's first group with the GPU's execution of this strip.
-            let slice_r = stage_r.slice(0..copy_bytes);
-            let slice_g = stage_g.slice(0..copy_bytes);
-            let slice_b = stage_b.slice(0..copy_bytes);
-            let (tx_r, rx_r) = std::sync::mpsc::channel();
-            let (tx_g, rx_g) = std::sync::mpsc::channel();
-            let (tx_b, rx_b) = std::sync::mpsc::channel();
-            slice_r.map_async(wgpu::MapMode::Read, move |res| {
-                let _ = tx_r.send(res);
-            });
-            slice_g.map_async(wgpu::MapMode::Read, move |res| {
-                let _ = tx_g.send(res);
-            });
-            slice_b.map_async(wgpu::MapMode::Read, move |res| {
-                let _ = tx_b.send(res);
-            });
-
+            // Prefetch next strip's first group on CPU while current strip runs on GPU,
+            // then drain only the PREVIOUS strip's readback without blocking on current strip.
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
                 if let Some(next_group) = next_plan.groups.first() {
                     fill_group_staging(next_group, &next_plan.windows, &mut staging)?;
                 }
             }
+            finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false)?;
 
-            self.device.poll(wgpu::Maintain::Wait);
-            rx_r.recv()
-                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-            rx_g.recv()
-                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-            rx_b.recv()
-                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-
-            let off = strip_y0 * out_w;
-            {
-                let view = slice_r.get_mapped_range();
-                out_r[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
-            }
-            {
-                let view = slice_g.get_mapped_range();
-                out_g[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
-            }
-            {
-                let view = slice_b.get_mapped_range();
-                out_b[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
-            }
-            stage_r.unmap();
-            stage_g.unmap();
-            stage_b.unmap();
+            let (tx_r, rx_r) = std::sync::mpsc::channel();
+            let (tx_g, rx_g) = std::sync::mpsc::channel();
+            let (tx_b, rx_b) = std::sync::mpsc::channel();
+            stage_r[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx_r.send(res);
+            });
+            stage_g[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx_g.send(res);
+            });
+            stage_b[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| {
+                let _ = tx_b.send(res);
+            });
+            pending = Some((slot, strip_y0, n_pixels, copy_bytes, rx_r, rx_g, rx_b));
         }
+        finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true)?;
 
         Ok((out_r, out_g, out_b))
     }
@@ -984,26 +1047,68 @@ impl GpuStacker {
             mapped_at_creation: false,
         });
 
-        let stage_r = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("dz_stage_r"),
-            size: (max_strip_pix * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let stage_g = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("dz_stage_g"),
-            size: (max_strip_pix * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        let stage_b = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("dz_stage_b"),
-            size: (max_strip_pix * 4) as u64,
-            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let stage_r = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_stage_r_0"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_stage_r_1"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let stage_g = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_stage_g_0"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_stage_g_1"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let stage_b = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_stage_b_0"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_stage_b_1"),
+                size: (max_strip_pix * 4) as u64,
+                usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
 
         let stack_bgl = self.drizzle_stack_pipeline.get_bind_group_layout(0);
+        let sp_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("dz_sp"),
+            size: std::mem::size_of::<StackParams>() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let stack_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("dz_stack_bg"),
+            layout: &stack_bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: strip_drizzle_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: weights_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 2, resource: out_r_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 3, resource: out_g_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 4, resource: out_b_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 5, resource: sp_buf.as_entire_binding() },
+            ],
+        });
 
         let mut out_r = vec![0.0f32; npix_total];
         let mut out_g = vec![0.0f32; npix_total];
@@ -1109,6 +1214,71 @@ impl GpuStacker {
                 fill_group_staging(first_group, &first_plan.windows, &mut staging)?;
             }
         }
+
+        type PendingReadback = (
+            usize, // slot (0 or 1)
+            usize, // strip_y0
+            usize, // n_pixels
+            u64,   // copy_bytes
+            std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+            std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+            std::sync::mpsc::Receiver<std::result::Result<(), wgpu::BufferAsyncError>>,
+        );
+        let mut pending: Option<PendingReadback> = None;
+
+        let finish_pending = |pending: &mut Option<PendingReadback>,
+                              out_r: &mut [f32],
+                              out_g: &mut [f32],
+                              out_b: &mut [f32],
+                              blocking: bool|
+         -> Result<()> {
+            if let Some((slot, p_y0, p_npix, p_bytes, rx_r, rx_g, rx_b)) = pending.take() {
+                if blocking {
+                    self.device.poll(wgpu::Maintain::Wait);
+                }
+                let wait_one = |rx: std::sync::mpsc::Receiver<
+                    std::result::Result<(), wgpu::BufferAsyncError>,
+                >|
+                 -> Result<()> {
+                    loop {
+                        match rx.try_recv() {
+                            Ok(res) => {
+                                return res.map_err(|e| {
+                                    StageError::new(format!("wgpu map failed: {e:?}"))
+                                });
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                                self.device.poll(wgpu::Maintain::Poll);
+                                std::thread::yield_now();
+                            }
+                            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                                return Err(StageError::new("wgpu map recv disconnected"));
+                            }
+                        }
+                    }
+                };
+                wait_one(rx_r)?;
+                wait_one(rx_g)?;
+                wait_one(rx_b)?;
+                let off = p_y0 * out_w;
+                {
+                    let view = stage_r[slot].slice(0..p_bytes).get_mapped_range();
+                    out_r[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
+                }
+                {
+                    let view = stage_g[slot].slice(0..p_bytes).get_mapped_range();
+                    out_g[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
+                }
+                {
+                    let view = stage_b[slot].slice(0..p_bytes).get_mapped_range();
+                    out_b[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
+                }
+                stage_r[slot].unmap();
+                stage_g[slot].unmap();
+                stage_b[slot].unmap();
+            }
+            Ok(())
+        };
 
         for s_idx in 0..plans.len() {
             let plan = &plans[s_idx];
@@ -1218,8 +1388,8 @@ impl GpuStacker {
                         let dyn_off = (b_idx as u32) * (u_stride as u32);
                         pass.set_bind_group(0, dz_bg, &[dyn_off]);
                         pass.dispatch_workgroups(
-                            (out_w as u32).div_ceil(16),
-                            (strip_h as u32).div_ceil(16),
+                            (out_w as u32).div_ceil(32),
+                            (strip_h as u32).div_ceil(8),
                             b_len,
                         );
                     }
@@ -1227,11 +1397,6 @@ impl GpuStacker {
                 self.queue.submit(Some(encoder.finish()));
             }
 
-            let mut encoder = self
-                .device
-                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                    label: Some("drizzle_stack"),
-                });
             let sp = StackParams {
                 n_frames: n_frames as u32,
                 n_pixels: n_pixels as u32,
@@ -1242,25 +1407,13 @@ impl GpuStacker {
                 _pad1: 0,
                 _pad2: 0,
             };
-            let sp_buf = self
+            self.queue.write_buffer(&sp_buf, 0, bytemuck::bytes_of(&sp));
+
+            let mut encoder = self
                 .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("dz_sp"),
-                    contents: bytemuck::bytes_of(&sp),
-                    usage: wgpu::BufferUsages::UNIFORM,
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("drizzle_stack"),
                 });
-            let stack_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("dz_stack_bg"),
-                layout: &stack_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry { binding: 0, resource: strip_drizzle_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 1, resource: weights_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 2, resource: out_r_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 3, resource: out_g_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 4, resource: out_b_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: 5, resource: sp_buf.as_entire_binding() },
-                ],
-            });
             {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some("drizzle_winsorized_pass"),
@@ -1271,21 +1424,12 @@ impl GpuStacker {
                 pass.dispatch_workgroups((n_pixels as u32).div_ceil(256), 1, 1);
             }
 
+            let slot = s_idx & 1;
             let copy_bytes = (n_pixels * 4) as u64;
-            encoder.copy_buffer_to_buffer(&out_r_buf, 0, &stage_r, 0, copy_bytes);
-            encoder.copy_buffer_to_buffer(&out_g_buf, 0, &stage_g, 0, copy_bytes);
-            encoder.copy_buffer_to_buffer(&out_b_buf, 0, &stage_b, 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&out_r_buf, 0, &stage_r[slot], 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&out_g_buf, 0, &stage_g[slot], 0, copy_bytes);
+            encoder.copy_buffer_to_buffer(&out_b_buf, 0, &stage_b[slot], 0, copy_bytes);
             self.queue.submit(Some(encoder.finish()));
-
-            let slice_r = stage_r.slice(0..copy_bytes);
-            let slice_g = stage_g.slice(0..copy_bytes);
-            let slice_b = stage_b.slice(0..copy_bytes);
-            let (tx_r, rx_r) = std::sync::mpsc::channel();
-            let (tx_g, rx_g) = std::sync::mpsc::channel();
-            let (tx_b, rx_b) = std::sync::mpsc::channel();
-            slice_r.map_async(wgpu::MapMode::Read, move |res| { let _ = tx_r.send(res); });
-            slice_g.map_async(wgpu::MapMode::Read, move |res| { let _ = tx_g.send(res); });
-            slice_b.map_async(wgpu::MapMode::Read, move |res| { let _ = tx_b.send(res); });
 
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
@@ -1293,35 +1437,17 @@ impl GpuStacker {
                     fill_group_staging(next_group, &next_plan.windows, &mut staging)?;
                 }
             }
+            finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false)?;
 
-            self.device.poll(wgpu::Maintain::Wait);
-            rx_r.recv()
-                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-            rx_g.recv()
-                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-            rx_b.recv()
-                .map_err(|e| StageError::new(format!("wgpu map recv failed: {e}")))?
-                .map_err(|e| StageError::new(format!("wgpu map failed: {e:?}")))?;
-
-            let off = strip_y0 * out_w;
-            {
-                let view = slice_r.get_mapped_range();
-                out_r[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
-            }
-            {
-                let view = slice_g.get_mapped_range();
-                out_g[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
-            }
-            {
-                let view = slice_b.get_mapped_range();
-                out_b[off..off + n_pixels].copy_from_slice(bytemuck::cast_slice(&view));
-            }
-            stage_r.unmap();
-            stage_g.unmap();
-            stage_b.unmap();
+            let (tx_r, rx_r) = std::sync::mpsc::channel();
+            let (tx_g, rx_g) = std::sync::mpsc::channel();
+            let (tx_b, rx_b) = std::sync::mpsc::channel();
+            stage_r[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_r.send(res); });
+            stage_g[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_g.send(res); });
+            stage_b[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_b.send(res); });
+            pending = Some((slot, strip_y0, n_pixels, copy_bytes, rx_r, rx_g, rx_b));
         }
+        finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true)?;
 
         Ok((out_r, out_g, out_b))
     }

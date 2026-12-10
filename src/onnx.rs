@@ -515,23 +515,98 @@ pub fn run_denoise<F: FnMut(&str)>(
             });
     };
 
+    let blend_batch = |b_idx: usize,
+                       cnt: usize,
+                       res_vec: &[f32],
+                       r_tiles: &[f32],
+                       out_pad: &mut [f32],
+                       w_pad: &mut [f32]| {
+        if use_cosine_blend {
+            for m in 0..cnt {
+                let k = b_idx + m;
+                let i = k % pt.ith;
+                let j = k / pt.ith;
+                let oy_start = dn_stride * i + blend_margin;
+                let ox_start = dn_stride * j + blend_margin;
+                let tile_off = m * tile_len;
+                for sy in 0..blend_inner {
+                    let wy = w1d[sy];
+                    let ty = blend_margin + sy;
+                    let out_row_px = (oy_start + sy) * pt.pad_w + ox_start;
+                    let t_row = tile_off + (ty * DN_WIN + blend_margin) * 3;
+                    for sx in 0..blend_inner {
+                        let wxy = wy * w1d[sx];
+                        let o = sx * 3;
+                        let rv0 = r_tiles[t_row + o];
+                        let rv1 = r_tiles[t_row + o + 1];
+                        let rv2 = r_tiles[t_row + o + 2];
+                        let mv0 = if rv0 < DN_THR { res_vec[t_row + o] } else { rv0 };
+                        let mv1 = if rv1 < DN_THR { res_vec[t_row + o + 1] } else { rv1 };
+                        let mv2 = if rv2 < DN_THR { res_vec[t_row + o + 2] } else { rv2 };
+                        let p_idx = out_row_px + sx;
+                        out_pad[p_idx * 3] += (mv0 * out_scale[0] + med[0]) * wxy;
+                        out_pad[p_idx * 3 + 1] += (mv1 * out_scale[1] + med[1]) * wxy;
+                        out_pad[p_idx * 3 + 2] += (mv2 * out_scale[2] + med[2]) * wxy;
+                        w_pad[p_idx] += wxy;
+                    }
+                }
+            }
+        } else {
+            for m in 0..cnt {
+                let k = b_idx + m;
+                let i = k % pt.ith;
+                let j = k / pt.ith;
+                let oy_start = dn_stride * i + pt.off;
+                let ox_start = dn_stride * j + pt.off;
+                let tile_off = m * tile_len;
+                for sy in 0..dn_stride {
+                    let ty = pt.off + sy;
+                    let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
+                    let t_row = tile_off + (ty * DN_WIN + pt.off) * 3;
+                    for sx in 0..dn_stride {
+                        let o = sx * 3;
+                        let rv0 = r_tiles[t_row + o];
+                        let rv1 = r_tiles[t_row + o + 1];
+                        let rv2 = r_tiles[t_row + o + 2];
+                        let mv0 = if rv0 < DN_THR { res_vec[t_row + o] } else { rv0 };
+                        let mv1 = if rv1 < DN_THR { res_vec[t_row + o + 1] } else { rv1 };
+                        let mv2 = if rv2 < DN_THR { res_vec[t_row + o + 2] } else { rv2 };
+                        out_pad[out_row + o] = mv0 * out_scale[0] + med[0];
+                        out_pad[out_row + o + 1] = mv1 * out_scale[1] + med[1];
+                        out_pad[out_row + o + 2] = mv2 * out_scale[2] + med[2];
+                    }
+                }
+            }
+        }
+    };
+
     if n > 0 {
         pack_batch(0, n.min(dn_batch), &mut batch_in, &mut raw_tiles);
     }
 
+    let mut prev_out: Option<(usize, usize, Vec<f32>, Vec<f32>)> = None;
     let mut b = 0usize;
     while b < n {
         let count = (n - b).min(dn_batch);
         let next_b = b + dn_batch;
         let next_count = if next_b < n { (n - next_b).min(dn_batch) } else { 0 };
+        let prev_job = prev_out.take();
 
-        // Overlap CPU packing of batch b+1 with GPU/CoreML inference of batch b.
+        // Overlap BOTH previous batch's cosine-blend writeback AND next batch's CPU packing
+        // with GPU/CoreML inference of batch b, keeping CoreML 100% fed with zero CPU gaps.
         let res_vec: Vec<f32> = std::thread::scope(|scope| -> Result<Vec<f32>> {
-            let pack_handle = if next_count > 0 {
+            let cpu_handle = if prev_job.is_some() || next_count > 0 {
                 let nb = &mut next_batch_in;
                 let nr = &mut next_raw_tiles;
+                let op = &mut output_pad;
+                let wp = &mut weight_pad;
                 Some(scope.spawn(move || {
-                    pack_batch(next_b, next_count, nb, nr);
+                    if let Some((pb, pcnt, pres, praw)) = prev_job {
+                        blend_batch(pb, pcnt, &pres, &praw, op, wp);
+                    }
+                    if next_count > 0 {
+                        pack_batch(next_b, next_count, nb, nr);
+                    }
                 }))
             } else {
                 None
@@ -550,69 +625,12 @@ pub fn run_denoise<F: FnMut(&str)>(
                 .map_err(|e| StageError::new(format!("denoise output extract: {e}")))?;
             let out_copy = res[..count * tile_len].to_vec();
 
-            if let Some(h) = pack_handle {
+            if let Some(h) = cpu_handle {
                 let _ = h.join();
             }
             Ok(out_copy)
         })?;
 
-        if use_cosine_blend {
-            for m in 0..count {
-                let k = b + m;
-                let i = k % pt.ith;
-                let j = k / pt.ith;
-                let oy_start = dn_stride * i + blend_margin;
-                let ox_start = dn_stride * j + blend_margin;
-                let tile_off = m * tile_len;
-                for sy in 0..blend_inner {
-                    let wy = w1d[sy];
-                    let ty = blend_margin + sy;
-                    let out_row_px = (oy_start + sy) * pt.pad_w + ox_start;
-                    let t_row = tile_off + (ty * DN_WIN + blend_margin) * 3;
-                    for sx in 0..blend_inner {
-                        let wxy = wy * w1d[sx];
-                        let o = sx * 3;
-                        let rv0 = raw_tiles[t_row + o];
-                        let rv1 = raw_tiles[t_row + o + 1];
-                        let rv2 = raw_tiles[t_row + o + 2];
-                        let mv0 = if rv0 < DN_THR { res_vec[t_row + o] } else { rv0 };
-                        let mv1 = if rv1 < DN_THR { res_vec[t_row + o + 1] } else { rv1 };
-                        let mv2 = if rv2 < DN_THR { res_vec[t_row + o + 2] } else { rv2 };
-                        let p_idx = out_row_px + sx;
-                        output_pad[p_idx * 3] += (mv0 * out_scale[0] + med[0]) * wxy;
-                        output_pad[p_idx * 3 + 1] += (mv1 * out_scale[1] + med[1]) * wxy;
-                        output_pad[p_idx * 3 + 2] += (mv2 * out_scale[2] + med[2]) * wxy;
-                        weight_pad[p_idx] += wxy;
-                    }
-                }
-            }
-        } else {
-            for m in 0..count {
-                let k = b + m;
-                let i = k % pt.ith;
-                let j = k / pt.ith;
-                let oy_start = dn_stride * i + pt.off;
-                let ox_start = dn_stride * j + pt.off;
-                let tile_off = m * tile_len;
-                for sy in 0..dn_stride {
-                    let ty = pt.off + sy;
-                    let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
-                    let t_row = tile_off + (ty * DN_WIN + pt.off) * 3;
-                    for sx in 0..dn_stride {
-                        let o = sx * 3;
-                        let rv0 = raw_tiles[t_row + o];
-                        let rv1 = raw_tiles[t_row + o + 1];
-                        let rv2 = raw_tiles[t_row + o + 2];
-                        let mv0 = if rv0 < DN_THR { res_vec[t_row + o] } else { rv0 };
-                        let mv1 = if rv1 < DN_THR { res_vec[t_row + o + 1] } else { rv1 };
-                        let mv2 = if rv2 < DN_THR { res_vec[t_row + o + 2] } else { rv2 };
-                        output_pad[out_row + o] = mv0 * out_scale[0] + med[0];
-                        output_pad[out_row + o + 1] = mv1 * out_scale[1] + med[1];
-                        output_pad[out_row + o + 2] = mv2 * out_scale[2] + med[2];
-                    }
-                }
-            }
-        }
         if (b / dn_batch) % 50 == 0 {
             log(&format!(
                 "  {}/{n} tiles  {:.1}s",
@@ -620,9 +638,13 @@ pub fn run_denoise<F: FnMut(&str)>(
                 t0.elapsed().as_secs_f64()
             ));
         }
+        prev_out = Some((b, count, res_vec, raw_tiles[..count * tile_len].to_vec()));
         std::mem::swap(&mut batch_in, &mut next_batch_in);
         std::mem::swap(&mut raw_tiles, &mut next_raw_tiles);
         b += dn_batch;
+    }
+    if let Some((pb, pcnt, pres, praw)) = prev_out.take() {
+        blend_batch(pb, pcnt, &pres, &praw, &mut output_pad, &mut weight_pad);
     }
 
     if use_cosine_blend {
@@ -666,11 +688,7 @@ pub fn run_denoise<F: FnMut(&str)>(
         });
     log(&format!("denoise done in {:.1}s", t0.elapsed().as_secs_f64()));
 
-    let mut jobs: Vec<(&Path, f64)> = vec![(dst, strength)];
-    if let Some((sp, sk)) = sky {
-        jobs.push((sp, sk));
-    }
-    for (out_path, k) in jobs {
+    let write_one = |out_path: &Path, k: f64| -> Result<()> {
         let kf = k as f32;
         let inv_k = 1.0 - kf;
         let mut out = vec![0.0f32; blend.len()];
@@ -691,13 +709,19 @@ pub fn run_denoise<F: FnMut(&str)>(
             &[format!(
                 "GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}"
             )],
-        )?;
-        if sky.is_some() {
-            log(&format!(
-                "wrote {} (strength {k})",
-                out_path.file_name().unwrap_or_default().to_string_lossy()
-            ));
-        }
+        )
+    };
+    if let Some((sp, sk)) = sky {
+        let (r1, r2) = rayon::join(|| write_one(dst, strength), || write_one(sp, sk));
+        r1?;
+        r2?;
+        log(&format!(
+            "wrote {} (strength {strength}) and {} (strength {sk})",
+            dst.file_name().unwrap_or_default().to_string_lossy(),
+            sp.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    } else {
+        write_one(dst, strength)?;
     }
     Ok(())
 }
@@ -1075,10 +1099,15 @@ fn deconvolve_hwc<F: FnMut(&str)>(
     let n = pt.ith * pt.itw;
     let t0 = Instant::now();
     let mut flat = 0usize;
-    let mut tile_log = vec![0.0f32; DC_WIN * DC_WIN * 3];
-    let mut inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
+    struct PrepTile {
+        idx: usize,
+        mn: [f32; 3],
+        mean: f32,
+        std: f32,
+        inp: Vec<f32>,
+    }
 
-    for idx in 0..n {
+    let prep_tile = |idx: usize, tile_log: &mut [f32], inp: &mut [f32]| -> ([f32; 3], f32, f32) {
         let i = idx % pt.ith;
         let j = idx / pt.ith;
         let y_start = DC_STRIDE * i;
@@ -1087,30 +1116,37 @@ fn deconvolve_hwc<F: FnMut(&str)>(
         let mut mn = [f32::INFINITY; 3];
         for ty in 0..DC_WIN {
             let row = ((y_start + ty) * pt.pad_w + x_start) * 3;
+            let slice = &pt.data[row..row + DC_WIN * 3];
             for tx in 0..DC_WIN {
-                for c in 0..3 {
-                    let v = pt.data[row + tx * 3 + c];
-                    if v < mn[c] {
-                        mn[c] = v;
-                    }
-                }
+                let o = tx * 3;
+                if slice[o] < mn[0] { mn[0] = slice[o]; }
+                if slice[o + 1] < mn[1] { mn[1] = slice[o + 1]; }
+                if slice[o + 2] < mn[2] { mn[2] = slice[o + 2]; }
             }
         }
-        let mut sum = 0.0f64;
-        for ty in 0..DC_WIN {
-            let row = ((y_start + ty) * pt.pad_w + x_start) * 3;
-            let trow = ty * DC_WIN * 3;
-            for tx in 0..DC_WIN {
-                for c in 0..3 {
-                    let lv = (pt.data[row + tx * 3 + c] - mn[c] + 1e-5).ln();
-                    tile_log[trow + tx * 3 + c] = lv;
-                    sum += lv as f64;
+        let sum: f64 = tile_log
+            .par_chunks_mut(DC_WIN * 3)
+            .enumerate()
+            .map(|(ty, trow)| {
+                let row = ((y_start + ty) * pt.pad_w + x_start) * 3;
+                let slice = &pt.data[row..row + DC_WIN * 3];
+                let mut s = 0.0f64;
+                for tx in 0..DC_WIN {
+                    let o = tx * 3;
+                    let lv0 = (slice[o] - mn[0] + 1e-5).ln();
+                    let lv1 = (slice[o + 1] - mn[1] + 1e-5).ln();
+                    let lv2 = (slice[o + 2] - mn[2] + 1e-5).ln();
+                    trow[o] = lv0;
+                    trow[o + 1] = lv1;
+                    trow[o + 2] = lv2;
+                    s += lv0 as f64 + lv1 as f64 + lv2 as f64;
                 }
-            }
-        }
+                s
+            })
+            .sum();
         let mean = (sum / tile_log.len() as f64) as f32;
         let var: f64 = tile_log
-            .iter()
+            .par_iter()
             .map(|&v| {
                 let d = (v - mean) as f64;
                 d * d
@@ -1118,44 +1154,125 @@ fn deconvolve_hwc<F: FnMut(&str)>(
             .sum::<f64>()
             / tile_log.len() as f64;
         let std = var.sqrt() as f32;
+        if std > DC_MIN_STD {
+            let inv_s = 0.1 / std;
+            let plane = DC_WIN * DC_WIN;
+            let (ch0, rest) = inp.split_at_mut(plane);
+            let (ch1, ch2) = rest.split_at_mut(plane);
+            ch0.par_chunks_mut(DC_WIN)
+                .zip(ch1.par_chunks_mut(DC_WIN))
+                .zip(ch2.par_chunks_mut(DC_WIN))
+                .enumerate()
+                .for_each(|(ty, ((r0, r1), r2))| {
+                    let trow = &tile_log[ty * DC_WIN * 3..(ty + 1) * DC_WIN * 3];
+                    for tx in 0..DC_WIN {
+                        let o = tx * 3;
+                        r0[tx] = (trow[o] - mean) * inv_s;
+                        r1[tx] = (trow[o + 1] - mean) * inv_s;
+                        r2[tx] = (trow[o + 2] - mean) * inv_s;
+                    }
+                });
+        }
+        (mn, mean, std)
+    };
+
+    let write_back_tile = |p: &PrepTile, pred: &[f32], out_pad: &mut [f32]| {
+        let i = p.idx % pt.ith;
+        let j = p.idx / pt.ith;
+        let oy_start = DC_STRIDE * i + pt.off;
+        let ox_start = DC_STRIDE * j + pt.off;
+        let scale = p.std / 0.1;
+        let plane = DC_WIN * DC_WIN;
+        for sy in 0..DC_STRIDE {
+            let ty = pt.off + sy;
+            let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
+            let base = ty * DC_WIN + pt.off;
+            for sx in 0..DC_STRIDE {
+                let px0 = base + sx;
+                let px1 = plane + px0;
+                let px2 = 2 * plane + px0;
+                let r0 = p.inp[px0] - pred[px0];
+                let r1 = p.inp[px1] - pred[px1];
+                let r2 = p.inp[px2] - pred[px2];
+                out_pad[out_row + sx * 3] = (r0 * scale + p.mean).exp() + p.mn[0] - 1e-5;
+                out_pad[out_row + sx * 3 + 1] = (r1 * scale + p.mean).exp() + p.mn[1] - 1e-5;
+                out_pad[out_row + sx * 3 + 2] = (r2 * scale + p.mean).exp() + p.mn[2] - 1e-5;
+            }
+        }
+    };
+
+    let mut tile_log = vec![0.0f32; DC_WIN * DC_WIN * 3];
+    let mut curr_inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
+    let mut next_inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
+
+    let mut curr_meta = if n > 0 {
+        Some(prep_tile(0, &mut tile_log, &mut curr_inp))
+    } else {
+        None
+    };
+    let mut prev_done: Option<(PrepTile, Vec<f32>)> = None;
+
+    for idx in 0..n {
+        let (mn, mean, std) = curr_meta.take().unwrap();
+        let next_idx = if idx + 1 < n { Some(idx + 1) } else { None };
+        let prev_job = prev_done.take();
 
         if std > DC_MIN_STD {
-            for ty in 0..DC_WIN {
-                for tx in 0..DC_WIN {
-                    for c in 0..3 {
-                        let v = (tile_log[(ty * DC_WIN + tx) * 3 + c] - mean) / std * 0.1;
-                        inp[c * DC_WIN * DC_WIN + ty * DC_WIN + tx] = v;
-                    }
-                }
-            }
-            let img_t = TensorRef::from_array_view(([3usize, 1, DC_WIN, DC_WIN], inp.as_slice()))
-                .map_err(|e| StageError::new(format!("deconv tensor: {e}")))?;
-            let cond_t = TensorRef::from_array_view(([3usize, 2], conds.as_slice()))
-                .map_err(|e| StageError::new(format!("deconv cond tensor: {e}")))?;
-            let outputs = sess
-                .run(ort::inputs!["gen_input_image" => img_t, "params" => cond_t])
-                .map_err(|e| StageError::new(format!("deconv inference: {e}")))?;
-            let (_, pred) = outputs[0]
-                .try_extract_tensor::<f32>()
-                .map_err(|e| StageError::new(format!("deconv output extract: {e}")))?;
+            let (pred_vec, next_m) = std::thread::scope(|scope| -> Result<(Vec<f32>, Option<([f32; 3], f32, f32)>)> {
+                let cpu_handle = if prev_job.is_some() || next_idx.is_some() {
+                    let tl = &mut tile_log;
+                    let ni = &mut next_inp;
+                    let op = &mut output_pad;
+                    Some(scope.spawn(move || {
+                        if let Some((ptile, ppred)) = prev_job {
+                            write_back_tile(&ptile, &ppred, op);
+                        }
+                        next_idx.map(|ni_idx| prep_tile(ni_idx, tl, ni))
+                    }))
+                } else {
+                    None
+                };
 
-            let oy_start = DC_STRIDE * i + pt.off;
-            let ox_start = DC_STRIDE * j + pt.off;
-            for sy in 0..DC_STRIDE {
-                let ty = pt.off + sy;
-                let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
-                for sx in 0..DC_STRIDE {
-                    let tx = pt.off + sx;
-                    for c in 0..3 {
-                        let idx_p = c * DC_WIN * DC_WIN + ty * DC_WIN + tx;
-                        let r = inp[idx_p] - pred[idx_p];
-                        let val = (r * std / 0.1 + mean).exp() + mn[c] - 1e-5;
-                        output_pad[out_row + sx * 3 + c] = val;
-                    }
-                }
-            }
+                let img_t = TensorRef::from_array_view(([3usize, 1, DC_WIN, DC_WIN], curr_inp.as_slice()))
+                    .map_err(|e| StageError::new(format!("deconv tensor: {e}")))?;
+                let cond_t = TensorRef::from_array_view(([3usize, 2], conds.as_slice()))
+                    .map_err(|e| StageError::new(format!("deconv cond tensor: {e}")))?;
+                let outputs = sess
+                    .run(ort::inputs!["gen_input_image" => img_t, "params" => cond_t])
+                    .map_err(|e| StageError::new(format!("deconv inference: {e}")))?;
+                let (_, pred) = outputs[0]
+                    .try_extract_tensor::<f32>()
+                    .map_err(|e| StageError::new(format!("deconv output extract: {e}")))?;
+                let pred_copy = pred.to_vec();
+
+                let nm = if let Some(h) = cpu_handle {
+                    h.join().unwrap_or(None)
+                } else {
+                    None
+                };
+                Ok((pred_copy, nm))
+            })?;
+
+            prev_done = Some((
+                PrepTile {
+                    idx,
+                    mn,
+                    mean,
+                    std,
+                    inp: curr_inp.clone(),
+                },
+                pred_vec,
+            ));
+            curr_meta = next_m;
+            std::mem::swap(&mut curr_inp, &mut next_inp);
         } else {
             flat += 1;
+            if let Some((ptile, ppred)) = prev_job {
+                write_back_tile(&ptile, &ppred, &mut output_pad);
+            }
+            if let Some(ni_idx) = next_idx {
+                curr_meta = Some(prep_tile(ni_idx, &mut tile_log, &mut curr_inp));
+            }
         }
         if idx % 10 == 0 || idx + 1 == n {
             log(&format!(
@@ -1165,6 +1282,9 @@ fn deconvolve_hwc<F: FnMut(&str)>(
             ));
         }
     }
+    if let Some((ptile, ppred)) = prev_done.take() {
+        write_back_tile(&ptile, &ppred, &mut output_pad);
+    }
     if flat > 0 {
         log(&format!(
             "  {flat} of {n} tiles are of one level and were left as they are"
@@ -1172,14 +1292,14 @@ fn deconvolve_hwc<F: FnMut(&str)>(
     }
 
     let mut out = vec![0.0f32; w * h * 3];
-    for y in 0..h {
+    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, dst_row)| {
         let src_row = ((y + pt.off) * pt.pad_w + pt.off) * 3;
-        let dst_row = y * w * 3;
+        let src_slice = &output_pad[src_row..src_row + w * 3];
         for i in 0..w * 3 {
-            let v = output_pad[src_row + i];
-            out[dst_row + i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+            let v = src_slice[i];
+            dst_row[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
         }
-    }
+    });
     Ok(out)
 }
 
