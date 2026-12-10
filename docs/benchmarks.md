@@ -49,6 +49,7 @@ Seconds for each stage, measured with `/usr/bin/time` around each stage command.
 - The two versions ran different StarNet builds. StarNet2 2.6.2 is native to Apple Silicon and took 7 to 9 s; the older v2.0.2 is an Intel program that runs under Rosetta and took 38 to 52 s. With StarNet2 the Python totals would be about 30 to 45 s lower.
 - `denoise` takes about the same time in both, because both run the same model with the same tiles. It is now the longest stage. Almost all of it is the model running on the GPU.
 - M31's frames (24 GB as half-precision data) did not fit the 16 GB RAM budget, so the Rust stack kept them in a temporary file next to the output and read them back in large blocks. M42's 13.5 GB fit in RAM, which is why its peak memory is the highest.
+- These numbers come from before the CoreML change of 10 December 2026. For some hours after it, M31's `deconv` ran on the CPU and took 187 s. With the fix, it takes 15 s (see [history](history.md#deconvolution-back-on-the-gpu)).
 - Python's `color` includes Siril's plate solve and its online catalogue queries. The Rust version solves against its own Gaia store.
 
 ### CPU only

@@ -137,6 +137,9 @@ pub fn probe_gpu() -> Option<(String, String)> {
         force_fallback_adapter: false,
     }))?;
     let info = adapter.get_info();
+    if info.device_type == wgpu::DeviceType::Cpu {
+        return None;
+    }
     Some((info.name, format!("{:?}", info.backend)))
 }
 
@@ -151,6 +154,15 @@ impl GpuStacker {
         .ok_or_else(|| StageError::new("no hardware GPU adapter found via wgpu"))?;
 
         let info = adapter.get_info();
+        // A software adapter (WARP on Windows, llvmpipe or SwiftShader elsewhere) emulates the
+        // GPU on the CPU. It is slower than the Rayon CPU stacker, and WARP crashed with an
+        // access violation in the stack shaders on GitHub's Windows runners, so use the CPU path.
+        if info.device_type == wgpu::DeviceType::Cpu {
+            return Err(StageError::new(format!(
+                "wgpu found only a software adapter ({}), not a GPU",
+                info.name
+            )));
+        }
         let adapter_limits = adapter.limits();
         let req_limits = wgpu::Limits {
             max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
