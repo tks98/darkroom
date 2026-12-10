@@ -410,8 +410,6 @@ impl GpuStacker {
         });
 
         let cfa_cap: u64 = (1024u64 << 20).min(self.max_buffer).min(self.max_storage_binding);
-        let mut cfa_buf_size: u64 = 0;
-        let mut cfa_buf: Option<wgpu::Buffer> = None;
 
         let weights_buf = self
             .device
@@ -629,18 +627,24 @@ impl GpuStacker {
             ],
         });
 
-        // Fill `staging[0..group.used]` directly in parallel via disjoint mutable slices.
-        let fill_group_staging = |group: &StripGroup,
-                                  windows: &[(usize, usize)],
-                                  staging: &mut Vec<u8>|
+        // Fill `dst[0..group.used]` directly in parallel via disjoint mutable slices.
+        // Writes straight into wgpu's mapped staging buffer (via `write_buffer_with`),
+        // eliminating both the intermediate `Vec<u8>` and `write_buffer`'s single-threaded memcpy.
+        let upload_group_direct = |group: &StripGroup,
+                                   windows: &[(usize, usize)],
+                                   cfa_dst: &wgpu::Buffer|
          -> Result<()> {
+            let Some(sz) = std::num::NonZeroU64::new(group.used) else {
+                return Ok(());
+            };
+            let mut view = self
+                .queue
+                .write_buffer_with(cfa_dst, 0, sz)
+                .ok_or_else(|| StageError::new("wgpu write_buffer_with failed"))?;
             let need = group.used as usize;
-            if staging.len() < need {
-                staging.resize(need, 0);
-            }
             let mut slices: Vec<(usize, usize, usize, &mut [u8])> =
                 Vec::with_capacity(group.frames.len());
-            let mut rest = &mut staging[..need];
+            let mut rest = &mut view[..need];
             let mut cursor = 0usize;
             for &(fi, start, nb) in &group.frames {
                 let s = start as usize;
@@ -661,15 +665,60 @@ impl GpuStacker {
                 })
         };
 
-        let mut staging: Vec<u8> = Vec::new();
+        let max_cfa_used = plans
+            .iter()
+            .flat_map(|p| p.groups.iter())
+            .map(|g| g.used)
+            .max()
+            .unwrap_or(4)
+            .max(4);
+        let cfa_bufs = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cfa_windows_0"),
+                size: max_cfa_used,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("cfa_windows_1"),
+                size: max_cfa_used,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let make_debayer_bg = |buf: &wgpu::Buffer, label: &'static str| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.debayer_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: rgb_batch_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: dp_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &bu_buf,
+                            offset: 0,
+                            size: std::num::NonZeroU64::new(
+                                std::mem::size_of::<BatchUniform>() as u64,
+                            ),
+                        }),
+                    },
+                ],
+            })
+        };
+        let debayer_bgs = [
+            make_debayer_bg(&cfa_bufs[0], "debayer_bg_0"),
+            make_debayer_bg(&cfa_bufs[1], "debayer_bg_1"),
+        ];
+
         let mut dp_cpu: Vec<DebayerParams> = Vec::with_capacity(n_frames);
         let mut wp_cpu: Vec<WarpParams> = Vec::with_capacity(n_frames);
         let mut bu_cpu: Vec<u8> = vec![0u8; max_batches * (u_stride as usize)];
-        let mut debayer_bg: Option<wgpu::BindGroup> = None;
 
         if let Some(first_plan) = plans.first() {
             if let Some(first_group) = first_plan.groups.first() {
-                fill_group_staging(first_group, &first_plan.windows, &mut staging)?;
+                upload_group_direct(first_group, &first_plan.windows, &cfa_bufs[0])?;
             }
         }
 
@@ -744,43 +793,12 @@ impl GpuStacker {
             let strip_h = plan.strip_h;
             let n_pixels = strip_h * out_w;
 
+            let cfa_slot = s_idx & 1;
             for (g_idx, group) in plan.groups.iter().enumerate() {
                 if g_idx > 0 {
-                    fill_group_staging(group, &plan.windows, &mut staging)?;
+                    upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot])?;
                 }
-                let used = group.used;
-                if used > cfa_buf_size || cfa_buf.is_none() {
-                    cfa_buf_size = used.max(cfa_buf_size);
-                    let new_cfa = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("cfa_windows"),
-                        size: cfa_buf_size,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    debayer_bg = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("debayer_bg"),
-                        layout: &self.debayer_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: new_cfa.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: rgb_batch_buf.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 2, resource: dp_buf.as_entire_binding() },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: &bu_buf,
-                                    offset: 0,
-                                    size: std::num::NonZeroU64::new(
-                                        std::mem::size_of::<BatchUniform>() as u64,
-                                    ),
-                                }),
-                            },
-                        ],
-                    }));
-                    cfa_buf = Some(new_cfa);
-                }
-                let cfa = cfa_buf.as_ref().expect("cfa buffer");
-                let d_bg = debayer_bg.as_ref().expect("debayer_bg");
-                self.queue.write_buffer(cfa, 0, &staging[..used as usize]);
+                let d_bg = &debayer_bgs[cfa_slot];
 
                 dp_cpu.clear();
                 wp_cpu.clear();
@@ -916,7 +934,7 @@ impl GpuStacker {
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
                 if let Some(next_group) = next_plan.groups.first() {
-                    fill_group_staging(next_group, &next_plan.windows, &mut staging)?;
+                    upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1])?;
                 }
             }
             finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false)?;
@@ -1017,8 +1035,6 @@ impl GpuStacker {
         });
 
         let cfa_cap: u64 = (1024u64 << 20).min(self.max_buffer).min(self.max_storage_binding);
-        let mut cfa_buf_size: u64 = 0;
-        let mut cfa_buf: Option<wgpu::Buffer> = None;
 
         let weights_buf = self
             .device
@@ -1173,17 +1189,21 @@ impl GpuStacker {
             mapped_at_creation: false,
         });
 
-        let fill_group_staging = |group: &StripGroup,
-                                  windows: &[(usize, usize)],
-                                  staging: &mut Vec<u8>|
+        let upload_group_direct = |group: &StripGroup,
+                                   windows: &[(usize, usize)],
+                                   cfa_dst: &wgpu::Buffer|
          -> Result<()> {
+            let Some(sz) = std::num::NonZeroU64::new(group.used) else {
+                return Ok(());
+            };
+            let mut view = self
+                .queue
+                .write_buffer_with(cfa_dst, 0, sz)
+                .ok_or_else(|| StageError::new("wgpu write_buffer_with failed"))?;
             let need = group.used as usize;
-            if staging.len() < need {
-                staging.resize(need, 0);
-            }
             let mut slices: Vec<(usize, usize, usize, &mut [u8])> =
                 Vec::with_capacity(group.frames.len());
-            let mut rest = &mut staging[..need];
+            let mut rest = &mut view[..need];
             let mut cursor = 0usize;
             for &(fi, start, nb) in &group.frames {
                 let s = start as usize;
@@ -1204,14 +1224,59 @@ impl GpuStacker {
                 })
         };
 
-        let mut staging: Vec<u8> = Vec::new();
+        let max_cfa_used = plans
+            .iter()
+            .flat_map(|p| p.groups.iter())
+            .map(|g| g.used)
+            .max()
+            .unwrap_or(4)
+            .max(4);
+        let cfa_bufs = [
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_cfa_windows_0"),
+                size: max_cfa_used,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dz_cfa_windows_1"),
+                size: max_cfa_used,
+                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+        ];
+        let make_drizzle_bg = |buf: &wgpu::Buffer, label: &'static str| {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(label),
+                layout: &self.drizzle_bgl,
+                entries: &[
+                    wgpu::BindGroupEntry { binding: 0, resource: buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 1, resource: strip_drizzle_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry { binding: 2, resource: dzp_buf.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: &bu_buf,
+                            offset: 0,
+                            size: std::num::NonZeroU64::new(
+                                std::mem::size_of::<BatchUniform>() as u64,
+                            ),
+                        }),
+                    },
+                ],
+            })
+        };
+        let drizzle_bgs = [
+            make_drizzle_bg(&cfa_bufs[0], "drizzle_bg_0"),
+            make_drizzle_bg(&cfa_bufs[1], "drizzle_bg_1"),
+        ];
+
         let mut dzp_cpu: Vec<DrizzleParams> = Vec::with_capacity(n_frames);
         let mut bu_cpu: Vec<u8> = vec![0u8; max_batches * (u_stride as usize)];
-        let mut drizzle_bg: Option<wgpu::BindGroup> = None;
 
         if let Some(first_plan) = plans.first() {
             if let Some(first_group) = first_plan.groups.first() {
-                fill_group_staging(first_group, &first_plan.windows, &mut staging)?;
+                upload_group_direct(first_group, &first_plan.windows, &cfa_bufs[0])?;
             }
         }
 
@@ -1286,43 +1351,12 @@ impl GpuStacker {
             let strip_h = plan.strip_h;
             let n_pixels = strip_h * out_w;
 
+            let cfa_slot = s_idx & 1;
             for (g_idx, group) in plan.groups.iter().enumerate() {
                 if g_idx > 0 {
-                    fill_group_staging(group, &plan.windows, &mut staging)?;
+                    upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot])?;
                 }
-                let used = group.used;
-                if used > cfa_buf_size || cfa_buf.is_none() {
-                    cfa_buf_size = used.max(cfa_buf_size);
-                    let new_cfa = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some("dz_cfa_windows"),
-                        size: cfa_buf_size,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    drizzle_bg = Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                        label: Some("drizzle_bg"),
-                        layout: &self.drizzle_bgl,
-                        entries: &[
-                            wgpu::BindGroupEntry { binding: 0, resource: new_cfa.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 1, resource: strip_drizzle_buf.as_entire_binding() },
-                            wgpu::BindGroupEntry { binding: 2, resource: dzp_buf.as_entire_binding() },
-                            wgpu::BindGroupEntry {
-                                binding: 3,
-                                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-                                    buffer: &bu_buf,
-                                    offset: 0,
-                                    size: std::num::NonZeroU64::new(
-                                        std::mem::size_of::<BatchUniform>() as u64,
-                                    ),
-                                }),
-                            },
-                        ],
-                    }));
-                    cfa_buf = Some(new_cfa);
-                }
-                let cfa = cfa_buf.as_ref().expect("dz cfa buffer");
-                let dz_bg = drizzle_bg.as_ref().expect("drizzle_bg");
-                self.queue.write_buffer(cfa, 0, &staging[..used as usize]);
+                let dz_bg = &drizzle_bgs[cfa_slot];
 
                 dzp_cpu.clear();
                 for &(f, start, _nb) in &group.frames {
@@ -1434,7 +1468,7 @@ impl GpuStacker {
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
                 if let Some(next_group) = next_plan.groups.first() {
-                    fill_group_staging(next_group, &next_plan.windows, &mut staging)?;
+                    upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1])?;
                 }
             }
             finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false)?;
