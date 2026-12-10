@@ -22,9 +22,9 @@ usage() { sed -n '2,15p' "$0" | sed 's/^# \{0,1\}//'; }
 die() { echo "darkroom-docker: $*" >&2; exit 2; }
 
 expand_tilde() {
+    # shellcheck disable=SC2088  # the "~/"* pattern matches a literal "~/" typed by the user
     case "$1" in
         "~") printf '%s' "$HOME" ;;
-        # shellcheck disable=SC2088  # matches a literal "~/" typed by the user
         "~/"*) printf '%s' "$HOME/${1#\~/}" ;;
         *) printf '%s' "$1" ;;
     esac
