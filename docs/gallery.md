@@ -8,7 +8,7 @@ I took M31, M42 and M81/M82 from the same suburban site, under a Bortle 6 sky. A
 
 ## M31, the Andromeda Galaxy
 
-![M31, the Andromeda Galaxy, running diagonally across a dense star field: a cream-white core, a warm tan inner disk with brown dust lanes, and blue-violet outer arms, with M32 below the core and M110 at upper right.](images/m31_final.jpg)
+![M31, the Andromeda Galaxy, running diagonally across a dense star field: a cream-gold core, a golden inner disk with brown dust lanes, and fainter lilac outer arms with the blue star cloud NGC 206, with M32 below the core and M110 at upper right.](images/m31_final.jpg)
 
 ZWO Seestar S30 Pro at gain 200, Bortle 6: three nights, 1,178 subs of 30 s, 9 h 49 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
 
@@ -19,17 +19,21 @@ sky_strength = 0.9             # the sky, blended in after the stretch
 
 [stretch]
 method = "ghs"                 # keeps the core from blowing out to white
-balance = "0.92,0.90,1.18"     # cooler tint before the stretch
 
 [finish]
-black = 0.06                   # darker sky (about 19/255 instead of 31)
+mid = 0.40                     # a little brighter, for the outer disk
+sat = 2.0                      # more of the measured colour
+yb = 2.1
+hdr = 0.3                      # a gradient in the core instead of a white centre
+black = 0.06                   # darker sky
 sharpen = 0.8
 sharpen_radius = 25            # local contrast: clears the hazy look
-blue_shift = 1                 # purple disk -> blue
-core_white = 0.75              # yellow core -> cream-white
+core_white = 0.75              # yellow core -> cream
 ```
 
-The balance, `blue_shift` and `core_white` are cosmetic. I chose them to look like the popular processed versions of M31, and did not measure them. With the galaxy look's defaults the core is yellow and the disk purple-grey. See [tuning](tuning.md#colour-and-sharpening).
+The colour is SPCC's, with more saturation. The golden core and the bluer outer arms and star cloud NGC 206 are in the data. `yb` and `core_white` are cosmetic: they push yellow and blue apart inside the galaxy and take some colour out of the brightest part of the core.
+
+An earlier version of this image used `balance = "0.92,0.90,1.18"` and `blue_shift = 1` to make the disk blue-violet, like many popular processed M31 images. The balance multiplies every pixel, and `neutral` only removes the sky's colour, so the stars turned blue too: 20% of the bright stars came out blue-dominant and 1% red. Without the tint, the stars keep the colours SPCC measured. They still look bluer than the galaxy, whose light comes mostly from old, red stars. See [tuning](tuning.md#colour-and-sharpening).
 
 The image also uses two denoise strengths, `[denoise] strength = 0.6` and `sky_strength = 0.9`, as described under [M42](#m42-the-orion-nebula). The galaxy and M110 come from the 0.6 version and the sky from the 0.9 version. The two are joined after the stretch through a brightness mask. (I first made these images by hand, before the setting existed.)
 
@@ -75,7 +79,7 @@ Colour calibration moved little (factors 0.652 / 0.920 / 1.000 for two nights, 0
 
 ## M42, the Orion Nebula
 
-![The Orion Nebula: a pink-magenta cloud with blue-white outer wings and dark dust lanes, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
+![The Orion Nebula: a pink-magenta cloud with folds of brighter gas around its centre, blue-white outer wings and dark dust lanes, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
 
 ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. The stack kept 703 of the 816, 5 h 52 min in total (the Python version kept 714).
 
@@ -99,7 +103,11 @@ black = 0.13                   # darker sky
 sat = 2.0
 sharpen = 0.8
 sharpen_radius = 25            # local contrast on the gas structure
+hdr = 0.5                      # structure in the bright centre
+green = 0.8                    # no green glow at the Trapezium
 ```
+
+`hdr` compresses the bright centre and brings out the folds of gas in it, and `green` removes a green glow at the Trapezium. See [tuning](tuning.md#a-bright-core-with-no-structure-hdr).
 
 I tuned the nebula look on dual-band mosaics. On broadband M42 its asinh stretch turned the centre into a white disc, even with `core = 0.5`. GHS kept the gas around the Trapezium and the four stars themselves, and the large-radius sharpen restored the contrast that GHS removes.
 
@@ -112,19 +120,19 @@ The cause was the stretch, not the smoothing. With less noise in the sky the aut
 So the image above uses `[denoise] sky_strength = 0.9` next to `strength = 0.6`. With this setting:
 
 1. darkroom denoises at both strengths.
-2. It stretches each version on its own.
+2. It stretches both versions with one curve, measured on the 0.6 version.
 3. It blends the stretched images through a soft mask made from the 0.9 image's brightness. The mask is 0 on the sky and 1 on the nebula, the Running Man and the bright stars, blurred over 6 pixels.
 4. StarNet and `finish` then run on the blend.
 
 The nebula keeps the 0.6 version's colour and contrast: 44.9 and 51 before, 45.0 and 49 after. The sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. I first made the image by hand this way. The setting gives the same `stretched.tif`, pixel for pixel.
 
-![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, "darkroom (703 frames, 2 nights)": a pink nebula with much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
+![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, "darkroom (703 frames, 2 nights)": a pink nebula with folds of gas in its bright centre, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
 
 On the left is the Seestar app's own stack of both nights. After each night the app had a stack of that session only (430 and 497 frames). Its Deep Sky Stack tool (Post-Processing in the app) then restacked all 947 saved subs on the telescope in about an hour, and kept 946. That includes the 131 low subs from the first night that darkroom left out. The app's stack has no plate solution, so I plate-solved it with Siril, and it is resampled onto darkroom's field through the two solutions.
 
 What was not fixed:
 
-- The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). A second night does not change that. The core detail above is what survives it. A proper HDR image would need a set of short exposures.
+- The Trapezium stars and the brightest gas around them are saturated in every 30 s sub (about 750 pixels a frame). A second night does not change that. `hdr` brings out the gas around them, but the stars themselves would need a set of short exposures.
 - SPCC used 1,300 stars, with factors 0.598 / 0.875 / 1.000.
 - The bottom corners of the frame are about 11/255 brighter than the top ones. Some of that is dust below the nebula and some is a leftover gradient.
 
