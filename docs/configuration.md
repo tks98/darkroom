@@ -199,6 +199,8 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `sat` | 1.2 | saturation |
 | `yb` | 1.8 | yellow and blue contrast inside the target (1 is off) |
 | `core` | 0.3 | compress the brightest part of the target, keeping its detail (0 is off) |
+| `hdr` | 0 (off) | compress the large-scale brightness of bright regions on the starless layer and bring out the structure inside them, with an edge-preserving filter so no halo forms. See [tuning](tuning.md#a-bright-core-with-no-structure-hdr) |
+| `green` | 0 (off) | take a green cast out of the finished image (SCNR, average neutral): green above the mean of red and blue is reduced, by 0 (off) to 1 |
 | `blue_shift` | 0 | turn purple hues toward blue, 0 (off) to 1 (cosmetic) |
 | `core_white` | 0 | take colour out of the brightest part of the image, 0 (off) to 1 (cosmetic) |
 | `sharpen` | 0.8 | sharpening of the target |
@@ -241,6 +243,7 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `mid`: between 0 and 1
   - `black`: from 0 to below 1
   - `black_knee`: from 0 to 0.5
+  - `hdr` and `green`: from 0 to 1
   - `sat`, `yb` and `sharpen`: at least 0
   - `core`, `star_strength`, `blue_shift` and `core_white`: from 0 to 1
   - `erode`: a whole number of at least 0

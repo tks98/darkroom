@@ -32,6 +32,11 @@ pub struct FinishParams {
     pub stars: String, // "reduce" | "keep"
     pub blue_shift: f64,
     pub core_white: f64,
+    /// Compress the large-scale brightness of the bright parts of the starless layer and
+    /// strengthen their small-scale detail (0 = off).
+    pub hdr: f64,
+    /// Take a green cast out of the finished image, 0 (off) to 1.
+    pub green: f64,
 }
 
 impl Default for FinishParams {
@@ -55,6 +60,8 @@ impl Default for FinishParams {
             stars: "reduce".into(),
             blue_shift: 0.0,
             core_white: 0.0,
+            hdr: 0.0,
+            green: 0.0,
         }
     }
 }
@@ -125,6 +132,128 @@ fn galaxy_mask(lum: &[f32], w: usize, h: usize, sky: f32, sig: f32) -> Vec<f32> 
         .into_par_iter()
         .map(|v| ((v - offset) / denom).clamp(0.0, 1.0))
         .collect()
+}
+
+/// Mean over a (2r+1)-wide window along each row, with half-sample symmetric borders
+/// (d c b a | a b c d), the same as scipy's `uniform_filter(mode="reflect")`.
+fn box_rows(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    let n = (2 * r + 1) as f64;
+    out.par_chunks_mut(w).enumerate().for_each(|(y, dst)| {
+        let row = &src[y * w..(y + 1) * w];
+        let at = |i: isize| -> f64 {
+            // reflect an index into 0..w
+            let period = 2 * w as isize;
+            let mut k = i.rem_euclid(period);
+            if k >= w as isize {
+                k = period - 1 - k;
+            }
+            row[k as usize] as f64
+        };
+        let mut sum: f64 = (-(r as isize)..=(r as isize)).map(at).sum();
+        for x in 0..w {
+            dst[x] = (sum / n) as f32;
+            let xi = x as isize;
+            sum += at(xi + r as isize + 1) - at(xi - r as isize);
+        }
+    });
+    out
+}
+
+fn transpose(src: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let mut out = vec![0.0f32; w * h];
+    out.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
+        for y in 0..h {
+            col[y] = src[y * w + x];
+        }
+    });
+    out
+}
+
+/// Box mean over a (2r+1) x (2r+1) window.
+pub fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
+    let rows = box_rows(src, w, h, r);
+    let t = transpose(&rows, w, h);
+    let cols = box_rows(&t, h, w, r);
+    transpose(&cols, h, w)
+}
+
+/// Self-guided filter (He, Sun and Tang): an edge-preserving blur of `p`. Edges with a local
+/// variance well above `eps` are kept, so a base layer made with it leaves no halo at the edge
+/// of a bright region, unlike a Gaussian.
+pub fn guided_self(p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
+    let pp: Vec<f32> = p.par_iter().map(|v| v * v).collect();
+    let m = box_mean(p, w, h, r);
+    let mpp = box_mean(&pp, w, h, r);
+    let (a, b): (Vec<f32>, Vec<f32>) = m
+        .par_iter()
+        .zip(mpp.par_iter())
+        .map(|(&mi, &mii)| {
+            let var = (mii - mi * mi).max(0.0);
+            let a = var / (var + eps);
+            (a, mi - a * mi)
+        })
+        .unzip();
+    let ma = box_mean(&a, w, h, r);
+    let mb = box_mean(&b, w, h, r);
+    p.par_iter()
+        .zip(ma.par_iter().zip(mb.par_iter()))
+        .map(|(&v, (&aa, &bb))| aa * v + bb)
+        .collect()
+}
+
+pub const HDR_RADIUS: usize = 30;
+const HDR_EPS: f32 = 0.01;
+const HDR_KNEE: f32 = 0.35;
+
+/// High-dynamic-range compression of the bright parts of an RGB image in 0..1. The log
+/// luminance is split into a base (edge-preserving guided filter, radius 30 px) and detail.
+/// Above a knee (0.35 in display brightness), the base is compressed by `k` and the detail is
+/// strengthened by up to 1 + 1.2 k, so a bright region keeps its brightness order but shows its
+/// inner structure. Below the knee nothing changes. Colour ratios are kept.
+pub fn hdr_compress(rgb: &[f32], w: usize, h: usize, k: f64) -> Vec<f32> {
+    if k <= 0.0 {
+        return rgb.to_vec();
+    }
+    let k = k as f32;
+    let lg: Vec<f32> = rgb
+        .par_chunks(3)
+        .map(|c| ((c[0] + c[1] + c[2]) * (1.0 / 3.0) + 1e-4).ln())
+        .collect();
+    let r = HDR_RADIUS.min(w.min(h).saturating_sub(1) / 2).max(1);
+    let base = guided_self(&lg, w, h, r, HDR_EPS);
+    let knee = HDR_KNEE.ln();
+    let boost = 1.0 + 1.2 * k;
+    let mut out = vec![0.0f32; rgb.len()];
+    out.par_chunks_mut(3)
+        .zip(rgb.par_chunks(3))
+        .enumerate()
+        .for_each(|(i, (dst, src))| {
+            let over = (base[i] - knee).max(0.0);
+            let wgt = (over / 0.3).min(1.0);
+            let detail = lg[i] - base[i];
+            let new_lg = base[i] - k * over + detail * (1.0 + (boost - 1.0) * wgt);
+            let ratio = (new_lg - lg[i]).exp();
+            for c in 0..3 {
+                dst[c] = (src[c] * ratio).clamp(0.0, 1.0);
+            }
+        });
+    out
+}
+
+/// Average-neutral green removal (SCNR): green above the mean of red and blue is taken out,
+/// by `amount` from 0 (off) to 1.
+pub fn remove_green(rgb: &mut [f32], amount: f64) {
+    if amount <= 0.0 {
+        return;
+    }
+    let a = amount as f32;
+    rgb.par_chunks_mut(3).for_each(|px| {
+        let neutral = 0.5 * (px[0] + px[2]);
+        if px[1] > neutral {
+            px[1] -= a * (px[1] - neutral);
+        }
+    });
 }
 
 fn compress_core(g: &mut [f32], w: usize, h: usize, k: f64) {
@@ -348,8 +477,11 @@ pub fn run_finish<F: FnMut(&str)>(
         g
     };
 
+    if p.hdr > 0.0 {
+        log(&format!("hdr {} (radius {HDR_RADIUS} px)", p.hdr));
+    }
     let (mut out_img, ref_for_crop, ref_name) = if p.stars == "keep" {
-        let mut g = apply_base_tone(&orig.data);
+        let mut g = apply_base_tone(&hdr_compress(&orig.data, w, h, p.hdr));
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
         let mut lcopy = lum.clone();
         let sky = median_f32(&mut lcopy);
@@ -377,7 +509,8 @@ pub fn run_finish<F: FnMut(&str)>(
                 *dst = ((o - s) / (1.0 - s).max(1e-4)).clamp(0.0, 1.0);
             });
 
-        let mut g = apply_base_tone(&sl.data);
+        // HDR works on the starless layer only, after the stars were taken from it above.
+        let mut g = apply_base_tone(&hdr_compress(&sl.data, w, h, p.hdr));
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
         let mut lcopy = lum.clone();
         let sky = median_f32(&mut lcopy);
@@ -477,6 +610,10 @@ pub fn run_finish<F: FnMut(&str)>(
             p.blue_shift, p.core_white
         ));
         recolour(&mut out_img, p.blue_shift, p.core_white);
+    }
+    if p.green > 0.0 {
+        log(&format!("green removal {}", p.green));
+        remove_green(&mut out_img.data, p.green);
     }
 
     check_finite(&out_img.data, "finish")?;

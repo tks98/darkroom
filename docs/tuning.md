@@ -42,6 +42,8 @@ The tables below give each setting, its effect, and what too far looked like. Mo
 | `sat` | overall saturation of the starless layer | noise turns into colour blotches |
 | `yb` | stretches yellow/blue differences inside the target only | core goes green-yellow, arms purple (seen at 2.6 on M31) |
 | `core` | lowers a near-white core, keeps its detail | flat, greyish core (0.4 on M31) |
+| `hdr` | compresses bright regions and brings out the structure inside them (M42: 0.5, M31: 0.3) | red specks and grain in the brightest gas (0.7 on M42) |
+| `green` | removes a green cast, such as the green glow at M42's centre (M42: 0.8) | at 1, real green-teal (oxygen) gas turns grey |
 | `sharpen` | masked unsharp mask on the target | halos along dust lanes, grain |
 | `sharpen_radius` | 2 sharpens fine detail. Around 25 acts as local contrast and clears a hazy look (M31 with GHS: `sharpen` 0.8, radius 25) | `sharpen` 1.2 at radius 25 looked crunchy and grainy at 1:1 |
 | `black` | black point on the starless layer. Raise it if the sky looks grey (0.06 took M31's sky from about 31/255 to 19/255) | 0.08 started eating the faint outer disk. With a hard clip, a high `black` leaves a hazy zone around a galaxy: add `black_knee` |
@@ -58,6 +60,16 @@ These `[stretch]` settings are worth varying for a galaxy. `stretch` overwrites 
 | `balance = "R,G,B"` | multiplies the linear channels before the stretch. `"0.92,0.90,1.18"` gave M31 a blue-lavender outer disk | `"0.78,1,1.32"` gave a teal cast. `"0.88,0.86,1.26"` with higher `[finish] sat` and `yb` gave a hard purple edge at the galaxy mask |
 
 The `galaxy` look stays on `asinh` with `balance = "1,1,1"`. GHS with `balance = "0.92,0.90,1.18"` is the variant to try on a galaxy. [Configuration](configuration.md#stretch) has more on these settings.
+
+### A bright core with no structure: `hdr`
+
+`core` lowers a bright region through a blur of 12 pixels, so a large bright area such as the middle of M42 comes out as one flat shade. `hdr` works differently:
+
+1. It splits the starless layer's log brightness into a base and the detail on top of it. The base comes from a guided filter (He, Sun and Tang) with a radius of 30 pixels, which follows edges, so it leaves no halo where a bright region ends.
+2. Above 35% brightness, it compresses the base by `hdr` and strengthens the detail by up to 1 + 1.2 × `hdr`.
+3. Below 35% nothing changes. Colour ratios are kept, and the stars are taken off before and put back after, so they are not dimmed.
+
+On M42 the linear stack is not clipped in the nebula's centre (about 22 times the sky, no pixel near saturation), but the stretch had flattened it. `hdr = 0.5` brought out the folds of the bright gas around the Trapezium. At 0.7 red specks and grain show in the brightest gas. On M31, 0.3 gives the core a gradient instead of a white centre. The Trapezium stars themselves are still saturated in every 30 s sub, so they need short exposures.
 
 ### A purple disk and a yellow core
 
@@ -145,6 +157,8 @@ At 0.4 the core starts to look flat and greyish. `core` cannot show structure th
 `blue_shift` turns hues in the purple band (Oklab hue 290 to 360 degrees, strongest at 325) toward blue (275). It leaves other hues alone, such as a yellow core or brown dust lanes. `core_white` reduces colour where Oklab lightness is above 0.5, and reaches the full amount at 0.8. A bright core goes white, and the fainter disk keeps its colour.
 
 On the two-night M31 stack (GHS, `balance = "0.92,0.90,1.18"`, `black = 0.06`, `sharpen = 0.8`, `sharpen_radius = 25`), the outer disk was purple (Oklab hue 320) and the core strongly yellow. `blue_shift = 1` and `core_white = 0.75` moved the disk to blue and the core to cream-white. That is close to the look of popular processed M31 images. The sky stayed neutral. A balance shift cannot do this. Removing red to turn purple into blue lets green dominate, which gave a green-teal cast and a yellow-green core.
+
+The gallery's M31 no longer uses this tint. A `balance` is a gain applied before the stretch, and `neutral` only cancels the sky's colour, so the gain stays on every star. With a blue balance of 1.18, 20% of the bright stars came out blue-dominant and 1% red. The gallery now uses SPCC's colour with `sat = 2.0` and `yb = 2.1`, which gives a golden core and a bluer outer disk and star cloud from the data itself.
 
 ## Cropping
 

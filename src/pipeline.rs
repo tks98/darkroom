@@ -115,6 +115,8 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
         sharpen_radius: s.get_f64("finish", "sharpen_radius"),
         black: s.get_f64("finish", "black"),
         black_knee: s.get_f64("finish", "black_knee"),
+        hdr: s.get_f64("finish", "hdr"),
+        green: s.get_f64("finish", "green"),
         erode: s.get_i64("finish", "erode").max(0) as usize,
         neutral: s.get_bool("finish", "neutral"),
         crop: crop.clone(),
@@ -676,6 +678,12 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             let knee = s.get_f64("finish", "black_knee");
             if knee != 0.0 {
                 v["black_knee"] = serde_json::json!(knee);
+            }
+            for key in ["hdr", "green"] {
+                let x = s.get_f64("finish", key);
+                if x != 0.0 {
+                    v[key] = serde_json::json!(x);
+                }
             }
             v
         }

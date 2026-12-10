@@ -65,7 +65,7 @@ In darkroom: `[finish] sharpen` (amount, default 0.8) and `sharpen_radius` (defa
 
 ## Halo-free alternatives
 
-These come from research. None is a darkroom setting. Use them when you write code, or to explain what a tool does.
+These come from research. Use them when you write code, or to explain what a tool does. darkroom's `[finish] hdr` uses the guided filter below as the base of an HDR compression of bright regions: on M42, 0.5 brought out the folds of gas around the Trapezium that the stretch had flattened, with no halo.
 
 - Local Laplacian filter. Edge-aware local contrast that does not use a large Gaussian, so it does not make a moat or rim at the galaxy edge. Sources: [Paris, Hasinoff, Kautz, SIGGRAPH 2011](https://people.csail.mit.edu/sparis/publi/2011/siggraph), [CACM 2015 review](https://people.csail.mit.edu/sparis/publi/2015/cacm/Paris_15_Local_Laplacian_Filters.pdf).
 - Guided filter (He, Sun and Tang). Use it as the base layer in a base and detail split, or to make an edge-aware mask. Its halos are smaller than a Gaussian base. Boost the detail layer (image minus base), not the base.

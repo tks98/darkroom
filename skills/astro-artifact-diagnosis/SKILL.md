@@ -83,13 +83,15 @@ Cause: a brightness mask is the wrong control for noise reduction. After the str
 
 - Cause: a brighter stretch (lower midtone), or local contrast or sharpening on a bright small object, and above all the two together. With the large-radius unsharp mask (radius 25) turned on, a lower midtone (`mid` 0.38) with asinh, and `core_white` 0.75 with GHS, both turned M82 solid white and pushed M81's core toward clipping. Even `core` 0.6 with asinh did not save M82. GHS with `sharpen` 0.5 kept M82's dust lane and red centre. Without the large-radius sharpen, the default asinh stretch kept M82's detail too.
 - Check: count pixels at 255 in the core and in the brightest small object. Always look at the brightest small object, not only the main target.
-- Fix: lower the sharpening amount first, then try GHS with its symmetry point at the sky level, which protects highlights better. darkroom: `[stretch] method = "ghs"`, `[finish] core` (compresses the bright part and keeps detail), `[finish] sharpen`. Do not push `core` to 0.4 or more (flat, grey core on M31).
+- Fix: lower the sharpening amount first, then try GHS with its symmetry point at the sky level, which protects highlights better. darkroom: `[stretch] method = "ghs"`, `[finish] core` (compresses the bright part and keeps detail), `[finish] sharpen`. Do not push `core` to 0.4 or more (flat, grey core on M31). For a large bright region that comes out as one flat shade (the middle of M42), first check the linear stack: if it is not clipped, the detail is there, and `[finish] hdr` (0.3 to 0.5) brings it out without a halo. If the subs are saturated (the Trapezium stars at 30 s), only short exposures help.
 
 ## Colour cast in the sky
 
 - Check: median of R, G and B over all pixels in an empty patch. Do not use the darkest pixels, which bias toward the noisiest channel and show a cast that is not there.
 - Causes: a channel balance that is too strong (a teal cast at `"0.78,1,1.32"` on M31), calibration on a poor star field, a gradient with colour, or noise that turned into coloured blotches at high saturation.
 - Fix: reset the balance, then calibrate colour on a measured stack. Lower saturation if the sky speckles. darkroom: `[stretch] balance`, `[finish] neutral`, `[finish] sat`.
+- A balance applied before the stretch is a gain on every pixel. `neutral` only subtracts the sky's colour, so the gain stays on the stars: on M31 a blue balance of 1.18 made 20% of bright stars blue-dominant and 1% red. To change the look of a galaxy, prefer more saturation of the calibrated colour (M31: `sat` 2.0) over a tint.
+- A green cast in a bright nebula's centre (M42's Trapezium region) is common with one-shot-colour cameras. darkroom: `[finish] green` (0.8 on M42).
 
 ## Coloured fringes on stars
 
