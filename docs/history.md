@@ -251,6 +251,16 @@ Most of M31's blue-violet disk came from `balance = "0.92,0.90,1.18"` and `blue_
 
 I also checked whether SPCC itself leans blue. It weights the Gaia star spectra by wavelength (energy to photon counts) but not the white reference. That looked like a bug at first. Siril does the same, though, and its source says the white references are already stored as photon counts, so darkroom matches Siril and I left it alone. The field stars toward M31 come out bluer than the galaxy because the galaxy's light is mostly from old, red stars.
 
+## Deconvolution back on the GPU
+
+After the CoreML change of 10 December 2026, `deconv` on M31 took 187 s instead of about 17 s. The log still said `deconvolution backend: CoreML`, but each 512-pixel tile took 2.9 s instead of 0.23 s.
+
+That change told CoreML to expect fixed input shapes (`with_static_input_shapes`). The deconvolution model has a symbolic batch size, and `deconv` did not fix it, so CoreML accepted no part of the model and ONNX Runtime ran all of it on the CPU. `denoise` was not affected, because it already fixes its batch size at 8. To find the cause, I timed the stage with each CoreML compute-unit setting (all three took 92.7 s per pass) and then with static shapes off (7.4 s).
+
+`deconv` now fixes the batch size at 3, one input per colour channel, which is what it sends. On M31 each pass takes 6.6 s and the stage 15 s. The output differs from the CPU result by at most 1.8e-6, on an image with a mean of 0.0029, so the algorithm version stays the same.
+
+The same change also stopped `stack` from using a software GPU adapter. On GitHub's Windows runners, which have no GPU, wgpu picks WARP, Windows' software version of DirectX 12. After the stacking change of 10 December 2026, the GPU stack test crashed there with an access violation inside the driver. A software adapter is also slower than the Rayon CPU stacker, so `stack` and `doctor` now treat it as no GPU.
+
 ## Bayer drizzle, a sub inspector, and other additions
 
 These additions came in two changes on 10 December 2026:

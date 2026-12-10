@@ -1224,7 +1224,10 @@ pub fn run_deconv<F: FnMut(&str)>(
     ));
 
     let t_load = Instant::now();
-    let (mut sess, backend) = build_session(&model, cpu, false, None)?;
+    // The model's batch dimension is symbolic. CoreML runs only static shapes
+    // (`with_static_input_shapes`), so without this override the whole graph falls back to
+    // the CPU, about 14x slower. Each tile goes in as one batch of 3 (one per channel).
+    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", 3)))?;
     log(&format!(
         "deconvolution backend: {backend}{}  (load {:.1}s)",
         if cpu { " (--cpu)" } else { "" },
