@@ -600,3 +600,102 @@ fn test_dark_flags_conflict() {
         assert!(crate::cli::Cli::try_parse_from(args).is_err(), "{args:?} accepted");
     }
 }
+
+#[test]
+fn test_fast_fits_u16_decode_is_bit_exact() {
+    let mut raw = Vec::with_capacity(65536 * 2);
+    for v in i16::MIN..=i16::MAX {
+        raw.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut fast = vec![0.0f32; 65536];
+    crate::fits::decode_pixels(&raw, 16, 1.0, 32768.0, &mut fast, Path::new("mem.fit")).unwrap();
+    let inv = 1.0_f64 / 65535.0;
+    for (i, v) in (i16::MIN..=i16::MAX).enumerate() {
+        let ref_val = ((v as f64 + 32768.0) * inv) as f32;
+        assert_eq!(
+            fast[i].to_bits(),
+            ref_val.to_bits(),
+            "mismatch at i16={v}: fast={} ref={ref_val}",
+            fast[i]
+        );
+    }
+}
+
+#[test]
+fn test_calibrate_cfa_rows_and_fits_direct_match_full_frame() {
+    use std::sync::Arc;
+    use crate::calib::{pack_cfa_f16, CalibrationContext};
+    use crate::framestore::{FitsFrameSource, FrameStore};
+
+    let dir = tmp_dir("fits_direct");
+    let (w, h) = (32usize, 48usize);
+    let npix = w * h;
+
+    // Synthetic dark with hot/cold pixels scattered across rows including boundaries
+    let mut dark = vec![0.02f32; npix];
+    for y in 0..h {
+        for x in 0..w {
+            dark[y * w + x] += ((x * 7 + y * 13) % 11) as f32 * 0.0005;
+        }
+    }
+    dark[2 * w + 5] = 0.90;
+    dark[15 * w + 10] = 0.95;
+    dark[16 * w + 11] = 0.0;
+    dark[31 * w + 20] = 0.88;
+    dark[46 * w + 14] = 0.92;
+
+    let mut flat = vec![0.5f32; npix];
+    for y in 0..h {
+        for x in 0..w {
+            flat[y * w + x] = 0.4 + 0.2 * (x as f32 / w as f32);
+        }
+    }
+
+    let calib = Arc::new(
+        CalibrationContext::new(w, h, BayerPattern::Grbg, Some(dark), None, Some(flat), 3.0)
+            .unwrap(),
+    );
+    assert!(calib.bad_pixels.len() >= 4, "expected hot pixels flagged");
+
+    let mut hdr = FitsHeader::default();
+    hdr.set_str("BAYERPAT", "GRBG");
+
+    let mut sources = Vec::new();
+    let mut ram_store = FrameStore::new(2, w, h, true, &dir).unwrap();
+    for f_idx in 0..2 {
+        let p = dir.join(format!("sub_{f_idx}.fit"));
+        let mut raw_data = vec![0.0f32; npix];
+        for y in 0..h {
+            for x in 0..w {
+                raw_data[y * w + x] =
+                    0.05 + (f_idx as f32) * 0.03 + ((x * 3 + y * 5) % 97) as f32 * 0.004;
+            }
+        }
+        write_mono_f32_fits(&p, w, h, &raw_data, Some(&hdr), None, &[]).unwrap();
+        let img = read_fits(&p).unwrap();
+        sources.push(FitsFrameSource {
+            path: p,
+            data_offset: img.header.data_offset,
+            bitpix: img.header.bitpix,
+            bscale: img.header.bscale,
+            bzero: img.header.bzero,
+        });
+        let mut full = img.data;
+        calib.calibrate_cfa(&mut full);
+        ram_store.put(f_idx, pack_cfa_f16(&full)).unwrap();
+    }
+
+    let mut direct = FrameStore::new_fits_direct(sources, w, h, Arc::clone(&calib));
+    // Force small read-ahead budget (8 rows/frame) so refills happen in both directions
+    direct.set_read_budget((2 * w * 2 * 8) as u64);
+
+    for &(y0, rows) in &[(0, 5), (4, 6), (14, 5), (30, 6), (40, 8), (12, 7), (0, h)] {
+        for fi in 0..2 {
+            let expected = ram_store.read_rows(fi, y0, rows).unwrap();
+            let got = direct.read_rows(fi, y0, rows).unwrap();
+            assert_eq!(got, expected, "FitsDirect mismatch frame={fi} rows={y0}+{rows}");
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -21,6 +21,7 @@ pub struct FitsHeader {
     pub channels: usize,
     pub bzero: f64,
     pub bscale: f64,
+    pub data_offset: u64,
     pub cards: BTreeMap<String, String>,
     pub history: Vec<String>,
 }
@@ -121,12 +122,14 @@ fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> 
     let mut cards = BTreeMap::new();
     let mut history = Vec::new();
     let mut block = [0u8; BLOCK];
+    let mut blocks = 0u64;
     let mut found_end = false;
 
     while !found_end {
         reader
             .read_exact(&mut block)
             .map_err(|e| StageError::new(format!("read FITS header {}: {e}", path.display())))?;
+        blocks += 1;
         for chunk in block.chunks_exact(CARD) {
             // FITS headers are ASCII; other bytes (seen from some capture software) are
             // replaced so that slicing at fixed byte columns can never split a character.
@@ -195,6 +198,7 @@ fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> 
         channels,
         bzero,
         bscale,
+        data_offset: blocks * (BLOCK as u64),
         cards,
         history,
     })
@@ -244,33 +248,62 @@ pub fn read_fits(path: &Path) -> Result<FitsImage> {
         .read_exact(&mut raw)
         .map_err(|e| StageError::new(format!("read pixels {}: {e}", path.display())))?;
 
-    let mut data = Vec::with_capacity(npix);
-    let bscale = header.bscale;
-    let bzero = header.bzero;
-    match header.bitpix {
+    let mut data = vec![0.0f32; npix];
+    decode_pixels(&raw, header.bitpix, header.bscale, header.bzero, &mut data, path)?;
+
+    Ok(FitsImage { header, data })
+}
+
+/// Decode raw big-endian FITS pixel bytes into normalized `f32` values (`[0, 1]` for integer BITPIX).
+pub fn decode_pixels(
+    raw: &[u8],
+    bitpix: i32,
+    bscale: f64,
+    bzero: f64,
+    out: &mut [f32],
+    path: &Path,
+) -> Result<()> {
+    match bitpix {
+        16 if bscale == 1.0 && bzero == 32768.0 => {
+            // Fast path for standard unsigned 16-bit astronomical FITS (bit-exact with f64 formula).
+            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(2)) {
+                let u = u16::from_be_bytes([b[0], b[1]]) ^ 0x8000;
+                *dst = (u as f32) / 65535.0_f32;
+            }
+        }
+        16 if bscale == 1.0 && bzero == 0.0 => {
+            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(2)) {
+                *dst = (i16::from_be_bytes([b[0], b[1]]) as f32) / 65535.0_f32;
+            }
+        }
         16 => {
             let inv = 1.0_f64 / 65535.0;
-            for b in raw.chunks_exact(2) {
+            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(2)) {
                 let v = i16::from_be_bytes([b[0], b[1]]) as f64;
-                data.push(((v * bscale + bzero) * inv) as f32);
+                *dst = ((v * bscale + bzero) * inv) as f32;
             }
         }
         8 => {
             let inv = 1.0_f64 / 255.0;
-            for &b in &raw {
-                data.push((((b as f64) * bscale + bzero) * inv) as f32);
+            for (dst, &b) in out.iter_mut().zip(raw.iter()) {
+                *dst = (((b as f64) * bscale + bzero) * inv) as f32;
+            }
+        }
+        -32 if bscale == 1.0 && bzero == 0.0 => {
+            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(4)) {
+                *dst = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
             }
         }
         -32 => {
-            for b in raw.chunks_exact(4) {
+            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(4)) {
                 let v = f32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f64;
-                data.push((v * bscale + bzero) as f32);
+                *dst = (v * bscale + bzero) as f32;
             }
         }
         -64 => {
-            for b in raw.chunks_exact(8) {
+            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(8)) {
                 let v = f64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]);
-                data.push((v * bscale + bzero) as f32);
+                *dst = (v * bscale + bzero) as f32;
             }
         }
         bp => {
@@ -280,8 +313,39 @@ pub fn read_fits(path: &Path) -> Result<FitsImage> {
             )));
         }
     }
+    Ok(())
+}
 
-    Ok(FitsImage { header, data })
+/// Read rows `[y0 .. y0 + rows)` of a 2D FITS file directly into `out` (`rows * width` floats).
+#[allow(clippy::too_many_arguments)]
+pub fn read_fits_rows(
+    path: &Path,
+    data_offset: u64,
+    bitpix: i32,
+    bscale: f64,
+    bzero: f64,
+    width: usize,
+    y0: usize,
+    rows: usize,
+    raw_scratch: &mut Vec<u8>,
+    out: &mut [f32],
+) -> Result<()> {
+    use std::io::{Seek, SeekFrom};
+    let elem_bytes = (bitpix.unsigned_abs() / 8) as usize;
+    let npix = rows * width;
+    if out.len() != npix {
+        return Err(StageError::new("read_fits_rows: output slice size mismatch"));
+    }
+    let nbytes = npix * elem_bytes;
+    let byte_off = data_offset + (y0 as u64) * (width as u64) * (elem_bytes as u64);
+    raw_scratch.resize(nbytes, 0);
+    let mut f = File::open(path)
+        .map_err(|e| StageError::new(format!("cannot open {}: {e}", path.display())))?;
+    f.seek(SeekFrom::Start(byte_off))
+        .map_err(|e| StageError::new(format!("seek {}: {e}", path.display())))?;
+    f.read_exact(raw_scratch)
+        .map_err(|e| StageError::new(format!("read rows {}: {e}", path.display())))?;
+    decode_pixels(raw_scratch, bitpix, bscale, bzero, out, path)
 }
 
 fn push_card(buf: &mut Vec<u8>, card: &str) {
