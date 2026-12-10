@@ -16,6 +16,8 @@ use crate::error::{Result, StageError};
 use crate::fits::{read_fits, read_fits_into};
 use crate::stars::analyze_cfa_with_buf;
 
+const INSPECT_MAX_STARS: usize = 2000;
+
 #[derive(Debug, Clone, Serialize)]
 pub struct FrameReport {
     pub file: String,
@@ -170,7 +172,12 @@ pub fn inspect_subs(
                 if let Some(ref c) = calib {
                     c.calibrate_cfa(cfa_buf);
                 }
+                // FWHM and roundness from the 200 stars that `stack` measures, so they match the
+                // numbers `keep_fwhm` and `keep_round` act on. The star count comes from a second
+                // pass with a cap of 2000, so a sub with thin cloud shows fewer stars instead of
+                // hitting the same cap as a clear one.
                 let m = analyze_cfa_with_buf(cfa_buf, w, h, bayer, 200, lum_buf);
+                let nbstars = analyze_cfa_with_buf(cfa_buf, w, h, bayer, INSPECT_MAX_STARS, lum_buf).nbstars;
                 let temp_c = hdr
                     .get_f64("CCD-TEMP")
                     .or_else(|| hdr.get_f64("SET-TEMP"));
@@ -179,7 +186,7 @@ pub fn inspect_subs(
                     file: rel_name(path),
                     fwhm: m.fwhm,
                     roundness: m.roundness,
-                    stars: m.nbstars,
+                    stars: nbstars,
                     bkg: m.bkg,
                     temp_c,
                     date_obs,
@@ -353,8 +360,13 @@ pub fn run_inspect(
         if flagged.len() > 15 {
             println!("    ... and {} more (use --json for full list)", flagged.len() - 15);
         }
-        let suggested = (pct_good.floor().clamp(50.0, 95.0)) as u32;
-        println!("\n  Tip: consider --keep-fwhm {suggested} when stacking.");
+        // `keep_fwhm` drops frames by star size only, so base the tip on the high-FWHM flags.
+        let n_fwhm = summary.frames.iter().filter(|f| f.flags.iter().any(|x| x == "high-fwhm")).count();
+        if n_fwhm > 0 {
+            let keep = 100.0 * (summary.total_subs - n_fwhm) as f64 / summary.total_subs as f64;
+            let suggested = keep.floor().clamp(50.0, 95.0) as u32;
+            println!("\n  Tip: {n_fwhm} subs have wide stars; consider --keep-fwhm {suggested} when stacking.");
+        }
     }
 
     Ok(())

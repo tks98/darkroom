@@ -552,7 +552,9 @@ pub fn run_finish<F: FnMut(&str)>(
                 *dst = ((o - s) / (1.0 - s).max(1e-4)).clamp(0.0, 1.0);
             });
 
-        // HDR and palette mapping work on the starless nebula layer only, so recombined stars keep natural RGB colour.
+        // HDR and palette mapping work on the starless nebula layer only, so recombined stars keep
+        // their natural colour. (With stars = "keep" there is no starless layer, so the palette
+        // above recolours the stars too.)
         let mut g = apply_base_tone(&hdr_compress(&sl.data, w, h, p.hdr));
         apply_palette(&mut g, &p.palette);
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();

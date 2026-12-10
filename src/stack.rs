@@ -608,12 +608,25 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             (vec![Arc::new(calib)], Vec::new())
         };
 
+    // A sub without CCD-TEMP gets the dark that `dark = "auto"` chose for the whole session
+    // (nearest to the subs' median temperature), not simply the coldest one.
+    let fallback_idx = if calibs.len() > 1 {
+        cfg.dark
+            .as_ref()
+            .and_then(|d| {
+                let name = d.file_name();
+                cfg.dark_candidates.iter().position(|(_, p)| p.file_name() == name)
+            })
+            .unwrap_or(0)
+    } else {
+        0
+    };
     let pick_calib_idx = |hdr: &FitsHeader| -> usize {
         if calibs.len() <= 1 {
             return 0;
         }
         let Some(t) = hdr.get_f64("CCD-TEMP") else {
-            return 0;
+            return fallback_idx;
         };
         let mut best_i = 0usize;
         let mut best_d = f64::INFINITY;

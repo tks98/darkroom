@@ -616,6 +616,18 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
                 m.insert("focal".into(), serde_json::json!(t.focal));
                 m.insert("pixel".into(), serde_json::json!(t.pixel));
+                // Mosaics now match panels by offset only and feather frame edges, so a
+                // mosaic stacked before that change has to be stacked again.
+                m.insert("mosaic_blend".into(), serde_json::json!("offset-feather64"));
+            }
+            if t.dark_candidates.len() > 1 {
+                // Per-sub dark matching: the darks in use, by temperature.
+                let darks: Vec<String> = t
+                    .dark_candidates
+                    .iter()
+                    .map(|(tc, p)| format!("{tc:.1}C {}", p.display()))
+                    .collect();
+                m.insert("dark_per_temp".into(), serde_json::json!(darks));
             }
             if t.drizzle > 1 {
                 m.insert("drizzle".into(), serde_json::json!(t.drizzle));

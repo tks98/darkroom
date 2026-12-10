@@ -250,3 +250,27 @@ M42 now uses `hdr = 0.5` and `green = 0.8`. The folds of gas around the Trapeziu
 Most of M31's blue-violet disk came from `balance = "0.92,0.90,1.18"` and `blue_shift = 1`. The balance multiplies every pixel before the stretch, and `neutral` only removes the sky's colour, so it turned the stars blue as well: 20% of the bright stars were blue-dominant and 1% red. M31 now uses SPCC's colour with `sat = 2.0`, `yb = 2.1`, `mid = 0.40` and `hdr = 0.3`. The core is golden, and the bluer outer disk and the star cloud NGC 206 come from the data.
 
 I also checked whether SPCC itself leans blue. It weights the Gaia star spectra by wavelength (energy to photon counts) but not the white reference. That looked like a bug at first. Siril does the same, though, and its source says the white references are already stored as photon counts, so darkroom matches Siril and I left it alone. The field stars toward M31 come out bluer than the galaxy because the galaxy's light is mostly from old, red stars.
+
+## Bayer drizzle, a sub inspector, and other additions
+
+These additions came in two changes on 10 December 2026:
+
+- `[stack] drizzle = 2` and `pixfrac`: Bayer drizzle onto a grid with twice the resolution, on the GPU and the CPU. A unit test checks that the GPU and CPU results agree.
+- Per-sub master darks: when the dark library has darks at several temperatures, each sub gets the dark nearest to its own temperature.
+- `subs` can point at a folder of nights. darkroom reads the subfolders when the folder itself holds no FITS files.
+- Mosaics: frame edges fade over 64 pixels, and the stack matches panels by an offset only, so a bright panel no longer rescales a dark one.
+- `[denoise] stride`: fewer, overlapping denoise tiles, blended with a cosine weight.
+- `[finish] palette`: `hoo` and `foraxx` colours for dual-band data.
+- `darkroom inspect`: measures every sub before a stack.
+- A release workflow that builds binaries for macOS, Linux and Windows when someone pushes a version tag. No release exists yet.
+
+I tested them on M81, M42 and M31. Without `drizzle`, the normal stacks match the earlier ones. At the same image size, drizzle made the stars a little smaller and the sky a little smoother. It showed no new detail on Seestar data, and the whole run took about three times as long (see [`[stack]`](configuration.md#stack)). `stride = 192` halved the time of `denoise` on M42 with no seams at the tile edges. My dark library has one dark, and I took all the data through the IR-cut filter. So I could not test the per-sub darks or the palettes on real data.
+
+A review before merging fixed these problems:
+
+- A mosaic stacked before this change counted as up to date, although the new blending changes its result. The stack record now notes the blending for mosaics, so they stack again once. Normal stacks are not affected.
+- The per-sub darks were not in the stack record, so a change to the library did not restack.
+- A sub without `CCD-TEMP` got the coldest dark. It now gets the dark that `dark = "auto"` picks for the whole set.
+- `inspect` counted at most 200 stars per sub, so the star count could not show cloud. It now counts up to 2000. It still measures FWHM and roundness on 200 stars, as `stack` does. Its `--keep-fwhm` tip now counts only the subs with wide stars.
+- The release job called `gh release` with no repository named, so it would have failed.
+

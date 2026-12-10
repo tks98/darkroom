@@ -101,9 +101,20 @@ To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic ne
 
 ## Several nights
 
-darkroom stacks one folder of subs, so to combine nights, put their subs in one folder. On the same disk, hard links (`ln`) take no extra space. Links into each night's own folder also work. Keep the exposure, gain and filter the same on every night. darkroom calibrates the stack with one master dark, and that dark has to match the exposure and gain. With `framing = "min"` (the default) the result is cropped to the area that every night covers.
+To combine nights, put their subs in one folder, or point `subs` at a folder that holds one subfolder per night. darkroom reads the subfolders when the folder itself holds no FITS files. On the same disk, hard links (`ln`) into one folder take no extra space. Keep the exposure, gain and filter the same on every night. The master dark has to match the exposure and gain. If the dark library has darks at several temperatures, darkroom calibrates each sub with the one nearest to its temperature (see [picking a master dark](configuration.md#picking-a-master-dark)). With `framing = "min"` (the default) the result is cropped to the area that every night covers.
 
-Look at each night's frames before you add them. A night with a bright Moon, or frames taken low in the sky or in twilight, add noise as well as signal. `[stack] keep_fwhm` and `keep_round` drop the blurriest frames of the whole set, but not frames that are merely noisy. Do not put those frames in the folder. The [gallery](gallery.md#two-nights) shows how M31 was combined from a dark night and a moonlit one.
+Look at each night's frames before you add them. `darkroom inspect` helps (see [checking the subs](#checking-the-subs)). A night with a bright Moon, or frames taken low in the sky or in twilight, add noise as well as signal. `[stack] keep_fwhm` and `keep_round` drop the blurriest frames of the whole set, but not frames that are merely noisy. Do not put those frames in the folder. The [gallery](gallery.md#two-nights) shows how M31 was combined from a dark night and a moonlit one.
+
+## Checking the subs
+
+`darkroom inspect --subs DIR` measures every sub without stacking or writing anything. It reports star size (FWHM, in pixels), roundness, the number of stars, the sky level and the sensor temperature, and lists the subs that stand out:
+
+- `high-fwhm`: stars much wider than the median (focus, seeing or wind)
+- `trailed`: stars not round
+- `bright-sky`: sky much brighter than the median (Moon, twilight or haze)
+- `few-stars`: less than half the median number of stars (cloud)
+
+Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dark first. On the two nights of M81 (261 subs) it took about 1 s. It flagged 70 subs as `bright-sky` and `few-stars`. They are the first night's early subs, from twilight. The FWHM and roundness are the numbers that `stack` uses for `keep_fwhm` and `keep_round`. `inspect` does not change what `stack` keeps. To leave subs out, move them out of the folder, or set `keep_*`.
 
 ## Re-running
 
