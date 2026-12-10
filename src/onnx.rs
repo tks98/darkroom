@@ -11,6 +11,7 @@ use std::time::Instant;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::session::Session;
 use ort::value::TensorRef;
+use rayon::prelude::*;
 
 use crate::error::{Result, StageError};
 use crate::fits::{read_fits, write_hwc_f32_fits};
@@ -77,11 +78,17 @@ fn build_session(
     if !skip_coreml {
         use ort::execution_providers::coreml::{
             CoreMLComputeUnits, CoreMLExecutionProvider, CoreMLModelFormat,
+            CoreMLSpecializationStrategy,
         };
+        // Use CPUAndGPU on macOS: keeps the entire FP16/FP32 U-Net on the Metal GPU
+        // without ANE<->CPU graph-partition thrashing on 1920-channel layers.
         let mut ep = CoreMLExecutionProvider::default()
             .with_model_format(CoreMLModelFormat::MLProgram)
-            .with_compute_units(CoreMLComputeUnits::All);
-        if let Some(dir) = coreml_cache_dir(model_path, dim_override) {
+            .with_compute_units(CoreMLComputeUnits::CPUAndGPU)
+            .with_static_input_shapes(true)
+            .with_specialization_strategy(CoreMLSpecializationStrategy::FastPrediction)
+            .with_low_precision_accumulation_on_gpu(true);
+        if let Some(dir) = coreml_cache_dir(model_path, dim_override, "mlprog-gpu-fast-lp1") {
             ep = ep.with_model_cache_dir(dir.to_string_lossy());
         }
         let ep = ep.build();
@@ -132,11 +139,15 @@ fn build_session(
 /// differ, so the folder name carries the model's path, size and modification time (and the
 /// batch override): a changed model file gets a folder of its own. `None` if it cannot be made.
 #[cfg(target_os = "macos")]
-fn coreml_cache_dir(model_path: &Path, dim_override: Option<(&str, i64)>) -> Option<std::path::PathBuf> {
+fn coreml_cache_dir(
+    model_path: &Path,
+    dim_override: Option<(&str, i64)>,
+    opt_tag: &str,
+) -> Option<std::path::PathBuf> {
     use sha2::{Digest, Sha256};
     let meta = std::fs::metadata(model_path).ok()?;
     let mtime = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?.as_nanos();
-    let key = format!("{}|{}|{mtime}|{dim_override:?}", model_path.display(), meta.len());
+    let key = format!("{}|{}|{mtime}|{dim_override:?}|{opt_tag}", model_path.display(), meta.len());
     let name = hex::encode(&Sha256::digest(key.as_bytes())[..8]);
     let dir = crate::paths::cache_dir().join("coreml").join(name);
     std::fs::create_dir_all(&dir).ok()?;
@@ -345,13 +356,17 @@ pub fn run_bge<F: FnMut(&str)>(
     let unpadded = bge_gaussian_blur(&unpadded, BGE_INNER, BGE_INNER, 3.0);
     let bg = bilinear_resize_hwc(&unpadded, BGE_INNER, BGE_INNER, 3, w, h);
 
-    let mean: f64 = bg.iter().map(|&v| v as f64).sum::<f64>() / bg.len().max(1) as f64;
+    let mean: f64 = bg.par_iter().map(|&v| v as f64).sum::<f64>() / bg.len().max(1) as f64;
     let mean_f32 = mean as f32;
     let mut corrected = vec![0.0f32; img.len()];
-    for i in 0..img.len() {
-        let v = img[i] - bg[i] + mean_f32;
-        corrected[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
-    }
+    corrected
+        .par_iter_mut()
+        .zip(img.par_iter())
+        .zip(bg.par_iter())
+        .for_each(|((c, &iv), &bv)| {
+            let v = iv - bv + mean_f32;
+            *c = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+        });
 
     log(&format!(
         "bge done in {:.2}s (model {BGE_VERSION}, smoothing {smoothing})",
@@ -360,26 +375,34 @@ pub fn run_bge<F: FnMut(&str)>(
     check_finite(&corrected, "bge")?;
     check_finite(&bg, "bge")?;
 
-    write_hwc_f32_fits(
-        dst,
-        w,
-        h,
-        &corrected,
-        Some(&img_fits.header),
-        &[format!(
-            "GraXpert BGE {BGE_VERSION} smoothing {smoothing} via ort {backend}"
-        )],
-    )?;
-    write_hwc_f32_fits(
-        bg_dst,
-        w,
-        h,
-        &bg,
-        Some(&img_fits.header),
-        &[format!(
-            "GraXpert BGE {BGE_VERSION} background model smoothing {smoothing}"
-        )],
-    )?;
+    let (r1, r2) = rayon::join(
+        || {
+            write_hwc_f32_fits(
+                dst,
+                w,
+                h,
+                &corrected,
+                Some(&img_fits.header),
+                &[format!(
+                    "GraXpert BGE {BGE_VERSION} smoothing {smoothing} via ort {backend}"
+                )],
+            )
+        },
+        || {
+            write_hwc_f32_fits(
+                bg_dst,
+                w,
+                h,
+                &bg,
+                Some(&img_fits.header),
+                &[format!(
+                    "GraXpert BGE {BGE_VERSION} background model smoothing {smoothing}"
+                )],
+            )
+        },
+    );
+    r1?;
+    r2?;
     Ok(())
 }
 
@@ -412,7 +435,8 @@ pub fn run_denoise<F: FnMut(&str)>(
     }
 
     let t_load = Instant::now();
-    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", DN_BATCH as i64)))?;
+    let dn_batch = DN_BATCH;
+    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", dn_batch as i64)))?;
     log(&format!(
         "denoise backend: {backend}{}  (load {:.1}s)",
         if cpu { " (--cpu)" } else { "" },
@@ -421,39 +445,54 @@ pub fn run_denoise<F: FnMut(&str)>(
 
     let t0 = Instant::now();
     let (med, mad) = channel_median_mad(&img, w, h, 4, "denoise", &mut log);
+    let inv_scale = [0.04 / mad[0], 0.04 / mad[1], 0.04 / mad[2]];
+    let out_scale = [mad[0] / 0.04, mad[1] / 0.04, mad[2] / 0.04];
     let pt = pad_for_tiles(&img, w, h, DN_WIN, DN_STRIDE)?;
     let mut output_pad = vec![0.0f32; pt.data.len()];
     let n = pt.ith * pt.itw;
     let tile_len = DN_WIN * DN_WIN * 3;
-    let mut batch_in = vec![0.0f32; DN_BATCH * tile_len];
-    let mut raw_tiles = vec![0.0f32; DN_BATCH * tile_len];
+    let mut batch_in = vec![0.0f32; dn_batch * tile_len];
+    let mut raw_tiles = vec![0.0f32; dn_batch * tile_len];
 
     let mut b = 0usize;
     while b < n {
-        let count = (n - b).min(DN_BATCH);
-        batch_in.fill(0.0);
-        for m in 0..count {
-            let k = b + m;
-            let i = k % pt.ith;
-            let j = k / pt.ith;
-            let y_start = DN_STRIDE * i;
-            let x_start = DN_STRIDE * j;
-            let dst_off = m * tile_len;
-            for ty in 0..DN_WIN {
-                let src_row = ((y_start + ty) * pt.pad_w + x_start) * 3;
-                let dst_row = dst_off + ty * DN_WIN * 3;
-                for tx in 0..DN_WIN {
-                    for c in 0..3 {
-                        let v = (pt.data[src_row + tx * 3 + c] - med[c]) / mad[c] * 0.04;
-                        raw_tiles[dst_row + tx * 3 + c] = v;
-                        batch_in[dst_row + tx * 3 + c] = v.clamp(-DN_THR, DN_THR);
+        let count = (n - b).min(dn_batch);
+        if count < dn_batch {
+            batch_in[count * tile_len..].fill(0.0);
+        }
+        batch_in[..count * tile_len]
+            .par_chunks_mut(tile_len)
+            .zip(raw_tiles[..count * tile_len].par_chunks_mut(tile_len))
+            .enumerate()
+            .for_each(|(m, (b_tile, r_tile))| {
+                let k = b + m;
+                let i = k % pt.ith;
+                let j = k / pt.ith;
+                let y_start = DN_STRIDE * i;
+                let x_start = DN_STRIDE * j;
+                for ty in 0..DN_WIN {
+                    let src_row = ((y_start + ty) * pt.pad_w + x_start) * 3;
+                    let dst_row = ty * DN_WIN * 3;
+                    let src_slice = &pt.data[src_row..src_row + DN_WIN * 3];
+                    let b_row = &mut b_tile[dst_row..dst_row + DN_WIN * 3];
+                    let r_row = &mut r_tile[dst_row..dst_row + DN_WIN * 3];
+                    for tx in 0..DN_WIN {
+                        let o = tx * 3;
+                        let v0 = (src_slice[o] - med[0]) * inv_scale[0];
+                        let v1 = (src_slice[o + 1] - med[1]) * inv_scale[1];
+                        let v2 = (src_slice[o + 2] - med[2]) * inv_scale[2];
+                        r_row[o] = v0;
+                        r_row[o + 1] = v1;
+                        r_row[o + 2] = v2;
+                        b_row[o] = v0.clamp(-DN_THR, DN_THR);
+                        b_row[o + 1] = v1.clamp(-DN_THR, DN_THR);
+                        b_row[o + 2] = v2.clamp(-DN_THR, DN_THR);
                     }
                 }
-            }
-        }
+            });
 
         let input_tensor = TensorRef::from_array_view((
-            [DN_BATCH, DN_WIN, DN_WIN, 3],
+            [dn_batch, DN_WIN, DN_WIN, 3],
             batch_in.as_slice(),
         ))
         .map_err(|e| StageError::new(format!("denoise tensor: {e}")))?;
@@ -476,45 +515,54 @@ pub fn run_denoise<F: FnMut(&str)>(
                 let out_row = ((oy_start + sy) * pt.pad_w + ox_start) * 3;
                 let t_row = tile_off + (ty * DN_WIN + pt.off) * 3;
                 for sx in 0..DN_STRIDE {
-                    for c in 0..3 {
-                        let rv = raw_tiles[t_row + sx * 3 + c];
-                        let mv = if rv < DN_THR { res[t_row + sx * 3 + c] } else { rv };
-                        output_pad[out_row + sx * 3 + c] = mv / 0.04 * mad[c] + med[c];
-                    }
+                    let o = sx * 3;
+                    let rv0 = raw_tiles[t_row + o];
+                    let rv1 = raw_tiles[t_row + o + 1];
+                    let rv2 = raw_tiles[t_row + o + 2];
+                    let mv0 = if rv0 < DN_THR { res[t_row + o] } else { rv0 };
+                    let mv1 = if rv1 < DN_THR { res[t_row + o + 1] } else { rv1 };
+                    let mv2 = if rv2 < DN_THR { res[t_row + o + 2] } else { rv2 };
+                    output_pad[out_row + o] = mv0 * out_scale[0] + med[0];
+                    output_pad[out_row + o + 1] = mv1 * out_scale[1] + med[1];
+                    output_pad[out_row + o + 2] = mv2 * out_scale[2] + med[2];
                 }
             }
         }
-        if (b / DN_BATCH) % 50 == 0 {
+        if (b / dn_batch) % 50 == 0 {
             log(&format!(
                 "  {}/{n} tiles  {:.1}s",
                 (b + count).min(n),
                 t0.elapsed().as_secs_f64()
             ));
         }
-        b += DN_BATCH;
+        b += dn_batch;
     }
 
-    // Crop back to H x W and apply upper-threshold blend
+    // Crop back to H x W and apply upper-threshold blend (parallelized over rows)
     let thr = [
-        DN_THR / 0.04 * mad[0] + med[0],
-        DN_THR / 0.04 * mad[1] + med[1],
-        DN_THR / 0.04 * mad[2] + med[2],
+        DN_THR * out_scale[0] + med[0],
+        DN_THR * out_scale[1] + med[1],
+        DN_THR * out_scale[2] + med[2],
     ];
     let mut blend = vec![0.0f32; w * h * 3];
-    for y in 0..h {
-        let src_row = ((y + pt.off) * pt.pad_w + pt.off) * 3;
-        let dst_row = y * w * 3;
-        for x in 0..w {
-            for c in 0..3 {
-                let orig = img[dst_row + x * 3 + c];
-                blend[dst_row + x * 3 + c] = if orig < thr[c] {
-                    output_pad[src_row + x * 3 + c]
-                } else {
-                    orig
-                };
+    blend
+        .par_chunks_mut(w * 3)
+        .enumerate()
+        .for_each(|(y, b_row)| {
+            let src_row = ((y + pt.off) * pt.pad_w + pt.off) * 3;
+            let dst_row = y * w * 3;
+            for x in 0..w {
+                let o = x * 3;
+                for c in 0..3 {
+                    let orig = img[dst_row + o + c];
+                    b_row[o + c] = if orig < thr[c] {
+                        output_pad[src_row + o + c]
+                    } else {
+                        orig
+                    };
+                }
             }
-        }
-    }
+        });
     log(&format!("denoise done in {:.1}s", t0.elapsed().as_secs_f64()));
 
     let mut jobs: Vec<(&Path, f64)> = vec![(dst, strength)];
@@ -525,10 +573,13 @@ pub fn run_denoise<F: FnMut(&str)>(
         let kf = k as f32;
         let inv_k = 1.0 - kf;
         let mut out = vec![0.0f32; blend.len()];
-        for i in 0..blend.len() {
-            let v = blend[i] * kf + img[i] * inv_k;
-            out[i] = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
-        }
+        out.par_iter_mut()
+            .zip(blend.par_iter())
+            .zip(img.par_iter())
+            .for_each(|((o, &bv), &iv)| {
+                let v = bv * kf + iv * inv_k;
+                *o = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+            });
         check_finite(&out, "denoise")?;
         write_hwc_f32_fits(
             out_path,
@@ -565,9 +616,11 @@ pub fn psf_param(fwhm_px: f64) -> f32 {
 fn block_background(lum: &[f32], w: usize, h: usize, block: usize) -> Vec<f32> {
     let nh = h.div_ceil(block).max(1);
     let nw = w.div_ceil(block).max(1);
-    let mut med = vec![0.0f32; nh * nw];
-    for by in 0..nh {
-        for bx in 0..nw {
+    let med: Vec<f32> = (0..nh * nw)
+        .into_par_iter()
+        .map(|idx| {
+            let by = idx / nw;
+            let bx = idx % nw;
             let mut vals = Vec::with_capacity(block * block);
             for dy in 0..block {
                 let sy = (by * block + dy).min(h - 1);
@@ -576,13 +629,13 @@ fn block_background(lum: &[f32], w: usize, h: usize, block: usize) -> Vec<f32> {
                     vals.push(lum[sy * w + sx]);
                 }
             }
-            med[by * nw + bx] = median_f32(&mut vals);
-        }
-    }
+            median_f32(&mut vals)
+        })
+        .collect();
     let med = median_filter_3x3(&med, nw, nh);
-    // Bilinear upsample back to (h, w)
+    // Bilinear upsample back to (h, w) in parallel
     let mut out = vec![0.0f32; w * h];
-    for y in 0..h {
+    out.par_chunks_mut(w).enumerate().for_each(|(y, out_row)| {
         let fy = ((y as f64 + 0.5) / block as f64 - 0.5).clamp(0.0, (nh - 1) as f64);
         let y0 = fy.floor() as usize;
         let y1 = (y0 + 1).min(nh - 1);
@@ -598,9 +651,9 @@ fn block_background(lum: &[f32], w: usize, h: usize, block: usize) -> Vec<f32> {
             let v11 = med[y1 * nw + x1];
             let top = v00 * (1.0 - wx) + v10 * wx;
             let bot = v01 * (1.0 - wx) + v11 * wx;
-            out[y * w + x] = top * (1.0 - wy) + bot * wy;
+            out_row[x] = top * (1.0 - wy) + bot * wy;
         }
-    }
+    });
     out
 }
 

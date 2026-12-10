@@ -27,12 +27,25 @@ pub struct FrameMetrics {
 
 /// Detect stars directly on a calibrated CFA frame and compute quality metrics.
 pub fn analyze_cfa(cfa: &[f32], w: usize, h: usize, bayer: BayerPattern, max_stars: usize) -> FrameMetrics {
+    let mut lum = Vec::new();
+    analyze_cfa_with_buf(cfa, w, h, bayer, max_stars, &mut lum)
+}
+
+/// Detect stars directly on a calibrated CFA frame, reusing `lum` scratch buffer across frames.
+pub fn analyze_cfa_with_buf(
+    cfa: &[f32],
+    w: usize,
+    h: usize,
+    bayer: BayerPattern,
+    max_stars: usize,
+    lum: &mut Vec<f32>,
+) -> FrameMetrics {
     let (rgb_median, rgb_mad) = cfa_channel_stats(cfa, w, h, bayer);
     let bkg = ((rgb_median[0] + rgb_median[1] + rgb_median[2]) / 3.0) as f64;
 
     let hw = w / 2;
     let hh = h / 2;
-    let mut lum = vec![0.0f32; hw * hh];
+    lum.resize(hw * hh, 0.0);
     for by in 0..hh {
         let y = by * 2;
         let row0 = &cfa[y * w..(y + 1) * w];

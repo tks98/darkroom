@@ -6,6 +6,8 @@ use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::Path;
 
+use rayon::prelude::*;
+
 use crate::error::{Result, StageError};
 use crate::paths::temp_beside;
 
@@ -213,6 +215,19 @@ pub fn read_header(path: &Path) -> Result<FitsHeader> {
 }
 
 pub fn read_fits(path: &Path) -> Result<FitsImage> {
+    let mut raw = Vec::new();
+    let mut data = Vec::new();
+    let header = read_fits_into(path, &mut raw, &mut data)?;
+    Ok(FitsImage { header, data })
+}
+
+/// Read a FITS image reusing caller-provided `raw` and `data` scratch buffers
+/// (eliminates per-frame `mmap`/page-fault overhead in tight parallel loops).
+pub fn read_fits_into(
+    path: &Path,
+    raw: &mut Vec<u8>,
+    data: &mut Vec<f32>,
+) -> Result<FitsHeader> {
     let f = File::open(path)
         .map_err(|e| StageError::new(format!("cannot open {}: {e}", path.display())))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
@@ -243,15 +258,15 @@ pub fn read_fits(path: &Path) -> Result<FitsImage> {
             )));
         }
     }
-    let mut raw = vec![0u8; total_bytes];
+    raw.resize(total_bytes, 0);
     reader
-        .read_exact(&mut raw)
+        .read_exact(raw)
         .map_err(|e| StageError::new(format!("read pixels {}: {e}", path.display())))?;
 
-    let mut data = vec![0.0f32; npix];
-    decode_pixels(&raw, header.bitpix, header.bscale, header.bzero, &mut data, path)?;
+    data.resize(npix, 0.0);
+    decode_pixels(raw, header.bitpix, header.bscale, header.bzero, data, path)?;
 
-    Ok(FitsImage { header, data })
+    Ok(header)
 }
 
 /// Decode raw big-endian FITS pixel bytes into normalized `f32` values (`[0, 1]` for integer BITPIX).
@@ -290,8 +305,16 @@ pub fn decode_pixels(
             }
         }
         -32 if bscale == 1.0 && bzero == 0.0 => {
-            for (dst, b) in out.iter_mut().zip(raw.chunks_exact(4)) {
-                *dst = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+            if out.len() >= 1_000_000 {
+                out.par_iter_mut()
+                    .zip(raw.par_chunks_exact(4))
+                    .for_each(|(dst, b)| {
+                        *dst = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                    });
+            } else {
+                for (dst, b) in out.iter_mut().zip(raw.chunks_exact(4)) {
+                    *dst = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
+                }
             }
         }
         -32 => {
@@ -486,18 +509,25 @@ fn write_planes_atomic(
     let tmp = temp_beside(path);
     let write_res = (|| -> Result<()> {
         let f = File::create(&tmp)?;
-        let mut w = BufWriter::with_capacity(1 << 20, f);
+        let mut w = BufWriter::with_capacity(4 << 20, f);
         w.write_all(hdr)?;
-        let mut row_bytes = vec![0u8; width * 4];
+        let mut be_words: Vec<u32> = vec![0u32; npix];
         for plane in planes {
-            for y in 0..height {
-                let row = &plane[y * width..(y + 1) * width];
-                for (i, &v) in row.iter().enumerate() {
+            if npix >= 262_144 {
+                be_words
+                    .par_iter_mut()
+                    .zip(plane.par_iter())
+                    .for_each(|(dst, &v)| {
+                        let clean = if v.is_finite() { v } else { 0.0 };
+                        *dst = clean.to_bits().to_be();
+                    });
+            } else {
+                for (dst, &v) in be_words.iter_mut().zip(plane.iter()) {
                     let clean = if v.is_finite() { v } else { 0.0 };
-                    row_bytes[i * 4..(i + 1) * 4].copy_from_slice(&clean.to_be_bytes());
+                    *dst = clean.to_bits().to_be();
                 }
-                w.write_all(&row_bytes)?;
             }
+            w.write_all(bytemuck::cast_slice(&be_words))?;
         }
         let data_bytes = planes.len() * npix * 4;
         let pad = (BLOCK - (data_bytes % BLOCK)) % BLOCK;
