@@ -66,20 +66,51 @@ pub fn matches_glob(name: &str, glob: &str) -> bool {
 }
 
 pub fn list_subs(dir: &Path, glob: &str) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
+    let scan_dir = |d: &Path| -> Vec<PathBuf> {
+        let Ok(rd) = fs::read_dir(d) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| !n.starts_with('.') && matches_glob(n, glob))
+                        .unwrap_or(false)
+            })
+            .collect()
     };
-    let mut out: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| !n.starts_with('.') && matches_glob(n, glob))
-                    .unwrap_or(false)
-        })
-        .collect();
+
+    let mut out = scan_dir(dir);
+    // Multi-night / multi-panel convenience: if the top-level folder holds no matching
+    // subs, scan immediate night/panel subdirectories (skipping hidden & calibration dirs).
+    if out.is_empty() {
+        if let Ok(rd) = fs::read_dir(dir) {
+            let mut subdirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| {
+                                let low = n.to_ascii_lowercase();
+                                !n.starts_with('.')
+                                    && !matches!(
+                                        low.as_str(),
+                                        "masters" | "darks" | "dark" | "bias" | "flats" | "flat" | "darklibrary"
+                                    )
+                            })
+                            .unwrap_or(false)
+                })
+                .collect();
+            subdirs.sort();
+            for sd in subdirs {
+                out.extend(scan_dir(&sd));
+            }
+        }
+    }
     out.sort();
     out
 }

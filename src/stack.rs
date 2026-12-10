@@ -275,6 +275,7 @@ fn cpu_stack_strip(
     weights: &[f32],
     sigma_low: f32,
     sigma_high: f32,
+    feather_px: f32,
     out_r: &mut [f32],
     out_g: &mut [f32],
     out_b: &mut [f32],
@@ -325,10 +326,17 @@ fn cpu_stack_strip(
                     }
                     let (by0, bh, ref rgb) = bands[f];
                     let c = sample_warped_rgb_band(rgb, sx, sy, src_w, src_h, by0, bh, interp);
+                    let fw = if feather_px > 0.0 {
+                        let edge_d = sx.min(wf - sx).min(sy.min(hf - sy)) as f32;
+                        let t = (edge_d / feather_px).clamp(0.0, 1.0);
+                        (t * t * (3.0 - 2.0 * t)).max(1e-3)
+                    } else {
+                        1.0
+                    };
                     vals_r.push(c[0] * scales[f][0] + offsets[f][0]);
                     vals_g.push(c[1] * scales[f][1] + offsets[f][1]);
                     vals_b.push(c[2] * scales[f][2] + offsets[f][2]);
-                    vals_w.push(weights[f]);
+                    vals_w.push(weights[f] * fw);
                 }
 
                 row_r[x] = winsorized_weighted_mean(&vals_r, &vals_w, sigma_low, sigma_high);
@@ -922,9 +930,12 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         canvas.width, canvas.height, canvas.ox, canvas.oy, cfg.framing
     ));
 
-    // Per-channel add+scale normalization relative to reference frame + wFWHM weights
+    // Per-channel normalization relative to reference frame + wFWHM weights.
+    // For mosaics, use additive-only sky-floor matching (scale = 1.0) so bright-nebula
+    // panels do not rescale dark-sky panels, plus 64-px smooth border feathering.
     let ref_med = metrics[ref_idx_num].rgb_median;
     let ref_mad = metrics[ref_idx_num].rgb_mad;
+    let feather_px: f32 = if cfg.mosaic { 64.0 } else { 0.0 };
     let mut homographies = Vec::with_capacity(kept_indices.len());
     let mut scales = Vec::with_capacity(kept_indices.len());
     let mut offsets = Vec::with_capacity(kept_indices.len());
@@ -935,9 +946,14 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         let mut sc = [1.0f32; 3];
         let mut of = [0.0f32; 3];
         for c in 0..3 {
-            let s = (ref_mad[c] / m.rgb_mad[c].max(1e-6)).clamp(0.5, 2.0);
-            sc[c] = s;
-            of[c] = ref_med[c] - m.rgb_median[c] * s;
+            if cfg.mosaic {
+                sc[c] = 1.0;
+                of[c] = ref_med[c] - m.rgb_median[c];
+            } else {
+                let s = (ref_mad[c] / m.rgb_mad[c].max(1e-6)).clamp(0.5, 2.0);
+                sc[c] = s;
+                of[c] = ref_med[c] - m.rgb_median[c] * s;
+            }
         }
         scales.push(sc);
         offsets.push(of);
@@ -1006,6 +1022,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 &weights,
                 cfg.sigma_low,
                 cfg.sigma_high,
+                feather_px,
             )?
         };
         (label, r, g, b)
@@ -1075,6 +1092,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     &weights,
                     cfg.sigma_low,
                     cfg.sigma_high,
+                    feather_px,
                     &mut r[off..off + len],
                     &mut g[off..off + len],
                     &mut b[off..off + len],
@@ -1239,7 +1257,7 @@ mod tests {
             let (o, l) = (y0 * canvas.width, sh * canvas.width);
             cpu_stack_strip(
                 store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, y0, homs, &scales, &offsets,
-                &weights, 3.0, 3.0, &mut r[o..o + l], &mut g[o..o + l], &mut b[o..o + l],
+                &weights, 3.0, 3.0, 0.0, &mut r[o..o + l], &mut g[o..o + l], &mut b[o..o + l],
             )
             .unwrap();
             y0 += sh;
@@ -1327,7 +1345,7 @@ mod tests {
             let (gr, gg, gb) = gpu
                 .stack_all_strips(
                     &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs, &scales,
-                    &offsets, &weights, 3.0, 3.0,
+                    &offsets, &weights, 3.0, 3.0, 0.0,
                 )
                 .unwrap();
             let g = [gr, gg, gb].concat();

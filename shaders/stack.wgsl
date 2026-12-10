@@ -41,7 +41,7 @@ struct WarpParams {
     h20: f32, h21: f32, h22: f32, _p3: f32,
     // Per-channel add+scale normalization: out_c = raw_c * scale_c + offset_c
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
-    offset_r: f32, offset_g: f32, offset_b: f32, _p5: f32,
+    offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
 };
 
 struct BatchUniform {
@@ -353,9 +353,15 @@ fn warp_rgb_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
         rgb.y * wp.scale_g + wp.offset_g,
         rgb.z * wp.scale_b + wp.offset_b,
     );
+    var fw: f32 = 1.0;
+    if (wp.feather_px > 0.0) {
+        let edge_d = min(min(sx, f32(w - 1) - sx), min(sy, f32(h - 1) - sy));
+        let t = clamp(edge_d / wp.feather_px, 0.0, 1.0);
+        fw = max(1e-3, t * t * (3.0 - 2.0 * t));
+    }
     strip_all_w[out_idx] = vec2<u32>(
         pack2x16float(vec2<f32>(rgb.x, rgb.y)),
-        pack2x16float(vec2<f32>(rgb.z, 1.0)),
+        pack2x16float(vec2<f32>(rgb.z, fw)),
     );
 }
 
@@ -385,7 +391,7 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
         let p = strip_all_s[tile_base + f * 32u];
         let ba = unpack2x16float(p.y);
-        if (ba.y > 0.5) {
+        if (ba.y > 0.0) {
             let rg = unpack2x16float(p.x);
             let v = vec3<f32>(rg.x, rg.y, ba.x);
             count = count + 1u;
@@ -406,9 +412,9 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
             let p = strip_all_s[tile_base + f * 32u];
             let ba = unpack2x16float(p.y);
-            if (ba.y > 0.5) {
+            if (ba.y > 0.0) {
                 let rg = unpack2x16float(p.x);
-                let w = weights_s[f];
+                let w = weights_s[f] * ba.y;
                 vsum = vsum + vec3<f32>(rg.x, rg.y, ba.x) * w;
                 wsum = wsum + w;
             }
@@ -436,7 +442,7 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
             let p = strip_all_s[tile_base + f * 32u];
             let ba = unpack2x16float(p.y);
-            if (ba.y > 0.5) {
+            if (ba.y > 0.0) {
                 let rg = unpack2x16float(p.x);
                 let vc = clamp(vec3<f32>(rg.x, rg.y, ba.x), lo, hi);
                 k = k + 1u;
@@ -460,11 +466,11 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
         let p = strip_all_s[tile_base + f * 32u];
         let ba = unpack2x16float(p.y);
-        if (ba.y > 0.5) {
+        if (ba.y > 0.0) {
             let rg = unpack2x16float(p.x);
             let v = vec3<f32>(rg.x, rg.y, ba.x);
             let keep = flat | ((v >= lo_cut) & (v <= hi_cut));
-            let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f]), keep);
+            let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f] * ba.y), keep);
             vsum = vsum + v * w;
             wsum = wsum + w;
         }

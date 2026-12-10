@@ -788,3 +788,24 @@ fn test_remove_green() {
     remove_green(&mut b, 0.5);
     assert!((b[1] - 0.45).abs() < 1e-6);
 }
+
+#[test]
+fn test_list_subs_discovers_multi_night_subdirs() {
+    let dir = tmp_dir("multi_night_subs");
+    std::fs::create_dir_all(dir.join("2026-11-15")).unwrap();
+    std::fs::create_dir_all(dir.join("2026-11-20")).unwrap();
+    std::fs::create_dir_all(dir.join("darks")).unwrap();
+    std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+
+    std::fs::write(dir.join("2026-11-15/Light_001.fit"), b"x").unwrap();
+    std::fs::write(dir.join("2026-11-20/Light_002.fit"), b"x").unwrap();
+    std::fs::write(dir.join("darks/Light_dark.fit"), b"x").unwrap();
+    std::fs::write(dir.join(".hidden/Light_hid.fit"), b"x").unwrap();
+
+    let found = crate::darks::list_subs(&dir, "Light_*.fit");
+    assert_eq!(found.len(), 2, "expected 2 night subs, got {found:?}");
+    assert!(found.iter().all(|p| !p.to_string_lossy().contains("darks")));
+    assert!(found.iter().all(|p| !p.to_string_lossy().contains(".hidden")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

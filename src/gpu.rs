@@ -58,7 +58,7 @@ struct WarpParams {
     h10: f32, h11: f32, h12: f32, _p2: f32,
     h20: f32, h21: f32, h22: f32, _p3: f32,
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
-    offset_r: f32, offset_g: f32, offset_b: f32, _p5: f32,
+    offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
 }
 
 #[repr(C)]
@@ -106,7 +106,7 @@ struct DrizzleParams {
     h10: f32, h11: f32, h12: f32, _p2: f32,
     h20: f32, h21: f32, h22: f32, _p3: f32,
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
-    offset_r: f32, offset_g: f32, offset_b: f32, _p5: f32,
+    offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
 }
 
 pub struct GpuStacker {
@@ -336,6 +336,7 @@ impl GpuStacker {
         weights: &[f32],
         sigma_low: f32,
         sigma_high: f32,
+        feather_px: f32,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         // Any allocation or validation failure must stop the stack: on Apple silicon an
         // allocation that does not fit fails without a panic and leaves buffers reading zeros.
@@ -343,7 +344,7 @@ impl GpuStacker {
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = self.stack_strips_inner(
             frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets, weights,
-            sigma_low, sigma_high,
+            sigma_low, sigma_high, feather_px,
         );
         let validation = pollster::block_on(self.device.pop_error_scope());
         let oom = pollster::block_on(self.device.pop_error_scope());
@@ -371,6 +372,7 @@ impl GpuStacker {
         weights: &[f32],
         sigma_low: f32,
         sigma_high: f32,
+        feather_px: f32,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let n_frames = frames.len();
         let out_w = canvas.width;
@@ -693,7 +695,7 @@ impl GpuStacker {
                         h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
                         h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
                         scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
-                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], _p5: 0.0,
+                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], feather_px,
                     });
                 }
                 self.queue.write_buffer(&dp_buf, 0, bytemuck::cast_slice(&dp_cpu));
@@ -1164,7 +1166,7 @@ impl GpuStacker {
                         h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
                         h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
                         scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
-                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], _p5: 0.0,
+                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], feather_px: 0.0,
                     });
                 }
                 self.queue.write_buffer(&dzp_buf, 0, bytemuck::cast_slice(&dzp_cpu));

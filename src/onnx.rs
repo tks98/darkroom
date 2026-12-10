@@ -182,18 +182,18 @@ fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> 
 
     // Step 1: extend bottom by repeating last dh rows, right by repeating last dw cols
     let mut mid = vec![0.0f32; h1 * w1 * 3];
-    for y in 0..h1 {
+    mid.par_chunks_mut(w1 * 3).enumerate().for_each(|(y, dst_row)| {
         let sy = if y < h { y } else { h - dh + (y - h) };
-        for x in 0..w1 {
-            let sx = if x < w { x } else { w - dw + (x - w) };
-            let si = (sy * w + sx) * 3;
-            let di = (y * w1 + x) * 3;
-            mid[di..di + 3].copy_from_slice(&img[si..si + 3]);
+        let src_base = sy * w * 3;
+        dst_row[..w * 3].copy_from_slice(&img[src_base..src_base + w * 3]);
+        for x in w..w1 {
+            let sx = w - dw + (x - w);
+            dst_row[x * 3..x * 3 + 3].copy_from_slice(&img[src_base + sx * 3..src_base + sx * 3 + 3]);
         }
-    }
+    });
     // Step 2: pad by `off` on all 4 sides repeating the first/last `off` rows/cols
     let mut out = vec![0.0f32; pad_h * pad_w * 3];
-    for y in 0..pad_h {
+    out.par_chunks_mut(pad_w * 3).enumerate().for_each(|(y, dst_row)| {
         let sy = if y < off {
             y
         } else if y < off + h1 {
@@ -201,6 +201,7 @@ fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> 
         } else {
             h1 - off + (y - off - h1)
         };
+        let src_base = sy * w1 * 3;
         for x in 0..pad_w {
             let sx = if x < off {
                 x
@@ -209,11 +210,9 @@ fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> 
             } else {
                 w1 - off + (x - off - w1)
             };
-            let si = (sy * w1 + sx) * 3;
-            let di = (y * pad_w + x) * 3;
-            out[di..di + 3].copy_from_slice(&mid[si..si + 3]);
+            dst_row[x * 3..x * 3 + 3].copy_from_slice(&mid[src_base + sx * 3..src_base + sx * 3 + 3]);
         }
-    }
+    });
     Ok(PaddedTiles {
         data: out,
         pad_w,
@@ -452,20 +451,20 @@ pub fn run_denoise<F: FnMut(&str)>(
     let n = pt.ith * pt.itw;
     let tile_len = DN_WIN * DN_WIN * 3;
     let mut batch_in = vec![0.0f32; dn_batch * tile_len];
+    let mut next_batch_in = vec![0.0f32; dn_batch * tile_len];
     let mut raw_tiles = vec![0.0f32; dn_batch * tile_len];
+    let mut next_raw_tiles = vec![0.0f32; dn_batch * tile_len];
 
-    let mut b = 0usize;
-    while b < n {
-        let count = (n - b).min(dn_batch);
+    let pack_batch = |b_start: usize, count: usize, b_in: &mut [f32], r_tiles: &mut [f32]| {
         if count < dn_batch {
-            batch_in[count * tile_len..].fill(0.0);
+            b_in[count * tile_len..].fill(0.0);
         }
-        batch_in[..count * tile_len]
+        b_in[..count * tile_len]
             .par_chunks_mut(tile_len)
-            .zip(raw_tiles[..count * tile_len].par_chunks_mut(tile_len))
+            .zip(r_tiles[..count * tile_len].par_chunks_mut(tile_len))
             .enumerate()
             .for_each(|(m, (b_tile, r_tile))| {
-                let k = b + m;
+                let k = b_start + m;
                 let i = k % pt.ith;
                 let j = k / pt.ith;
                 let y_start = DN_STRIDE * i;
@@ -490,18 +489,48 @@ pub fn run_denoise<F: FnMut(&str)>(
                     }
                 }
             });
+    };
 
-        let input_tensor = TensorRef::from_array_view((
-            [dn_batch, DN_WIN, DN_WIN, 3],
-            batch_in.as_slice(),
-        ))
-        .map_err(|e| StageError::new(format!("denoise tensor: {e}")))?;
-        let outputs = sess
-            .run(ort::inputs!["gen_input_image" => input_tensor])
-            .map_err(|e| StageError::new(format!("denoise inference: {e}")))?;
-        let (_, res) = outputs[0]
-            .try_extract_tensor::<f32>()
-            .map_err(|e| StageError::new(format!("denoise output extract: {e}")))?;
+    if n > 0 {
+        pack_batch(0, n.min(dn_batch), &mut batch_in, &mut raw_tiles);
+    }
+
+    let mut b = 0usize;
+    while b < n {
+        let count = (n - b).min(dn_batch);
+        let next_b = b + dn_batch;
+        let next_count = if next_b < n { (n - next_b).min(dn_batch) } else { 0 };
+
+        // Overlap CPU packing of batch b+1 with GPU/CoreML inference of batch b.
+        let res_vec: Vec<f32> = std::thread::scope(|scope| -> Result<Vec<f32>> {
+            let pack_handle = if next_count > 0 {
+                let nb = &mut next_batch_in;
+                let nr = &mut next_raw_tiles;
+                Some(scope.spawn(move || {
+                    pack_batch(next_b, next_count, nb, nr);
+                }))
+            } else {
+                None
+            };
+
+            let input_tensor = TensorRef::from_array_view((
+                [dn_batch, DN_WIN, DN_WIN, 3],
+                batch_in.as_slice(),
+            ))
+            .map_err(|e| StageError::new(format!("denoise tensor: {e}")))?;
+            let outputs = sess
+                .run(ort::inputs!["gen_input_image" => input_tensor])
+                .map_err(|e| StageError::new(format!("denoise inference: {e}")))?;
+            let (_, res) = outputs[0]
+                .try_extract_tensor::<f32>()
+                .map_err(|e| StageError::new(format!("denoise output extract: {e}")))?;
+            let out_copy = res[..count * tile_len].to_vec();
+
+            if let Some(h) = pack_handle {
+                let _ = h.join();
+            }
+            Ok(out_copy)
+        })?;
 
         for m in 0..count {
             let k = b + m;
@@ -519,9 +548,9 @@ pub fn run_denoise<F: FnMut(&str)>(
                     let rv0 = raw_tiles[t_row + o];
                     let rv1 = raw_tiles[t_row + o + 1];
                     let rv2 = raw_tiles[t_row + o + 2];
-                    let mv0 = if rv0 < DN_THR { res[t_row + o] } else { rv0 };
-                    let mv1 = if rv1 < DN_THR { res[t_row + o + 1] } else { rv1 };
-                    let mv2 = if rv2 < DN_THR { res[t_row + o + 2] } else { rv2 };
+                    let mv0 = if rv0 < DN_THR { res_vec[t_row + o] } else { rv0 };
+                    let mv1 = if rv1 < DN_THR { res_vec[t_row + o + 1] } else { rv1 };
+                    let mv2 = if rv2 < DN_THR { res_vec[t_row + o + 2] } else { rv2 };
                     output_pad[out_row + o] = mv0 * out_scale[0] + med[0];
                     output_pad[out_row + o + 1] = mv1 * out_scale[1] + med[1];
                     output_pad[out_row + o + 2] = mv2 * out_scale[2] + med[2];
@@ -535,6 +564,8 @@ pub fn run_denoise<F: FnMut(&str)>(
                 t0.elapsed().as_secs_f64()
             ));
         }
+        std::mem::swap(&mut batch_in, &mut next_batch_in);
+        std::mem::swap(&mut raw_tiles, &mut next_raw_tiles);
         b += dn_batch;
     }
 
