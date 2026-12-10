@@ -4,11 +4,17 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 ## `doctor` says the GPU or ONNX Runtime is missing
 
-`doctor` reports the GPU that `stack` found (Metal, DirectX 12 or Vulkan) and the ONNX Runtime execution providers (CoreML on macOS, DirectML on Windows, CUDA only in a `--features cuda` build). Without a usable GPU, `stack` falls back to the CPU by itself, and the AI stages fall back to the CPU too. They still work, but they are slower. `--cpu` on `stack`, `bge`, `denoise`, `deconv` and `run` forces the CPU. Use it to check whether a problem comes from the GPU.
+`doctor` reports the GPU that `stack` found (Metal, DirectX 12 or Vulkan) and the ONNX Runtime execution providers (CoreML on macOS, DirectML on Windows, CUDA only in a `--features cuda` build). Without a usable GPU, `stack` falls back to the CPU by itself, and the AI stages fall back to the CPU too. They still work, but they are slower. `stack` also uses the CPU when the only adapter is a software one, such as WARP on a Windows machine with no GPU, because the software adapter is slower than darkroom's own CPU code. `--cpu` on `stack`, `bge`, `denoise`, `deconv` and `run` forces the CPU. Use it to check whether a problem comes from the GPU.
 
 ## CUDA is not used
 
 In a `--features cuda` build, darkroom tries CUDA first. If CUDA does not load, it uses DirectML on Windows or the CPU, without stopping. `doctor` and the stage logs (`bge backend: ...`, `denoise backend: ...`) say which one ran. CUDA needs CUDA 12 and cuDNN 9 for CUDA 12, with both `bin` folders on `PATH` (see [CUDA on an NVIDIA GPU](install.md#cuda-on-an-nvidia-gpu-windows-or-linux)). CUDA 13 alone is not enough: the ONNX Runtime that darkroom uses is built against CUDA 12. The two can be installed side by side.
+
+## `denoise` or `deconv` is much slower than usual
+
+The stage log names the backend (`deconvolution backend: CoreML`), but that does not prove that the model runs on the GPU. CoreML runs only models with fixed input shapes. If a model input keeps a symbolic size, ONNX Runtime runs the whole model on the CPU and still reports CoreML. The stage then takes about 14 times as long, and the CPU is busy for all of it.
+
+To find this, read the time for each tile in the stage log. On an M1 Max, one 512-pixel `deconv` tile takes about 0.2 s and one batch of `denoise` tiles about 0.4 s. A time near the `--cpu` time means that the model ran on the CPU. Until 10 December 2026, `deconv` had this fault on macOS. On M31 it took 187 s instead of 15 s.
 
 ## The build stops in `ort-sys` with "The system cannot find the path specified"
 
