@@ -322,6 +322,8 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "stack", key: "clean", typ: Bool, default: Val::Bool(false), doc: "delete any temporary scratch folder after a successful stack" },
         SchemaEntry { section: "stack", key: "mosaic", typ: Bool, default: Val::Bool(false), doc: "mosaic (many pointings): plate-solve each frame, stack onto one canvas (framing max), crop to the data" },
         SchemaEntry { section: "stack", key: "mosaic_crop", typ: Str, default: Val::Str("rotate".into()), doc: "rotate (largest rectangle with data everywhere at any angle) | rect (upright) | none" },
+        SchemaEntry { section: "stack", key: "drizzle", typ: Int, default: Val::Int(1), doc: "1 (normal RCD debayer + bicubic stack) | 2 (2x CFA Bayer Drizzle: skips debayering, drops raw sensels onto a 2x grid)" },
+        SchemaEntry { section: "stack", key: "pixfrac", typ: Float, default: Val::Float(0.8), doc: "drop shrink factor for Bayer Drizzle (0.1 to 1.0; smaller = sharper but needs more dithered subs)" },
         SchemaEntry { section: "stack", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run stacking on the CPU instead of the GPU (Metal / DX12 / Vulkan via wgpu)" },
         // [bge]
         SchemaEntry { section: "bge", key: "smoothing", typ: Float, default: Val::Float(0.1), doc: "GraXpert background smoothing" },
@@ -736,6 +738,18 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
                 "[stack] {k} is a percentage (0 < value <= 100), got {v}"
             )));
         }
+    }
+    let drizzle = get(values, "stack", "drizzle").as_i64();
+    if drizzle != 1 && drizzle != 2 {
+        return Err(StageError::new(format!(
+            "[stack] drizzle should be 1 (off) or 2 (2x Bayer Drizzle), got {drizzle}"
+        )));
+    }
+    let pixfrac = get(values, "stack", "pixfrac").as_f64();
+    if !(pixfrac >= 0.1 && pixfrac <= 1.0) {
+        return Err(StageError::new(format!(
+            "[stack] pixfrac should be between 0.1 and 1.0, got {pixfrac}"
+        )));
     }
 
     let crop_str = get(values, "finish", "crop").as_str().unwrap().to_string();

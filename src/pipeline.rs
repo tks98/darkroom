@@ -145,6 +145,8 @@ pub struct StackTable {
     pub mosaic_crop: String,
     pub focal: f64,
     pub pixel: f64,
+    pub drizzle: usize,
+    pub pixfrac: f32,
     pub cpu: bool,
 }
 
@@ -260,6 +262,8 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable
         mosaic_crop: s.get_str("stack", "mosaic_crop").unwrap_or("rotate").to_string(),
         focal: s.get_f64("color", "focal"),
         pixel: s.get_f64("color", "pixel"),
+        drizzle: s.get_i64("stack", "drizzle").max(1) as usize,
+        pixfrac: s.get_f64("stack", "pixfrac") as f32,
         cpu: s.get_bool("stack", "cpu"),
     })
 }
@@ -326,6 +330,8 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         mosaic: table.mosaic,
         focal: table.focal,
         pixel: table.pixel,
+        drizzle: table.drizzle,
+        pixfrac: table.pixfrac,
     };
     let summary = run_stack(&cfg, |m| slog.log(m))?;
     slog.log(&format!(
@@ -369,11 +375,19 @@ pub fn run_stage_color(work: &Path, s: &Settings) -> Result<()> {
     )?;
     let dst = work.join(SPCC_FILE);
     let mut slog = StageLog::create(&work, "color")?;
+    // Honour DRIZZLE scale recorded by `stack --drizzle 2` so plate solving uses the
+    // effective upsampled pixel size (pixel / drizzle) automatically.
+    let drizzle_scale = crate::fits::read_header(&src)
+        .ok()
+        .and_then(|h| h.get_f64("DRIZZLE"))
+        .filter(|&d| d.is_finite() && d >= 1.0)
+        .unwrap_or(1.0);
+    let eff_pixel = s.get_f64("color", "pixel") / drizzle_scale;
     let cp = ColorParams {
         sensor: s.get_str("color", "sensor").unwrap_or("Sony IMX585").to_string(),
         filter: s.get_str("color", "filter").unwrap_or("UV/IR Block").to_string(),
         focal: s.get_f64("color", "focal"),
-        pixel: s.get_f64("color", "pixel"),
+        pixel: eff_pixel,
         whiteref: s
             .get_str("color", "whiteref")
             .unwrap_or("Average Spiral Galaxy")
@@ -573,6 +587,10 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
                 m.insert("focal".into(), serde_json::json!(t.focal));
                 m.insert("pixel".into(), serde_json::json!(t.pixel));
+            }
+            if t.drizzle > 1 {
+                m.insert("drizzle".into(), serde_json::json!(t.drizzle));
+                m.insert("pixfrac".into(), serde_json::json!(t.pixfrac));
             }
             serde_json::Value::Object(m)
         }

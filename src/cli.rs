@@ -93,6 +93,10 @@ enum Cmd {
         #[arg(long)]
         mosaic_crop: Option<String>,
         #[arg(long)]
+        drizzle: Option<i64>,
+        #[arg(long)]
+        pixfrac: Option<f64>,
+        #[arg(long)]
         cpu: bool,
         #[arg(long, default_value = "stack")]
         out: String,
@@ -270,6 +274,10 @@ enum Cmd {
         starnet_dir: Option<String>,
         #[arg(long)]
         cpu: bool,
+        #[arg(long)]
+        drizzle: Option<i64>,
+        #[arg(long)]
+        pixfrac: Option<f64>,
         #[arg(long)]
         sky_strength: Option<f64>,
         #[arg(long)]
@@ -495,7 +503,8 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Stack {
             work, config, subs, dark, dark_library, no_dark, bias, flats, framing,
-            keep_fwhm, keep_round, keep_bkg, keep_stars, mosaic, no_mosaic, mosaic_crop, cpu, out,
+            keep_fwhm, keep_round, keep_bkg, keep_stars, mosaic, no_mosaic, mosaic_crop,
+            drizzle, pixfrac, cpu, out,
         } => {
             let mut ov = HashMap::new();
             if let Some(p) = subs { ov.insert(("target".into(), "subs".into()), Val::Str(p.display().to_string())); }
@@ -515,6 +524,8 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if mosaic { ov.insert(("stack".into(), "mosaic".into()), Val::Bool(true)); }
             if no_mosaic { ov.insert(("stack".into(), "mosaic".into()), Val::Bool(false)); }
             if let Some(mc) = mosaic_crop { ov.insert(("stack".into(), "mosaic_crop".into()), Val::Str(mc)); }
+            if let Some(d) = drizzle { ov.insert(("stack".into(), "drizzle".into()), Val::Int(d)); }
+            if let Some(pf) = pixfrac { ov.insert(("stack".into(), "pixfrac".into()), Val::Float(pf)); }
             if cpu { ov.insert(("stack".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
             let table = build_stack_table(&s, Some(&work))?;
@@ -615,9 +626,11 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Run {
             work, config, subs, dark, dark_library, no_dark, bias, flats, from, to, force,
-            starnet_dir, cpu, sky_strength, crop, crop_center, crop_scale, stars,
+            starnet_dir, cpu, drizzle, pixfrac, sky_strength, crop, crop_center, crop_scale, stars,
         } => {
             let mut ov = HashMap::new();
+            if let Some(d) = drizzle { ov.insert(("stack".into(), "drizzle".into()), Val::Int(d)); }
+            if let Some(pf) = pixfrac { ov.insert(("stack".into(), "pixfrac".into()), Val::Float(pf)); }
             if let Some(p) = subs { ov.insert(("target".into(), "subs".into()), Val::Str(p.display().to_string())); }
             if no_dark { ov.insert(("target".into(), "dark".into()), Val::Str("none".into())); }
             if let Some(d) = dark { ov.insert(("target".into(), "dark".into()), Val::Str(d)); }

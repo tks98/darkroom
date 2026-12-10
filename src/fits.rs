@@ -405,7 +405,7 @@ const SAFE_STR_KEYS: &[&str] = &[
 
 /// Privacy-safe numeric keywords preserved across pipeline stages (including WCS).
 const SAFE_NUM_KEYS: &[&str] = &[
-    "EXPTIME", "EXPOSURE", "LIVETIME", "STACKCNT", "FOCALLEN", "XPIXSZ", "YPIXSZ", "RA", "DEC",
+    "EXPTIME", "EXPOSURE", "LIVETIME", "STACKCNT", "DRIZZLE", "FOCALLEN", "XPIXSZ", "YPIXSZ", "RA", "DEC",
     "GAIN", "OFFSET", "CCD-TEMP", "EQUINOX", "CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CDELT1",
     "CDELT2", "CD1_1", "CD1_2", "CD2_1", "CD2_2", "PC1_1", "PC1_2", "PC2_1", "PC2_2", "CROTA1",
     "CROTA2", "PLTSOLVD",

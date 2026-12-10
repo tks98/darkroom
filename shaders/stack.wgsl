@@ -474,3 +474,235 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_g[pix] = out_val.y;
     out_b[pix] = out_val.z;
 }
+
+// ---------- Kernel 4: Batched 3D CFA Bayer Drizzle (no debayering) ----------
+
+struct DrizzleParams {
+    src_w: u32,
+    src_h: u32,
+    cfa_y0: u32,
+    cfa_h: u32,
+    cfa_word_offset: u32,
+    bayer: u32,
+    out_w: u32,
+    strip_h: u32,
+    y0: u32,
+    frame_idx: u32,
+    n_frames: u32,
+    _pad0: u32,
+    ox: i32,
+    oy: i32,
+    inv_scale: f32, // 1.0 / drizzle_scale (e.g. 0.5 for 2x drizzle)
+    pixfrac: f32,   // drop shrink factor (0.1 .. 1.0)
+    h00: f32, h01: f32, h02: f32, _p1: f32,
+    h10: f32, h11: f32, h12: f32, _p2: f32,
+    h20: f32, h21: f32, h22: f32, _p3: f32,
+    scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
+    offset_r: f32, offset_g: f32, offset_b: f32, _p5: f32,
+};
+
+@group(0) @binding(0) var<storage, read> drizzle_cfa_group: array<u32>;
+@group(0) @binding(1) var<storage, read_write> strip_drizzle_w: array<vec4<u32>>;
+@group(0) @binding(2) var<storage, read> drizzle_params: array<DrizzleParams>;
+@group(0) @binding(3) var<uniform> bu_dz: BatchUniform;
+
+fn load_cfa_drizzle(dp: DrizzleParams, x: i32, y: i32) -> f32 {
+    let w = i32(dp.src_w);
+    let ly = clamp(y - i32(dp.cfa_y0), 0, i32(dp.cfa_h) - 1);
+    let idx = u32(ly * w + x);
+    let pair = unpack2x16float(drizzle_cfa_group[dp.cfa_word_offset + (idx >> 1u)]);
+    return select(pair.y, pair.x, (idx & 1u) == 0u);
+}
+
+@compute @workgroup_size(16, 16, 1)
+fn drizzle_cfa_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let batch_slot = gid.z;
+    if (batch_slot >= bu_dz.batch_len) {
+        return;
+    }
+    let dp = drizzle_params[bu_dz.batch_start + batch_slot];
+    if (gid.x >= dp.out_w || gid.y >= dp.strip_h) {
+        return;
+    }
+
+    let pix = gid.y * dp.out_w + gid.x;
+    let tile_id = pix >> 5u;
+    let lane = pix & 31u;
+    let out_idx = (tile_id * dp.n_frames + dp.frame_idx) * 32u + lane;
+
+    let rx = f32(dp.ox) + (f32(gid.x) + 0.5) * dp.inv_scale - 0.5;
+    let ry = f32(dp.oy) + (f32(dp.y0 + gid.y) + 0.5) * dp.inv_scale - 0.5;
+
+    let denom = dp.h20 * rx + dp.h21 * ry + dp.h22;
+    if (abs(denom) < 1e-8) {
+        strip_drizzle_w[out_idx] = vec4<u32>(0u, 0u, 0u, 0u);
+        return;
+    }
+    let sx = (dp.h00 * rx + dp.h01 * ry + dp.h02) / denom;
+    let sy = (dp.h10 * rx + dp.h11 * ry + dp.h12) / denom;
+
+    let w = i32(dp.src_w);
+    let h = i32(dp.src_h);
+    let h_out = 0.5 * dp.inv_scale;
+    let h_drop = 0.5 * dp.pixfrac;
+    let reach = h_out + h_drop;
+
+    if (sx < -reach || sy < -reach || sx > f32(w - 1) + reach || sy > f32(h - 1) + reach) {
+        strip_drizzle_w[out_idx] = vec4<u32>(0u, 0u, 0u, 0u);
+        return;
+    }
+
+    let ix_min = max(0, i32(floor(sx - reach + 1.0)));
+    let ix_max = min(w - 1, i32(floor(sx + reach)));
+    let iy_min = max(0, i32(floor(sy - reach + 1.0)));
+    let iy_max = min(h - 1, i32(floor(sy + reach)));
+
+    var sum_v = vec3<f32>(0.0);
+    var sum_w = vec3<f32>(0.0);
+
+    for (var iy = iy_min; iy <= iy_max; iy = iy + 1) {
+        let oy = min(sy + h_out, f32(iy) + h_drop) - max(sy - h_out, f32(iy) - h_drop);
+        if (oy <= 0.0) {
+            continue;
+        }
+        for (var ix = ix_min; ix <= ix_max; ix = ix + 1) {
+            let ox = min(sx + h_out, f32(ix) + h_drop) - max(sx - h_out, f32(ix) - h_drop);
+            if (ox <= 0.0) {
+                continue;
+            }
+            let area = ox * oy;
+            let raw = load_cfa_drizzle(dp, ix, iy);
+            let col = cfa_color(ix, iy, dp.bayer);
+            if (col == 0u) {
+                let v = raw * dp.scale_r + dp.offset_r;
+                sum_v.x = sum_v.x + v * area;
+                sum_w.x = sum_w.x + area;
+            } else if (col == 1u) {
+                let v = raw * dp.scale_g + dp.offset_g;
+                sum_v.y = sum_v.y + v * area;
+                sum_w.y = sum_w.y + area;
+            } else {
+                let v = raw * dp.scale_b + dp.offset_b;
+                sum_v.z = sum_v.z + v * area;
+                sum_w.z = sum_w.z + area;
+            }
+        }
+    }
+
+    let vr = select(0.0, sum_v.x / sum_w.x, sum_w.x > 0.0);
+    let vg = select(0.0, sum_v.y / sum_w.y, sum_w.y > 0.0);
+    let vb = select(0.0, sum_v.z / sum_w.z, sum_w.z > 0.0);
+
+    strip_drizzle_w[out_idx] = vec4<u32>(
+        pack2x16float(vec2<f32>(vr, sum_w.x)),
+        pack2x16float(vec2<f32>(vg, sum_w.y)),
+        pack2x16float(vec2<f32>(vb, sum_w.z)),
+        0u,
+    );
+}
+
+// ---------- Kernel 5: Per-channel weighted Winsorized stacking for Bayer Drizzle ----------
+
+@group(0) @binding(0) var<storage, read> strip_drizzle_s: array<vec4<u32>>;
+@group(0) @binding(1) var<storage, read> dz_weights_s: array<f32>;
+@group(0) @binding(2) var<storage, read_write> dz_out_r: array<f32>;
+@group(0) @binding(3) var<storage, read_write> dz_out_g: array<f32>;
+@group(0) @binding(4) var<storage, read_write> dz_out_b: array<f32>;
+@group(0) @binding(5) var<uniform> dz_sp: StackParams;
+
+fn drizzle_winsorized_channel(tile_base: u32, ch: u32) -> f32 {
+    var count: u32 = 0u;
+    var center: f32 = 0.0;
+    var m2: f32 = 0.0;
+
+    for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+        let p = strip_drizzle_s[tile_base + f * 32u];
+        let vw = unpack2x16float(p[ch]);
+        if (vw.y > 0.0) {
+            count = count + 1u;
+            let d = vw.x - center;
+            center = center + d / f32(count);
+            m2 = m2 + d * (vw.x - center);
+        }
+    }
+    if (count == 0u) {
+        return 0.0;
+    }
+    if (count <= 2u) {
+        var wsum: f32 = 0.0;
+        var vsum: f32 = 0.0;
+        for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+            let p = strip_drizzle_s[tile_base + f * 32u];
+            let vw = unpack2x16float(p[ch]);
+            if (vw.y > 0.0) {
+                let w = dz_weights_s[f] * vw.y;
+                vsum = vsum + vw.x * w;
+                wsum = wsum + w;
+            }
+        }
+        return select(0.0, vsum / wsum, wsum > 0.0);
+    }
+
+    let inv_n = 1.0 / f32(count);
+    var sigma = sqrt(max(m2 * inv_n, 0.0));
+    for (var it: u32 = 0u; it < dz_sp.max_iters; it = it + 1u) {
+        if (sigma < 1e-7) {
+            break;
+        }
+        let lo = center - 1.5 * sigma;
+        let hi = center + 1.5 * sigma;
+        var k: u32 = 0u;
+        var nc: f32 = 0.0;
+        var nm2: f32 = 0.0;
+        for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+            let p = strip_drizzle_s[tile_base + f * 32u];
+            let vw = unpack2x16float(p[ch]);
+            if (vw.y > 0.0) {
+                let vc = clamp(vw.x, lo, hi);
+                k = k + 1u;
+                let d = vc - nc;
+                nc = nc + d / f32(k);
+                nm2 = nm2 + d * (vc - nc);
+            }
+        }
+        let ns = 1.134 * sqrt(max(nm2 * inv_n, 0.0));
+        let conv = abs(ns - sigma) <= 1e-5 * max(sigma, 1e-6);
+        center = nc;
+        sigma = ns;
+        if (conv) {
+            break;
+        }
+    }
+
+    let lo_cut = center - dz_sp.sigma_low * sigma;
+    let hi_cut = center + dz_sp.sigma_high * sigma;
+    let flat = (sigma < 1e-7);
+    var wsum: f32 = 0.0;
+    var vsum: f32 = 0.0;
+    for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+        let p = strip_drizzle_s[tile_base + f * 32u];
+        let vw = unpack2x16float(p[ch]);
+        if (vw.y > 0.0) {
+            if (flat || (vw.x >= lo_cut && vw.x <= hi_cut)) {
+                let w = dz_weights_s[f] * vw.y;
+                vsum = vsum + vw.x * w;
+                wsum = wsum + w;
+            }
+        }
+    }
+    return select(center, vsum / max(wsum, 1e-30), wsum > 0.0);
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
+    let pix = gid.x;
+    if (pix >= dz_sp.n_pixels) {
+        return;
+    }
+    let tile_id = pix >> 5u;
+    let lane = pix & 31u;
+    let tile_base = tile_id * dz_sp.n_frames * 32u + lane;
+    dz_out_r[pix] = drizzle_winsorized_channel(tile_base, 0u);
+    dz_out_g[pix] = drizzle_winsorized_channel(tile_base, 1u);
+    dz_out_b[pix] = drizzle_winsorized_channel(tile_base, 2u);
+}

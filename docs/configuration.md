@@ -58,6 +58,8 @@ darkroom records these settings only when they are set, so work directories made
 | `cpu` | false | stack on the CPU instead of the GPU (flag `--cpu`) |
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
 | `mosaic_crop` | `rotate` | how a mosaic's canvas is cropped: `rotate`, `rect` or `none` (see below) |
+| `drizzle` | 1 (off) | `1` (RCD debayer + bicubic stack) or `2` (2× CFA Bayer Drizzle: skips debayering and drops raw sensels onto a 2× grid; flag `--drizzle`) |
+| `pixfrac` | 0.8 | drop shrink factor for Bayer Drizzle (`0.1` to `1.0`; smaller is sharper but needs more dithered subs; flag `--pixfrac`) |
 
 `framing` decides what to do with the edges when the frames do not line up exactly. See [tuning](tuning.md#framing).
 
