@@ -1,31 +1,39 @@
 # How it works
 
-darkroom runs seven stages, plus an optional deconvolution stage that is off by default. Each stage reads the file of the previous stage from the work directory and writes its own file. You can thus run any stage again without the stages before it. The external tools write their logs to `<work>/logs/`. Siril always runs on a temporary copy of its settings, so darkroom's scripts never change your Siril preferences.
+darkroom is one Rust program. It runs seven stages, plus an optional deconvolution stage that is off by default. Each stage reads the file of the previous stage from the work directory and writes its own file. You can thus run any stage again without the stages before it. Each stage writes its log to `<work>/logs/<stage>.log`.
 
-| Stage | Tool | Reads | Writes |
+| Stage | What runs | Reads | Writes |
 |---|---|---|---|
-| `stack` | Siril | subs, calibration masters | `stack.fit` |
-| `bge` | GraXpert | `stack.fit` | `bge.fits`, `bge_background.fits` |
-| `color` | Siril | `bge.fits` | `spcc.fit` |
-| `denoise` | GraXpert's model, run with onnxruntime | `spcc.fit` | `denoised.fits` |
-| `deconv` (optional, off by default) | GraXpert's model, run with onnxruntime | `denoised.fits` | `deconvolved.fits` |
-| `stretch` | Siril | `denoised.fits` (`deconvolved.fits` when `deconv` is on) | `stretched.fit`, `stretched.tif`, `stretched.jpg` |
-| `starnet` | StarNet2 | `stretched.tif` | `starless.tif` |
-| `finish` | Python | `stretched.tif`, `starless.tif` | `final.tif`, `final.jpg` |
+| `stack` | native: calibrate, debayer, register, reject, stack. On the GPU (`wgpu`) or the CPU | subs, calibration masters | `stack.fit` |
+| `bge` | GraXpert's background model, run with ONNX Runtime | `stack.fit` | `bge.fits`, `bge_background.fits` |
+| `color` | native: plate solve and SPCC, from a local Gaia DR3 XP catalogue and Siril's SPCC database | `bge.fits` | `spcc.fit` |
+| `denoise` | GraXpert's denoise model, run with ONNX Runtime | `spcc.fit` | `denoised.fits` |
+| `deconv` (optional, off by default) | GraXpert's deconvolution model, run with ONNX Runtime | `denoised.fits` | `deconvolved.fits` |
+| `stretch` | native: asinh or GHS, then autostretch and saturation | `denoised.fits` (`deconvolved.fits` when `deconv` is on) | `stretched.fit`, `stretched.tif`, `stretched.jpg` |
+| `starnet` | StarNet2, an external program that you install | `stretched.tif` | `starless.tif` |
+| `finish` | native: enhance, shrink stars, recombine, crop | `stretched.tif`, `starless.tif` | `final.tif`, `final.jpg` |
 
-The numbers below come from the M31 run: 404 subs of 30 seconds from a Seestar S30 Pro, on an Apple Silicon Mac. Each section ends with what to check before you run the next stage.
+No stage needs Python, Siril or the GraXpert program. The AI models and the SPCC database are downloaded once with `darkroom fetch-models`. StarNet is the only external program, and `darkroom get-starnet` installs it after you accept its licence.
+
+Each section ends with what to check before you run the next stage. The images and numbers in this page come from earlier runs on one night of M31: 404 subs of 30 seconds from a Seestar S30 Pro. Those runs used the earlier Python version of darkroom (see [history](history.md)).
 
 ## stack
 
-darkroom links the selected subs into `<work>/process/subs`. The selected subs are the FITS files that match the camera's `sub_glob`. Siril works from that folder, so it stacks exactly those files and never writes into the subs folder. Siril subtracts the master dark and fixes the hot and cold pixels found in the dark. It then converts the colour-filter data to RGB. Next, it registers the frames in two passes, and the first pass picks the best reference frame. It keeps the best 90% by star sharpness and the best 90% by star roundness. It stacks with winsorized sigma rejection and weights each frame by its sharpness.
+`stack` reads the selected subs. They are the FITS files that match the camera's `sub_glob`, or every FITS file in the folder when none matches. It never writes into the subs folder. For each sub it does these steps:
 
-For M31, 2 frames failed registration. The stack kept 346 of 404 frames, 2 h 53 min in all. The stack took about 3 minutes. The calibrated and registered frames in `process/` used 31 GB.
+1. It subtracts the master dark, divides by the master flat, and fixes the hot and cold pixels that the dark shows. A master bias takes the place of the dark when there is no dark.
+2. It converts the colour-filter data to RGB (two-pass RCD debayering).
+3. It detects the stars and measures their sharpness and roundness.
+
+It then registers the frames against the best reference frame, with a triangle match of the star patterns and a refinement of the fit. `keep_fwhm` and `keep_round` (90% by default) keep the sharpest and roundest frames. It warps each kept frame with a bicubic filter, normalises each channel to the reference, and stacks with winsorized sigma rejection (3 sigma). It weights each frame by its sharpness. The result is a 32-bit file.
+
+The calibrated frames are not written to the work folder. Up to 16 GB of them are cached in RAM (change this with `DARKROOM_STACK_RAM_GB`). Beyond that, they go to a temporary file next to the output, which darkroom deletes when the stack ends. A large stack on a small-RAM machine therefore needs free disk space next to the output. The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
 
 ### What to check after stack
 
 With calibration frames, check the masters before or after the first `stack`:
 
-- `logs/masters.log` gives the number of frames in each master. darkroom should stack every frame of each folder.
+- The output of `stack` says how many frames went into each master. darkroom should stack every frame of each folder.
 - Open `masters/master_flat.fit` with a strong stretch. It should show the vignetting (darker towards the corners) and perhaps dark rings from dust ("dust donuts").
 - If the flat shows stars or gradients from a light source, or is brightest at an edge, the flats are bad.
 
@@ -39,11 +47,11 @@ Then check the stack:
 
 ## bge
 
-GraXpert's AI background extraction models the sky glow and subtracts it.
+GraXpert's AI background extraction model (version 1.0.1) models the sky glow, and darkroom subtracts it. darkroom runs the model itself with ONNX Runtime, with CoreML on macOS, DirectML on Windows, CUDA if you built with `--features cuda`, and the CPU otherwise. `--cpu` forces the CPU.
 
 ![Three panels of M31. "stack": the galaxy on a sky that is slightly brighter toward the lower right. "background model": a smooth grey gradient, dark at the upper left and light at the lower right, with its contrast exaggerated so it can be seen. "after bge": the same galaxy on an even sky.](images/m31_bge.jpg)
 
-The model should be a smooth gradient. If it shows the outline of the target, it also removed real signal. In that case, raise `[bge] smoothing`. After this stage, the M31 sky was even to within a fraction of the noise across the frame.
+The model should be a smooth gradient. If it shows the outline of the target, it also removed real signal. In that case, raise `[bge] smoothing`.
 
 ### What to check after bge
 
@@ -52,23 +60,17 @@ The model should be a smooth gradient. If it shows the outline of the target, it
 
 ## color
 
-Siril plate-solves the image to find exactly which stars are in it. It then calibrates the colour against the measured spectra of those stars from the Gaia DR3 catalogue. This is spectrophotometric colour calibration (SPCC). It uses the sensor and filter profiles from the config.
+`color` plate-solves the image with a native solver, to find exactly which stars are in it. It matches them against the Gaia DR3 catalogue of star spectra (the XP spectra) that darkroom keeps on your disk. It then calibrates the colour against the measured spectra of those stars. This is spectrophotometric colour calibration (SPCC). It uses the sensor and filter curves from Siril's SPCC database, which `darkroom fetch-models` downloads. The sensor and filter come from the config.
 
-For M31 the solve gave 3.68 arcseconds per pixel, and SPCC used 1,891 stars. Siril flagged the blue-channel fit as imprecise. The `color` log shows this flag.
-
-Siril downloads its star lists from VizieR. When VizieR is unreachable, this stage fetches the list from ESA's Gaia archive instead and retries. See [the catalogue server](troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down).
-
-SPCC reads its star spectra from a local copy. This stage fetches that copy once for each part of the sky, from the same servers that Siril uses. Siril then reads the copy offline. For M31 that was 597 sky pixels and about 15 MB. See [`spcc_local`](configuration.md#spccs-star-spectra-spcc_local).
+The catalogue is fetched once for each part of the sky, from Siril's public mirrors, and stored in the cache. A Seestar field takes about 15 MB. After that, `color` works offline for that field. `darkroom catalog fetch` gets a field in advance (see [working offline](usage.md#working-offline)).
 
 ### What to check after color
 
-Read the SPCC lines in `logs/color.log`. Siril says how many stars it used and warns when the fit is imprecise. Through the Seestar's dual-band LP filter the warning is expected. It appeared every time on the Rosette mosaic and on the Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae). Siril's narrowband mode gave the same result (see [history](history.md#colour-through-the-lp-filter)). The plate-solve result (pixel scale, field centre) should match the camera.
+Read the SPCC lines in `logs/color.log`. They give how many stars darkroom used and warn when the fit is imprecise. Through the Seestar's dual-band LP filter an imprecise-fit warning is expected. It appeared every time on the Rosette mosaic and on the Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae), in the earlier Python version. The plate-solve result (pixel scale, field centre) should match the camera.
 
 ## denoise
 
-This stage runs GraXpert's AI denoise model (version 3.0.2) on the linear image, through onnxruntime on the Apple GPU. GraXpert's own GPU path fails on macOS 27 ([details](troubleshooting.md#graxperts-gpu-denoise-fails-on-macos)). darkroom therefore reimplements GraXpert's tiling and blending around the same model.
-
-For M31 it took 23 seconds, against about 5 minutes on the CPU. It halved the pixel noise: the robust sigma of neighbouring-pixel differences went from 0.000100 to 0.000048. The output matches GraXpert's own CPU result to within 1e-5, apart from a constant offset that GraXpert adds and the stretch removes.
+This stage runs GraXpert's AI denoise model (version 3.0.2) on the linear image, with ONNX Runtime. darkroom reimplements GraXpert's tiling and blending around the model. A GPU run is much faster than a CPU run. `--cpu` forces the CPU.
 
 ### What to check after denoise
 
@@ -78,11 +80,11 @@ Compare a 1:1 crop before and after. At the default strength, the noise should d
 
 This stage is optional and off by default (`[deconv] strength = 0`). When it is off, darkroom skips it, `stretch` reads `denoised.fits`, and nothing changes. When it is on, it runs GraXpert's object deconvolution AI model (version 1.0.1) on the denoised linear image. `stretch` then reads `deconvolved.fits` instead.
 
-As with denoise, darkroom runs the model itself through onnxruntime on the GPU. It uses the same 512-pixel tiles and normalisation as GraXpert 3.1. The model is GraXpert's (CC BY-NC-SA 4.0) and is not part of darkroom. The first time, `darkroom deconv` asks GraXpert to download it. You can also run `darkroom fetch-models --deconv`. darkroom checks the size and SHA-256 of the file before it uses it.
+As with denoise, darkroom runs the model itself with ONNX Runtime. The model is GraXpert's (CC BY-NC-SA 4.0) and is not part of darkroom. Download it with `darkroom fetch-models --deconv`. darkroom checks the size and SHA-256 of the file before it uses it.
 
-The model needs the size of the stars. The default, `[deconv] psf = "auto"`, measures it from `denoised.fits`. It fits a Gaussian to a few hundred isolated, unsaturated stars and takes the sigma-clipped median FWHM. On M31 that gave 2.50 pixels from 252 stars in about a second. Siril's `findstar` on the green channel of the same file gives a median of 2.59. To override the measurement, give a number instead.
+The model needs the size of the stars. The default, `[deconv] psf = "auto"`, measures it from `denoised.fits`. It fits a Gaussian to a few hundred isolated, unsaturated stars and takes the sigma-clipped median FWHM. To override the measurement, give a number instead.
 
-In a trial on M31, strength 0.5 with a PSF of 3.2 pixels made the dust lanes near the core slightly crisper. It also made the stars slightly tighter, with no visible artefacts. The stage took about 20 to 25 seconds for 36 tiles on the Apple GPU. Too much strength shows as dark rings around bright stars and a crunchy, grainy sky. See [what to check after deconv](#what-to-check-after-deconv).
+In a trial on M31 with the earlier Python version, strength 0.5 with a PSF of 3.2 pixels made the dust lanes near the core slightly crisper. It also made the stars slightly tighter, with no visible artefacts. Too much strength shows as dark rings around bright stars and a crunchy, grainy sky. See [what to check after deconv](#what-to-check-after-deconv).
 
 ### What to check after deconv
 
@@ -94,23 +96,23 @@ Fine structure should become slightly crisper and stars slightly tighter. Dark r
 
 ## stretch
 
-Siril applies an arcsinh stretch, which brightens faint parts and keeps star colour. It then applies a linked autostretch and a little saturation. This stage turns the linear data into an image that you can look at.
+`stretch` applies an `asinh` stretch, which brightens faint parts and keeps star colour. It then applies a linked autostretch and a little HSL saturation. This stage turns the linear data into an image that you can look at. It runs natively, with no other program.
 
-With `[stretch] method = "ghs"`, Siril's generalised hyperbolic stretch replaces the arcsinh step. That stretch centres on the sky level that darkroom measures from the linear image. `[stretch] balance` can multiply R, G and B before either stretch, as a cosmetic shift on top of SPCC. See [configuration](configuration.md#stretch).
+With `[stretch] method = "ghs"`, a generalised hyperbolic stretch replaces the `asinh` step. That stretch centres on the sky level that darkroom measures from the linear image. `[stretch] balance` can multiply R, G and B before either stretch, as a cosmetic shift on top of SPCC. See [configuration](configuration.md#stretch).
 
 With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength. When `deconv` is on, it also writes `deconvolved_sky.fits`. This stage then stretches both versions with the same settings and blends them through a brightness mask. The target comes from the normal version and the sky from the stronger one. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
 ### What to check after stretch
 
 - The sky should be dark grey, not black. The brightest core should not be pure white.
-- A flat, washed-out target means that the arcsinh factor is too high. A blown core means that the autostretch is too aggressive.
+- A flat, washed-out target means that the `asinh` factor is too high. A blown core means that the autostretch is too aggressive.
 - If a galaxy core is white with no dust lanes inside it, try `[stretch] method = "ghs"`.
 - If `[stretch] balance` is not `1,1,1`, check the sky and the outer disk for a colour cast (teal, purple).
 - With `[denoise] sky_strength` set, white in `stretched_mask.jpg` should cover the target and the bright stars. Check for a seam at 1:1.
 
 ## starnet
 
-StarNet splits the stretched image into a starless image. darkroom runs StarNet2 2.6, which `darkroom get-starnet` installs. It can also run the older StarNet v2.0.2 if you point it at that folder. The two versions gave the same M31 result to within 0.01 of an 8-bit level. A change of version reruns this stage and `finish`. darkroom calculates the star layer later, as the difference. With `[finish] stars = "keep"` (the cluster look), darkroom skips this stage.
+StarNet splits the stretched image into a starless image. StarNet is the one external program in darkroom, because its licence does not allow darkroom to include it. `darkroom get-starnet` installs StarNet2 after you accept the licence. darkroom can also run the older StarNet v2.0.2 if you point it at that folder. The two versions gave the same M31 result to within 0.01 of an 8-bit level in the earlier Python version. A change of version reruns this stage and `finish`. darkroom calculates the star layer later, as the difference. With `[finish] stars = "keep"` (the cluster look), darkroom skips this stage.
 
 ### What to check after starnet
 
@@ -138,4 +140,4 @@ Examine the core, each corner, the edge of the target and any companion objects 
 
 ## Without StarNet
 
-`darkroom star-reduce IN OUT` is a fallback that does not need StarNet. It makes a soft mask of star-sized bright spots and shrinks them with a minimum filter. It works on a stretched FITS file. It is weaker than the StarNet path, because it cannot separate stars that sit on top of the galaxy.
+`darkroom star-reduce IN OUT` is a fallback that does not need StarNet. It makes a soft mask of star-sized bright spots and shrinks them with a minimum filter. It works on a stretched FITS file. Its `--k` flag (default 2.3) sets how far above the local background (a top-hat median) a spot must be to count as a star. It is weaker than the StarNet path, because it cannot separate stars that sit on top of the galaxy.

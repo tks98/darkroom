@@ -1,6 +1,6 @@
 ---
 name: darkroom
-description: Process deep-sky astrophotography sub-frames into a finished image with the darkroom CLI (Siril, GraXpert, StarNet). Use when the user asks to stack, process, edit or finish astro subs or lights (for example from a ZWO Seestar), to reprocess or tune an image made with darkroom, or to debug a darkroom stage. Not for planetary, lunar or solar video stacking.
+description: Process deep-sky astrophotography sub-frames into a finished image with the darkroom CLI (a single Rust program, plus StarNet). Use when the user asks to stack, process, edit or finish astro subs or lights (for example from a ZWO Seestar), to reprocess or tune an image made with darkroom, or to debug a darkroom stage. Not for planetary, lunar or solar video stacking.
 ---
 
 # darkroom: sub-frames to finished deep-sky image
@@ -8,16 +8,16 @@ description: Process deep-sky astrophotography sub-frames into a finished image 
 darkroom is a command-line pipeline. Each stage reads the file of the previous
 stage from a work directory and writes its own file:
 
-| Stage | Tool | Output |
+| Stage | What runs | Output |
 |---|---|---|
-| `stack` | Siril: calibrate, register, reject, stack | `stack.fit` |
-| `bge` | GraXpert background extraction | `bge.fits` |
-| `color` | Siril plate solve + SPCC colour calibration | `spcc.fit` |
-| `denoise` | GraXpert denoise model on the GPU | `denoised.fits` |
-| `deconv` | optional, off by default: GraXpert deconvolution model | `deconvolved.fits` |
-| `stretch` | Siril arcsinh + autostretch | `stretched.fit/.tif/.jpg` |
-| `starnet` | StarNet2 star removal | `starless.tif` |
-| `finish` | Python: enhance, shrink stars, recombine, crop | `final.tif/.jpg` |
+| `stack` | native: calibrate, debayer, register, reject, stack (GPU via wgpu, or CPU) | `stack.fit` |
+| `bge` | GraXpert's background model, run with ONNX Runtime | `bge.fits` |
+| `color` | native plate solve + SPCC colour calibration (local Gaia XP catalogue, Siril's SPCC database) | `spcc.fit` |
+| `denoise` | GraXpert's denoise model, run with ONNX Runtime | `denoised.fits` |
+| `deconv` | optional, off by default: GraXpert's deconvolution model | `deconvolved.fits` |
+| `stretch` | native: asinh or GHS, autostretch, saturation | `stretched.fit/.tif/.jpg` |
+| `starnet` | StarNet2 star removal (the one external program) | `starless.tif` |
+| `finish` | native: enhance, shrink stars, recombine, crop | `final.tif/.jpg` |
 
 The tool calculates the numbers. Your task is to look at the images. Decide
 whether each stage improved them.
@@ -32,19 +32,17 @@ that you can look at images. If you cannot look at images, do these steps:
 
 ## Before you start
 
-0. If Siril, GraXpert or the denoise model is missing, `darkroom setup`
-   installs them. On Linux or Windows, use the Docker image instead.
-   `darkroom setup` asks before it installs GraXpert. Apple has not notarized
-   the Mac build of GraXpert. That answer is the user's to give. Permission
-   for GraXpert to run afterwards is also the user's to give. Never pass
-   `--allow-unnotarized` for the user.
+0. darkroom is one Rust program. It needs no Python, Siril or GraXpert. If
+   it is not built yet, run `cargo build --release` in the repo, or
+   `bash <repo>/setup.sh`. Then run `darkroom fetch-models` for the AI models
+   and the SPCC database. On Linux or Windows without a GPU, the Docker image
+   is an option, and it runs on the CPU.
 1. Find the repo. This skill's folder is `<repo>/skill`. Often a symlink in
    the agent's skills folder points to it, so resolve the link. Use
-   `<repo>/.venv/bin/darkroom`.
-   If there is no `.venv`, run `bash <repo>/setup.sh` first.
-2. Run `darkroom doctor --work WORK --subs SUBS`. Fix every FAIL before
-   processing. A WARN is information only. It does not block processing. See
-   "Known failures".
+   `<repo>/target/release/darkroom`, or `darkroom` if it is on the PATH.
+2. Run `darkroom doctor`. It takes only `--starnet-dir` and `--json`. Fix
+   every FAIL before processing. A WARN is information only. It does not block
+   processing. A missing StarNet is a WARN. See "Known failures".
 3. Survey the data before you promise anything:
    - Count the FITS subs (`.fit`, `.fits` or `.fts`). The stack takes the subs
      that match the camera's `sub_glob`, or else all of them.
@@ -53,7 +51,9 @@ that you can look at images. If you cannot look at images, do these steps:
    - Look at a few of the camera's preview JPGs, spread across the session.
 4. Never write inside the folder that holds the user's raw subs. Never delete
    or move the raw subs. Work in a separate work directory on a disk with
-   space. Stacking needs about 80 MB per sub (roughly 31 GB for 400 subs).
+   space. Stacking caches the calibrated frames in RAM, up to 16 GB
+   (`DARKROOM_STACK_RAM_GB`). Beyond that it writes a temporary file next to
+   the output, so leave free disk space there.
 
 ## Running it
 
@@ -96,9 +96,10 @@ forces all stages. Every stage is also a separate command, for example
 Precedence: flag > `darkroom.toml` > look preset > camera preset > built-in
 default.
 
-`stack` refuses to run when `WORK/process` already holds frames from an
-earlier run. `--force` clears that folder first. `--reuse-registration`
-re-frames and re-stacks the frames already there.
+`stack` keeps no registered frames, so every `stack` starts from the subs.
+There is no `--reuse-registration`, `--clean` or `process/` folder. To try
+another framing, change `[stack] framing` (or pass `--framing` with another
+`--out` name) and run `stack` again.
 
 Logs are in `WORK/logs/`. When a stage fails, read its log before you change
 anything.
@@ -111,7 +112,8 @@ problem is cheap to fix at the stage that caused it, and expensive to find at
 the end.
 
 ### Calibration masters (cooled cameras, first `stack`)
-- Read `logs/masters.log`. darkroom should stack every frame of each folder.
+- Read the `masters:` lines that `stack` prints. darkroom should stack every
+  frame of each folder.
 - Make a strongly stretched preview of `WORK/masters/master_flat.fit`. It is
   a raw CFA image. Bin it 2x2 and divide it by its median. Then show about
   0.85 to 1.05. The preview should be brightest near the middle and become
@@ -132,8 +134,8 @@ the end.
   only. Frames with full cloud fail registration automatically. Frames with
   thin cloud can pass. Before you use `[stack] keep_bkg` / `keep_stars`,
   compare a filtered restack against the default for noise and gradient:
-  (`darkroom stack --work WORK --reuse-registration --keep-bkg 70 --keep-stars 70 --out stack_clean`).
-  On M13, a test dropped the 3 frames with the brightest sky and fewest stars
+  (`darkroom stack --work WORK --keep-bkg 70 --keep-stars 70 --out stack_clean`).
+  On M13, with the earlier Python version, a test dropped the 3 frames with the brightest sky and fewest stars
   (15 down to 12). The gradient did not change, and the stack became 6%
   noisier.
 - With flats: compare the corners of a quick-stretched stack with its middle.
@@ -151,7 +153,7 @@ the end.
   [master dark](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-master-dark-does-not-match-the-subs).
 - Framing: the default (`min`) keeps only the area common to all frames. If
   the mount drifted and that crop cuts into the target, compare
-  `darkroom stack --work WORK --reuse-registration --framing cog --out stack_cog`.
+  `darkroom stack --work WORK --framing cog --out stack_cog`.
   `cog` gives the full sensor frame, with edges about 20% noisier. `max` gives
   the bounding box of all frames. Its edges are ragged and much noisier, and
   its corners are empty. A `max` stack must be cropped, and its brightness
@@ -163,12 +165,14 @@ the end.
   spread over more than a quarter of the field. `stack` warns when the data
   looks like a mosaic but the setting is off. Do not stack a mosaic without
   this setting.
-- Check "N of M frames plate-solved" and "frames stacked". On the Rosette
-  mosaic, 139 of 151 frames solved and darkroom stacked 127. The unsolved
+- Check how many frames `stack` solved and stacked. On the Rosette
+  mosaic (earlier Python version), 139 of 151 frames solved and darkroom
+  stacked 127. The unsolved
   frames were mostly frames with few stars. Far fewer solved frames mean one
   of these causes:
   - a wrong `[color] focal` or `pixel`
-  - catalogues that darkroom could not download (`logs/stack_solve.log`)
+  - Gaia star spectra that darkroom could not download (read the output of
+    `stack` and `logs/stack.log`)
 - Look at a quick stretch of `stack_full.fit` (the whole canvas) for seams.
   Seams are tiles of different brightness or colour, or steps along frame
   edges. The stack is 32-bit to prevent exactly that. If seams show anyway,
@@ -178,7 +182,7 @@ the end.
   `stack` may turn it ("turned the ... canvas N deg"). On the diagonal
   Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae), a
   turn of 27.5 deg kept 71% of the pixels with data, instead of 52% upright. North is then no longer up. If the user wants north up, set
-  `mosaic_crop = "rect"`. Then restack with `--reuse-registration`. If the
+  `mosaic_crop = "rect"`. Then run `stack` again. If the
   crop cuts the target, tell the user. Offer to crop `stack_full.fit` by hand
   instead.
 
@@ -190,16 +194,16 @@ the end.
   `[bge] smoothing`.
 
 ### After `color`
-- Read the SPCC lines in `logs/color.log`. Find how many stars Siril used,
-  and whether Siril warned that the fit was imprecise. Tell the user about the
+- Read the SPCC lines in `logs/color.log`. Find how many stars darkroom used,
+  and whether it warned that the fit was imprecise. Tell the user about the
   warning. Do not hide it. Through the dual-band LP filter of the Seestar, the
-  warning is expected. Siril's narrowband mode did not change the result.
-- `color` keeps a local copy of SPCC's star spectra (`[color] spcc_local`,
-  on by default). Before it runs Siril, it downloads what a new field needs.
-  Its output says how much it downloaded, or that the copy already covered the
-  field.
-- If `color` stops because Siril "could not download the star spectra",
-  see "Known failures". Do not skip colour calibration.
+  warning is expected. SPCC's narrowband mode did not change the result in
+  the earlier Python version.
+- `color` plate-solves against a local copy of the Gaia DR3 XP star spectra.
+  The first time it sees a part of the sky, it downloads what that field needs
+  (about 15 MB for a Seestar field). Its output says how much it fetched, or
+  that the store already covered the field. If the download fails on every
+  mirror, see "Known failures". Do not skip colour calibration.
 - The plate-solve result (pixel scale, field centre) should match the camera.
 
 ### After `denoise`
@@ -214,7 +218,7 @@ the end.
 
 ### After `deconv` (only when `[deconv] strength` > 0)
 - The stage is off by default. It needs GraXpert's deconvolution model, which
-  it downloads the first time. Read the measured star FWHM in
+  it downloads the first time (or `darkroom fetch-models --deconv` ahead). Read the measured star FWHM in
   `logs/deconv.log` (`psf auto: ...`). For a Seestar, 2 to 4 pixels is normal.
 - Compare 1:1 crops of `denoised.fits` and `deconvolved.fits` at the same
   quick stretch. Use a bright star, the brightest part of the target, and a
@@ -229,8 +233,8 @@ the end.
   pure white. A flat, washed-out target means the arcsinh factor is too high.
   A blown core means the autostretch is too aggressive.
 - If a galaxy core is white with no dust lanes inside it, try
-  `[stretch] method = "ghs"` as a variant. This is Siril's generalised
-  hyperbolic stretch. On M31 with SPCC colour, it prevented a blown core and
+  `[stretch] method = "ghs"` as a variant. This is a generalised
+  hyperbolic stretch. On M31 with SPCC colour (earlier Python version), it prevented a blown core and
   showed the dust lanes to the centre. With `ghs_sp = "auto"`, the stage
   prints the sky level that it used as SP. This value should be a small number
   near the linear level of the sky (0.0023 on M31), not 0.
@@ -351,23 +355,18 @@ that each look comes from one or two images.
 Each item says what to recognise and what to do. The linked section in
 `docs/troubleshooting.md` has the full symptom, cause and fix.
 
-- GraXpert's own GPU denoise fails on recent macOS. darkroom does not use it.
-  If `doctor` says the GPU check fell back to the CPU, `denoise` still works,
-  about 15× slower.
-  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#graxperts-gpu-denoise-fails-on-macos).
-- Plate solve fails with a catalogue error, or `doctor` shows VizieR as a
-  WARN. `color` fetches Gaia DR3 from ESA and retries by itself. If both
-  servers are down, wait. Do not skip colour calibration.
-  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#plate-solving-fails-because-the-catalogue-server-is-down).
-- `color` stops because Siril "could not download the star spectra". The SPCC
-  servers are down or rate-limiting (HTTP 429). Wait, then rerun the stage. Do
-  not skip colour calibration. `darkroom catalog fetch --work DIR` fetches a
-  field in advance.
-  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#colour-calibration-stops-with-siril-could-not-download-the-star-spectra).
-- `siril-cli` starts in `~/Pictures`. In a Siril script that you write by
-  hand, pass absolute paths. Run it with `-i` on a copy of Siril's
-  `config.1.4.ini`. darkroom never changes the user's Siril settings.
-  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#siril-cli-cannot-find-the-script).
+- `doctor` reports no GPU, or no ONNX Runtime execution provider. `stack` and
+  the AI stages then fall back to the CPU. They still work, but slower.
+  `--cpu` forces the CPU.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#doctor-says-the-gpu-or-onnx-runtime-is-missing).
+- A model or the SPCC database is missing. Run `darkroom fetch-models` (add
+  `--deconv` for the deconvolution model).
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-models-or-the-spcc-database-are-missing).
+- `color` cannot get the Gaia star spectra for the field (no network, or every
+  mirror failed). Wait, then rerun the stage. Do not skip colour calibration.
+  `darkroom catalog fetch --ra DEG --dec DEG --radius DEG` fetches a field in
+  advance, and `darkroom catalog status` shows what is stored.
+  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#color-cannot-get-the-star-catalogue).
 - `denoise`, `deconv` or `finish` refuses to write NaN or infinite values.
   Look at the output of the previous stage first. Crop the stack to the area
   with data. Then rerun. Do not bypass the check.
@@ -395,16 +394,9 @@ Each item says what to recognise and what to do. The linked section in
   yourself. StarNet2 2.6 from `get-starnet` is signed and does not have this
   problem. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#starnet-v202-is-blocked-by-gatekeeper).
 - In Docker, `docker/darkroom-docker` mounts the user's folders at `/subs`,
-  `/darks` and `/work`. Use those paths inside the container. Under emulation
-  on Apple Silicon, SPCC crashes. Run the `color` stage natively, or use the
-  image on an x86-64 machine.
-  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#colour-calibration-crashes-in-docker-on-apple-silicon).
-  See also [Docker](https://github.com/tks98/darkroom/blob/main/docs/docker.md).
-- "Python quit unexpectedly" on every Siril run (macOS 27, Siril 1.4.5, Siril
-  bug #1957). The crash does not affect darkroom's results. Do not stop the
-  run. The workaround changes Siril's own files. Explain it to the user and
-  let the user decide.
-  [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#python-quit-unexpectedly-every-time-siril-runs).
+  `/darks` and `/work`. Use those paths inside the container. The image has
+  no GPU access, so every stage runs on the CPU.
+  See [Docker](https://github.com/tks98/darkroom/blob/main/docs/docker.md).
 - The shell is often zsh, which does not split unquoted variables into words.
   Quote paths, because the Seestar's folders contain spaces. Pass arguments
   explicitly. [Details](https://github.com/tks98/darkroom/blob/main/docs/troubleshooting.md#the-shell-splits-paths-with-spaces).
@@ -425,9 +417,9 @@ describes the file.
 
 ## Housekeeping
 
-- `WORK/process/` holds the calibrated and registered frames, which use most
-  of the disk space. Ask the user before you delete the folder. If the user
-  wants that every time, set `[stack] clean = true`.
+- `stack` leaves no registered frames in the work folder. Its temporary file
+  next to the output is deleted when the stack ends. `[stack] clean` does
+  nothing now.
 - Keep the linear files (`stack.fit` … `denoised.fits`) and `darkroom.toml`
   with the result.
 

@@ -2,6 +2,8 @@
 
 darkroom started as one-off scripts for a single night of M31 data from a Seestar S30 Pro: 404 subs of 30 seconds, taken on 2026-11-15. I made the scripts into a package in five phases. This page records each change, why I made it and how I checked it. [Design notes](design-notes.md) has the internals.
 
+Until the last section, this page describes the Python version of darkroom, which drove Siril, GraXpert and StarNet. The current darkroom is a Rust rewrite (see [the Rust rewrite](#the-rust-rewrite)). Every measurement before that section comes from the Python version. I have not repeated them with the Rust version. Where an entry mentions Siril, GraXpert's program, `darkroom setup` or `.venv`, those no longer exist.
+
 ## Phase 1: the port
 
 The scripts became a package with one command per stage. I ran it end to end on the 404 subs. Every stage's pixel data was identical to the hand-run scripts, and the final TIFF and JPEG were the same, byte for byte.
@@ -65,7 +67,7 @@ StarNet2 2.6.2 was released with a native, signed Apple Silicon build, a new com
 
 On M31, StarNet2 2.6.2 gave the same starless image as StarNet v2.0.2, to within 0.01 of an 8-bit level. It took about 10 seconds instead of 50 to 75. I rejected an open-source alternative (see [design notes](design-notes.md#starnet-alternatives)).
 
-I repeated the full M31 run in the Docker image under emulation on Apple Silicon. Siril's colour calibration crashed there (see [Docker](docker.md#colour-calibration-crashes-under-emulation)), so that stage ran natively. Every other stage ran in the container. On average the result matched the native one to 0.04 of an 8-bit level. The run found two Linux problems in Siril (see [design notes](design-notes.md#linux-and-the-appimage)).
+I repeated the full M31 run in the Docker image under emulation on Apple Silicon. Siril's colour calibration crashed there, so that stage ran natively. Every other stage ran in the container. On average the result matched the native one to 0.04 of an 8-bit level. The run found two Linux problems in Siril (see [design notes](design-notes.md#linux-and-the-appimage)).
 
 Running the Mac pipeline inside Docker is slow and loses the GPU. So the image became how darkroom ships on Linux and Windows. A native installer, `darkroom setup`, replaced it on the Mac. `setup` downloads the official Siril and GraXpert builds, checks them against pinned hashes and marks them for Gatekeeper as a browser would. Siril's Mac build is notarized, but GraXpert's is not. So `setup` asks before it installs GraXpert, and the user decides whether to allow it.
 
@@ -208,3 +210,19 @@ On M42, a denoise strength of 0.9 cut the sky noise by 40% against 0.6. But the 
 - `stretch` stretches both images and blends them into the usual `stretched.*` files.
 
 On M42 it reproduced the hand-made `stretched.tif`, `starless.tif` and `final.jpg` exactly. It is off by default, which leaves every stage's output and existing work directories as they were. See [sky_strength](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
+
+## The Rust rewrite
+
+I rewrote darkroom as one Rust program, on the branch `rust-v2`. It no longer needs Python, Siril or the GraXpert program. What changed:
+
+- `stack` is native. It calibrates, debayers, registers and stacks on the GPU (`wgpu`: Metal, DirectX 12 or Vulkan), with a CPU fallback. It keeps no registered frames on disk, so the `process/` folder, `--reuse-registration` and `[stack] clean` are gone.
+- `bge`, `denoise` and `deconv` run GraXpert's ONNX models with ONNX Runtime, so GraXpert's own GPU problems no longer apply.
+- `color` plate-solves and runs SPCC natively. It uses a local Gaia DR3 XP catalogue (`darkroom catalog`) and Siril's SPCC database of sensor and filter curves. The VizieR and Zenodo workarounds are gone.
+- `stretch` and `finish` are native. The `asinh` and GHS stretches are darkroom's own code, not Siril commands.
+- `darkroom fetch-models` downloads the models and the SPCC database. `darkroom setup` is gone.
+- The old `backend` keys are ignored. There is only one backend.
+- StarNet is still an external program. `darkroom get-starnet` never accepts its licence for you.
+
+The skip records moved to `<work>/logs/<stage>.params.json`, and every stage has algorithm version 2. A work directory made by the Python version therefore reruns every stage.
+
+I have not compared the Rust output with the Python output pixel by pixel. The two will differ, because the stacker, the plate solver, SPCC and the stretch are new code. Treat any image from the Python version as a different process, and look at the Rust result stage by stage.

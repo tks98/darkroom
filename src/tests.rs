@@ -1,0 +1,602 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::archive::{is_symlink_mode, safe_name};
+use crate::calib::{
+    debayer_rcd_band_f16, f16_to_f32, f32_to_f16, pack_cfa_f16, stack_master_frames, BayerPattern,
+};
+use crate::color::{detect_stars_lum, siegel_slopes, tan_project_deg, TanWcs};
+use crate::config::{
+    self, camera_preset_names, look_preset_names, parse_aspect, parse_balance, parse_center,
+    parse_crop_box, parse_crop_spec, parse_narrowband, render_config, resolve, CropSpec, Val,
+};
+use crate::darks::{format_duration, is_fits_name, matches_glob};
+use crate::finish::{aspect_box, recolour};
+use crate::fits::{
+    read_fits, read_header, write_hwc_f32_fits, write_mono_f32_fits, write_rgb_f32_fits, FitsHeader,
+};
+use crate::image_io::RgbImage;
+use crate::mosaic::{largest_rectangle, mean_pointing, separation_deg, valid_mask_planes};
+use crate::pipeline::{record_params, stage_params, up_to_date};
+use crate::plan::{clock_to_min, load_plan, min_to_clock, to_toml};
+use crate::stretch::{
+    apply_asinh_human, apply_ght_human, apply_linked_autostretch, apply_saturation,
+};
+
+fn tmp_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "darkroom_test_{}_{}",
+        name,
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[test]
+fn test_all_presets_resolve_cleanly() {
+    let dir = tmp_dir("presets");
+    let cams = camera_preset_names();
+    let looks = look_preset_names();
+    assert!(cams.contains(&"seestar-s30-pro"));
+    assert!(cams.contains(&"seestar-s30"));
+    assert!(cams.contains(&"zwo-asi294mc-pro"));
+    assert!(looks.contains(&"galaxy"));
+    assert!(looks.contains(&"nebula"));
+    assert!(looks.contains(&"cluster"));
+
+    for cam in &cams {
+        for look in &looks {
+            let mut cli = HashMap::new();
+            cli.insert(
+                ("target".to_string(), "camera".to_string()),
+                Val::Str((*cam).to_string()),
+            );
+            cli.insert(
+                ("target".to_string(), "look".to_string()),
+                Val::Str((*look).to_string()),
+            );
+            let s = resolve(&dir, None, &cli, false).unwrap_or_else(|e| {
+                panic!("preset cam={cam} look={look} failed: {e}");
+            });
+            assert_eq!(s.get_str("target", "camera").unwrap(), *cam);
+            assert_eq!(s.get_str("target", "look").unwrap(), *look);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_config_precedence_and_legacy_keys() {
+    let dir = tmp_dir("cfg_prec");
+    let cfg_path = dir.join("darkroom.toml");
+    std::fs::write(
+        &cfg_path,
+        r#"
+[target]
+camera = "seestar-s30-pro"
+look = "galaxy"
+
+[stack]
+backend = "native"
+keep_fwhm = 80
+
+[color]
+spcc_mode = "native"
+
+[bge]
+backend = "direct"
+
+[denoise]
+batch = 8
+threads = 4
+strength = 0.75
+"#,
+    )
+    .unwrap();
+
+    // File overrides look/camera/default; CLI overrides file.
+    let mut cli = HashMap::new();
+    cli.insert(
+        ("denoise".to_string(), "strength".to_string()),
+        Val::Float(0.6),
+    );
+    let s = resolve(&dir, Some(&cfg_path), &cli, true).unwrap();
+    assert_eq!(s.get_f64("stack", "keep_fwhm"), 80.0);
+    assert!((s.get_f64("denoise", "strength") - 0.6).abs() < 1e-9);
+
+    // render_config round-trips cleanly.
+    let mut explicit = HashMap::new();
+    explicit.insert(
+        ("target".to_string(), "look".to_string()),
+        Val::Str("nebula".to_string()),
+    );
+    let rendered = render_config(&explicit, &s, &["test header".to_string()]);
+    let rt_path = dir.join("roundtrip.toml");
+    std::fs::write(&rt_path, rendered).unwrap();
+    let s2 = resolve(&dir, Some(&rt_path), &HashMap::new(), true).unwrap();
+    assert_eq!(s2.get_str("target", "look").unwrap(), "nebula");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_config_parsers() {
+    assert_eq!(parse_crop_box("10,20,300,400").unwrap(), (10, 20, 300, 400));
+    assert!(parse_crop_box("10,20,0,400").is_err());
+    assert_eq!(parse_aspect("2:3").unwrap(), (2, 3));
+    assert!(parse_aspect("0:3").is_err());
+    assert_eq!(parse_crop_spec(Some("none")).unwrap(), CropSpec::None);
+    assert_eq!(parse_crop_spec(Some("4:5")).unwrap(), CropSpec::Aspect(4, 5));
+    assert_eq!(
+        parse_crop_spec(Some("1,2,3,4")).unwrap(),
+        CropSpec::Box(1, 2, 3, 4)
+    );
+    assert_eq!(parse_center("120,340").unwrap(), (120, 340));
+    assert_eq!(parse_balance("1.0,0.9,1.1").unwrap(), [1.0, 0.9, 1.1]);
+    assert!(parse_balance("1.0,0.0,1.0").is_err());
+    assert!(parse_narrowband("").unwrap().is_none());
+    assert!(parse_narrowband("656.28/12,500.7/12,500.7/12").unwrap().is_some());
+}
+
+#[test]
+fn test_fits_roundtrip_and_privacy_allowlist() {
+    let dir = tmp_dir("fits_rt");
+    let p_mono = dir.join("mono.fit");
+    let mut hdr = FitsHeader::default();
+    hdr.set_f64("EXPTIME", 30.0);
+    hdr.set_f64("GAIN", 200.0);
+    hdr.set_f64("CCD-TEMP", 12.5);
+    hdr.set_str("BAYERPAT", "GRBG");
+    // Privacy-sensitive keys must not survive write allowlist.
+    hdr.set_f64("SITELAT", 37.7749);
+    hdr.set_f64("SITELONG", -122.4194);
+    hdr.set_str("DEVID", "SECRET-123");
+
+    let w = 16;
+    let h = 12;
+    let data: Vec<f32> = (0..w * h).map(|i| i as f32 / (w * h) as f32).collect();
+    write_mono_f32_fits(&p_mono, w, h, &data, Some(&hdr), None, &[]).unwrap();
+
+    let h_only = read_header(&p_mono).unwrap();
+    assert_eq!(h_only.get_f64("EXPTIME"), Some(30.0));
+    assert_eq!(h_only.get_str("BAYERPAT"), Some("GRBG"));
+    assert!(h_only.get_f64("SITELAT").is_none());
+    assert!(h_only.get_f64("SITELONG").is_none());
+    assert!(h_only.get_str("DEVID").is_none());
+
+    let img = read_fits(&p_mono).unwrap();
+    assert_eq!(
+        (img.header.width, img.header.height, img.header.channels),
+        (w, h, 1)
+    );
+    for (a, b) in img.data.iter().zip(data.iter()) {
+        assert!((a - b).abs() < 1e-6);
+    }
+
+    // 3D RGB round-trip
+    let p_rgb = dir.join("rgb.fit");
+    let r = vec![0.25f32; w * h];
+    let g = vec![0.50f32; w * h];
+    let b = vec![0.75f32; w * h];
+    write_rgb_f32_fits(&p_rgb, w, h, &r, &g, &b, Some(&hdr), None, &[]).unwrap();
+    let img_rgb = read_fits(&p_rgb).unwrap();
+    assert_eq!(img_rgb.header.channels, 3);
+    assert!((img_rgb.data[0] - 0.25).abs() < 1e-6);
+    assert!((img_rgb.data[w * h] - 0.50).abs() < 1e-6);
+    assert!((img_rgb.data[2 * w * h] - 0.75).abs() < 1e-6);
+
+    // HWC write round-trip
+    let p_hwc = dir.join("hwc.fit");
+    let mut hwc = vec![0.0f32; w * h * 3];
+    for i in 0..w * h {
+        hwc[i * 3] = 0.1;
+        hwc[i * 3 + 1] = 0.2;
+        hwc[i * 3 + 2] = 0.3;
+    }
+    write_hwc_f32_fits(&p_hwc, w, h, &hwc, Some(&hdr), &[]).unwrap();
+    let img_hwc = read_fits(&p_hwc).unwrap();
+    assert!((img_hwc.data[0] - 0.1).abs() < 1e-6);
+    assert!((img_hwc.data[w * h] - 0.2).abs() < 1e-6);
+    assert!((img_hwc.data[2 * w * h] - 0.3).abs() < 1e-6);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_f16_and_rcd_debayer_constant_field() {
+    for &v in &[0.0f32, 0.001, 0.125, 0.5, 0.999, 1.0] {
+        let rt = f16_to_f32(f32_to_f16(v));
+        assert!((rt - v).abs() < 1e-3, "f16 roundtrip failed for {v}: got {rt}");
+    }
+
+    let w = 24;
+    let h = 24;
+    let target_rgb = [0.2f32, 0.5f32, 0.8f32];
+    for pat in [
+        BayerPattern::Rggb,
+        BayerPattern::Grbg,
+        BayerPattern::Gbrg,
+        BayerPattern::Bggr,
+    ] {
+        let mut cfa = vec![0.0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let c = pat.color(x, y) as usize;
+                cfa[y * w + x] = target_rgb[c];
+            }
+        }
+        let packed = pack_cfa_f16(&cfa);
+        let rgb = debayer_rcd_band_f16(&packed, w, h, 0, h, pat);
+        // Check interior pixels away from 2px border
+        for y in 4..h - 4 {
+            for x in 4..w - 4 {
+                let px = rgb[y * w + x];
+                assert!((px[0] - target_rgb[0]).abs() < 2e-3, "pat={pat:?} R mismatch");
+                assert!((px[1] - target_rgb[1]).abs() < 2e-3, "pat={pat:?} G mismatch");
+                assert!((px[2] - target_rgb[2]).abs() < 2e-3, "pat={pat:?} B mismatch");
+            }
+        }
+    }
+}
+
+#[test]
+fn test_stack_master_frames_rejects_outlier() {
+    let dir = tmp_dir("master_stack");
+    let w = 8;
+    let h = 8;
+    let mut hdr = FitsHeader::default();
+    hdr.set_f64("EXPTIME", 30.0);
+    let mut files = Vec::new();
+    for i in 0..7 {
+        let p = dir.join(format!("dark_{i}.fit"));
+        let mut data = vec![0.10f32; w * h];
+        if i == 3 {
+            // Cosmic ray outlier at pixel (4, 4)
+            data[4 * w + 4] = 0.95;
+        }
+        write_mono_f32_fits(&p, w, h, &data, Some(&hdr), None, &[]).unwrap();
+        files.push(p);
+    }
+    let out = dir.join("master_dark.fit");
+    stack_master_frames("dark", &files, &out, None).unwrap();
+    let master = read_fits(&out).unwrap();
+    // Outlier should be rejected so pixel (4, 4) stays ~0.10
+    assert!((master.data[4 * w + 4] - 0.10).abs() < 0.01);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_darks_helpers() {
+    assert!(is_fits_name("Light_001.fit"));
+    assert!(is_fits_name("Light_001.FITS"));
+    assert!(!is_fits_name("readme.txt"));
+    assert!(matches_glob("Light_M31_30s.fit", "Light_*.fit"));
+    assert!(!matches_glob("Dark_30s.fit", "Light_*.fit"));
+    assert_eq!(format_duration(60.0), "1 min");
+    assert_eq!(format_duration(300.0), "5 min");
+    assert_eq!(format_duration(3600.0 * 3.0 + 22.0 * 60.0), "3 h 22 min");
+}
+
+#[test]
+fn test_wcs_siegel_and_star_detection() {
+    // TAN WCS round-trip
+    let wcs = TanWcs {
+        crpix1: 500.0,
+        crpix2: 400.0,
+        crval1: 83.82,
+        crval2: -5.39,
+        cd: [[-0.001, 0.0001], [0.0001, 0.001]],
+    };
+    let (ra, dec) = wcs.pixel_to_sky(620.5, 310.25);
+    let (px, py) = wcs.sky_to_pixel(ra, dec).unwrap();
+    assert!((px - 620.5).abs() < 1e-5);
+    assert!((py - 310.25).abs() < 1e-5);
+    let (xi, eta) = tan_project_deg(84.0, -5.0, 83.82, -5.39).unwrap();
+    assert!(xi.abs() > 0.0 && eta.abs() > 0.0);
+
+    // Siegel repeated median with 30% gross outliers
+    let mut x = Vec::new();
+    let mut y = Vec::new();
+    for i in 0..20 {
+        let xv = i as f64 * 0.1;
+        x.push(xv);
+        if i % 4 == 0 {
+            y.push(100.0); // gross outlier
+        } else {
+            y.push(2.5 * xv + 0.7);
+        }
+    }
+    let (slope, intercept) = siegel_slopes(&y, &x);
+    assert!((slope - 2.5).abs() < 0.05, "slope={slope}");
+    assert!((intercept - 0.7).abs() < 0.05, "intercept={intercept}");
+
+    // Star detection on synthetic Gaussian stars
+    let w = 128;
+    let h = 128;
+    let mut lum = vec![0.01f32; w * h];
+    let true_stars = [(32.3, 44.7, 0.8), (90.6, 80.2, 0.6), (64.0, 25.4, 0.7)];
+    for &(sx, sy, amp) in &true_stars {
+        for y in 0..h {
+            for x in 0..w {
+                let dx = x as f64 - sx;
+                let dy = y as f64 - sy;
+                lum[y * w + x] += (amp * (-0.5 * (dx * dx + dy * dy) / (1.8 * 1.8)).exp()) as f32;
+            }
+        }
+    }
+    let (found, _bg) = detect_stars_lum(&lum, w, h, 20);
+    assert!(found.len() >= 3, "expected >=3 stars, found {}", found.len());
+    for &(tx, ty, _) in &true_stars {
+        let best = found
+            .iter()
+            .map(|&(fx, fy)| (fx - tx).hypot(fy - ty))
+            .fold(f64::INFINITY, f64::min);
+        assert!(best < 0.25, "star ({tx},{ty}) missed, nearest err={best}");
+    }
+}
+
+#[test]
+fn test_stretch_functions_monotonic_and_bounded() {
+    let mut r: Vec<f32> = (0..100).map(|i| i as f32 / 99.0).collect();
+    let mut g = r.clone();
+    let mut b = r.clone();
+    apply_asinh_human(&mut r, &mut g, &mut b, 50.0);
+    for i in 1..100 {
+        assert!(r[i] >= r[i - 1] - 1e-6);
+        assert!(r[i] >= 0.0 && r[i] <= 1.0);
+    }
+
+    let mut r2: Vec<f32> = (0..100).map(|i| i as f32 / 99.0).collect();
+    let mut g2 = r2.clone();
+    let mut b2 = r2.clone();
+    apply_ght_human(&mut r2, &mut g2, &mut b2, 2.5, 4.0, 0.01, 1.0);
+    for i in 1..100 {
+        assert!(r2[i] >= r2[i - 1] - 1e-6);
+        assert!(r2[i] >= 0.0 && r2[i] <= 1.0);
+    }
+
+    let mut r3 = vec![0.02f32; 256];
+    let mut g3 = vec![0.02f32; 256];
+    let mut b3 = vec![0.02f32; 256];
+    for i in 0..256 {
+        let jitter = (i as f32 % 7.0) * 0.0005;
+        r3[i] += jitter;
+        g3[i] += jitter;
+        b3[i] += jitter;
+    }
+    apply_linked_autostretch(&mut r3, &mut g3, &mut b3, -2.8, 0.25);
+    assert!(r3[128] > 0.10 && r3[128] < 0.45);
+
+    let mut sr = vec![0.5, 0.8];
+    let mut sg = vec![0.5, 0.3];
+    let mut sb = vec![0.5, 0.2];
+    apply_saturation(&mut sr, &mut sg, &mut sb, 0.5, 0.0);
+    // Neutral gray stays neutral
+    assert!((sr[0] - 0.5).abs() < 1e-5 && (sg[0] - 0.5).abs() < 1e-5);
+    // Chromatic pixel gets more saturated (R - B increases)
+    assert!((sr[1] - sb[1]) > 0.6);
+}
+
+#[test]
+fn test_finish_and_mosaic_geometry() {
+    let (x, y, cw, ch) = aspect_box(1000, 2000, (2, 3), (500, 1000), 1.0);
+    assert_eq!((cw, ch), (1000, 1500));
+    assert_eq!(x, 0);
+    assert_eq!(y, 250);
+
+    let mut img = RgbImage {
+        width: 4,
+        height: 4,
+        data: vec![0.5f32; 4 * 4 * 3],
+    };
+    recolour(&mut img, 0.3, 0.0);
+    for &v in &img.data {
+        assert!((0.0..=1.0).contains(&v));
+    }
+
+    // Largest rectangle in an 8x8 mask with a 2x2 cutout in top-left
+    let mut mask = vec![true; 64];
+    for y in 0..2 {
+        for x in 0..2 {
+            mask[y * 8 + x] = false;
+        }
+    }
+    let (_, _, rw, rh) = largest_rectangle(&mask, 8, 8);
+    assert_eq!(rw * rh, 48);
+
+    // Valid mask planes
+    let p0 = vec![0.5f32; 16];
+    let vm = valid_mask_planes(&[&p0], 4, 4, 0);
+    assert!(vm.iter().all(|&v| v));
+
+    // Spherical separation & RA wrap-around mean
+    assert!((separation_deg(0.0, 0.0, 0.0, 1.0) - 1.0).abs() < 1e-6);
+    let (mra, mdec) = mean_pointing(&[(359.5, 10.0), (0.5, 10.0)]);
+    assert!(!(0.01..=359.99).contains(&mra), "mra={mra}");
+    assert!((mdec - 10.0).abs() < 0.01);
+}
+
+#[test]
+fn test_archive_zip_safety() {
+    assert!(safe_name("starnet++/starnet++"));
+    assert!(!safe_name("../evil"));
+    assert!(!safe_name("a/../../evil"));
+    assert!(!safe_name("/etc/passwd"));
+    assert!(!safe_name("C:\\Windows\\System32"));
+    assert!(!safe_name("bad\0name"));
+    assert!(is_symlink_mode(Some(0o120777)));
+    assert!(!is_symlink_mode(Some(0o100644)));
+}
+
+#[test]
+fn test_plan_clock_and_shipped_plans() {
+    assert_eq!(clock_to_min("21:30").unwrap(), 21 * 60 + 30);
+    assert_eq!(min_to_clock(21 * 60 + 30), "21:30");
+    assert!(clock_to_min("25:00").is_err());
+
+    // Load every committed plan file in plans/*.toml
+    let plans_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("plans");
+    if plans_dir.is_dir() {
+        let mut count = 0;
+        for entry in std::fs::read_dir(&plans_dir).unwrap() {
+            let p = entry.unwrap().path();
+            if p.extension().and_then(|e| e.to_str()) == Some("toml") {
+                let plan = load_plan(&p)
+                    .unwrap_or_else(|e| panic!("failed to load {}: {e}", p.display()));
+                let rendered = to_toml(&plan);
+                assert!(!rendered.is_empty());
+                count += 1;
+            }
+        }
+        assert!(count > 0, "expected at least one shipped plan in plans/");
+    }
+}
+
+#[test]
+fn test_pipeline_skip_logic() {
+    let dir = tmp_dir("pipe_skip");
+    let s = resolve(&dir, None, &HashMap::new(), false).unwrap();
+    let inp = dir.join("stack.fit");
+    let out = dir.join("bge.fits");
+    let out_bg = dir.join("bge_background.fits");
+    std::fs::write(&inp, b"in").unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    std::fs::write(&out, b"out").unwrap();
+    std::fs::write(&out_bg, b"bg").unwrap();
+
+    let params = stage_params("bge", &s, None);
+    record_params(&dir, "bge", &params).unwrap();
+
+    let (ok, reason) = up_to_date(&dir, "bge", &s, None, &params);
+    assert!(ok, "expected stage to be up to date, got: {reason}");
+
+    let mut changed_cli = HashMap::new();
+    changed_cli.insert(
+        ("bge".to_string(), "smoothing".to_string()),
+        Val::Float(0.25),
+    );
+    let s2 = resolve(&dir, None, &changed_cli, false).unwrap();
+    let params2 = stage_params("bge", &s2, None);
+    let (ok2, reason2) = up_to_date(&dir, "bge", &s2, None, &params2);
+    assert!(!ok2, "expected stage to be stale after param change");
+    assert!(reason2.contains("smoothing") || reason2.contains("changed"));
+
+    let _ = config::schema(); // verify schema builds cleanly
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// ---------------------------------------------------------------- regressions (rust-v2 review)
+
+fn fits_bytes(cards: &[String], data: &[u8]) -> Vec<u8> {
+    let mut h = String::new();
+    for c in cards {
+        h.push_str(&format!("{c:<80}"));
+    }
+    h.push_str(&format!("{:<80}", "END"));
+    let mut out = h.into_bytes();
+    out.resize(out.len().div_ceil(2880) * 2880, b' ');
+    out.extend_from_slice(data);
+    out.resize(out.len().div_ceil(2880) * 2880, 0);
+    out
+}
+
+fn small_fits_cards() -> Vec<String> {
+    ["SIMPLE  =                    T", "BITPIX  =                   16", "NAXIS   =                    2",
+     "NAXIS1  =                    4", "NAXIS2  =                    2"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect()
+}
+
+#[test]
+fn test_fits_header_with_non_ascii_bytes_reads() {
+    let dir = tmp_dir("fits_nonascii");
+    let mut cards = small_fits_cards();
+    cards.push("OBSERVER= 'x'".to_string());
+    let mut bytes = fits_bytes(&cards, &[0u8; 16]);
+    // a Latin-1 byte at column 0 of the OBSERVER card, and one inside the value
+    bytes[5 * 80] = 0xE9;
+    bytes[5 * 80 + 12] = 0xB0;
+    let p = dir.join("a.fit");
+    std::fs::write(&p, &bytes).unwrap();
+    let img = crate::fits::read_fits(&p).expect("non-ASCII header bytes must not panic or fail");
+    assert_eq!((img.header.width, img.header.height), (4, 2));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_fits_header_larger_than_file_is_an_error() {
+    let dir = tmp_dir("fits_trunc");
+    let mut cards = small_fits_cards();
+    cards[3] = "NAXIS1  =               400000".to_string();
+    cards[4] = "NAXIS2  =               400000".to_string();
+    let p = dir.join("a.fit");
+    std::fs::write(&p, fits_bytes(&cards, &[0u8; 16])).unwrap();
+    let e = crate::fits::read_fits(&p).expect_err("must refuse").to_string();
+    assert!(e.contains("truncated or damaged"), "{e}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_plan_local_time_in_dst_gap_and_overlap() {
+    use chrono::{NaiveDate, TimeZone};
+    let z: chrono_tz::Tz = "America/Chicago".parse().unwrap();
+    // 02:30 does not exist on 8 March 2026 (clocks go 02:00 -> 03:00); read with CST (-6)
+    let gap = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap().and_hms_opt(2, 30, 0).unwrap();
+    let u = crate::plan::local_to_utc(&z, &gap).unwrap();
+    assert_eq!(u, chrono::Utc.with_ymd_and_hms(2026, 3, 8, 8, 30, 0).unwrap());
+    // 01:30 happens twice on 1 November 2026; the first is CDT (-5)
+    let twice = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap().and_hms_opt(1, 30, 0).unwrap();
+    let u = crate::plan::local_to_utc(&z, &twice).unwrap();
+    assert_eq!(u, chrono::Utc.with_ymd_and_hms(2026, 11, 1, 6, 30, 0).unwrap());
+}
+
+#[test]
+fn test_plan_share_id_accepts_only_seestar_links() {
+    use crate::plan::share_id;
+    assert_eq!(share_id("https://app.zwoastro.com/Seestar/plan?id=Ab_3-x").unwrap(), "Ab_3-x");
+    assert_eq!(share_id(" https://zwo.biz/Seestar/plan?lang=en&id=q1#x ").unwrap(), "q1");
+    assert_eq!(share_id("Ab12").unwrap(), "Ab12");
+    for bad in [
+        "https://evil.example/Seestar/plan?id=a",
+        "https://app.zwoastro.com.evil.example/Seestar/plan?id=a",
+        "https://app.zwoastro.com/other?id=a",
+        "https://app.zwoastro.com/Seestar/plan?id=../x",
+        "https://app.zwoastro.com/Seestar/plan",
+        "ftp://app.zwoastro.com/Seestar/plan?id=a",
+        "a/b",
+        "",
+    ] {
+        assert!(share_id(bad).is_err(), "accepted {bad:?}");
+    }
+}
+
+#[test]
+fn test_spcc_digest_skips_case_collisions_and_is_order_free() {
+    use crate::models::spcc_entries_digest;
+    let e = |a: &str, h: &str| (a.to_string(), h.to_string());
+    let base = vec![e("osc_sensors/a.json", "11"), e("wb_refs/b.json", "22")];
+    let mut more = base.clone();
+    more.push(e("wb_refs/Star_M9iii.json", "33"));
+    more.push(e("wb_refs/Star_m9iii.json", "44"));
+    more.reverse();
+    assert_eq!(spcc_entries_digest(&base), spcc_entries_digest(&more));
+    let mut changed = base.clone();
+    changed[0].1 = "12".into();
+    assert_ne!(spcc_entries_digest(&base), spcc_entries_digest(&changed));
+}
+
+#[test]
+fn test_dark_flags_conflict() {
+    use clap::Parser;
+    let cases: [&[&str]; 3] = [
+        &["darkroom", "stack", "--work", "w", "--dark", "d.fit", "--no-dark"],
+        &["darkroom", "run", "--work", "w", "--dark", "d.fit", "--dark-library", "lib"],
+        &["darkroom", "init", "--work", "w", "--dark-library", "lib", "--no-dark"],
+    ];
+    for args in cases {
+        assert!(crate::cli::Cli::try_parse_from(args).is_err(), "{args:?} accepted");
+    }
+}

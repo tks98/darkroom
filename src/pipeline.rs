@@ -1,0 +1,1093 @@
+//! Pipeline stage orchestration, parameter recording, up-to-date skip logic, `init`, and `run`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
+
+use sha1::{Digest, Sha1};
+
+use crate::calib::{self, Calibration};
+use crate::color::{run_color, ColorParams};
+use crate::config::{
+    self, camera_preset_names, is_preset_path, load_camera, parse_balance, parse_center,
+    parse_crop_spec, render_config, resolve, CropSpec, Settings, Val, CONFIG_NAME,
+};
+use crate::darks::{self, Survey};
+use crate::error::{Result, StageError};
+use crate::finish::{run_finish, FinishParams};
+use crate::mosaic;
+use crate::onnx::{run_bge, run_deconv, run_denoise};
+use crate::paths::{
+    check_outputs, expand_str, logs_dir, require_file, resolve_path, write_bytes_atomic, StageLog,
+};
+use crate::register::Framing;
+use crate::stack::{run_stack, Interp, StackConfig};
+use crate::starnet;
+use crate::stretch::{run_stretch, StretchParams};
+
+pub const STAGES: &[&str] = &[
+    "stack", "bge", "color", "denoise", "deconv", "stretch", "starnet", "finish",
+];
+
+pub const STACK_FILE: &str = "stack.fit";
+pub const BGE_FILE: &str = "bge.fits";
+pub const BGE_BG_FILE: &str = "bge_background.fits";
+pub const SPCC_FILE: &str = "spcc.fit";
+pub const DENOISED_FILE: &str = "denoised.fits";
+pub const DENOISED_SKY_FILE: &str = "denoised_sky.fits";
+pub const DECONVOLVED_FILE: &str = "deconvolved.fits";
+pub const DECONVOLVED_SKY_FILE: &str = "deconvolved_sky.fits";
+pub const STRETCHED_FIT: &str = "stretched.fit";
+pub const STRETCHED_TIF: &str = "stretched.tif";
+pub const STARLESS_FILE: &str = "starless.tif";
+pub const FINAL_BASE: &str = "final";
+
+pub fn algorithm_version(_stage: &str) -> u32 {
+    2 // v2 pure-Rust native pipeline
+}
+
+pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
+    let every = darks::list_subs(subs, "*.fit");
+    let chosen = darks::list_subs(subs, sub_glob);
+    if !chosen.is_empty() {
+        (chosen, true)
+    } else {
+        (every, false)
+    }
+}
+
+pub fn selection_digest(files: &[PathBuf]) -> String {
+    let mut names: Vec<String> = files
+        .iter()
+        .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    let mut h = Sha1::new();
+    h.update(names.join("\n").as_bytes());
+    hex::encode(h.finalize())[..16].to_string()
+}
+
+pub fn sky_on(s: &Settings) -> bool {
+    s.get_f64("denoise", "sky_strength") > 0.0
+}
+
+pub fn deconv_on(s: &Settings) -> bool {
+    s.get_f64("deconv", "strength") > 0.0
+}
+
+pub fn starnet_needed(s: &Settings) -> bool {
+    s.get_str("finish", "stars") != Some("keep")
+}
+
+pub fn stretch_source(s: &Settings) -> &'static str {
+    if deconv_on(s) { DECONVOLVED_FILE } else { DENOISED_FILE }
+}
+
+pub fn stretch_sky_source(s: &Settings) -> Option<&'static str> {
+    if !sky_on(s) {
+        None
+    } else if deconv_on(s) {
+        Some(DECONVOLVED_SKY_FILE)
+    } else {
+        Some(DENOISED_SKY_FILE)
+    }
+}
+
+pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
+    let crop = parse_crop_spec(s.get_str("finish", "crop"))?;
+    let crop_center = match s.get_str("finish", "crop_center") {
+        Some(cc) => Some(parse_center(cc)?),
+        None => None,
+    };
+    Ok(FinishParams {
+        gamma: s.get_f64("finish", "gamma"),
+        star_strength: s.get_f64("finish", "star_strength"),
+        mid: s.get_f64("finish", "mid"),
+        sat: s.get_f64("finish", "sat"),
+        yb: s.get_f64("finish", "yb"),
+        core: s.get_f64("finish", "core"),
+        sharpen: s.get_f64("finish", "sharpen"),
+        sharpen_radius: s.get_f64("finish", "sharpen_radius"),
+        black: s.get_f64("finish", "black"),
+        erode: s.get_i64("finish", "erode").max(0) as usize,
+        neutral: s.get_bool("finish", "neutral"),
+        crop: crop.clone(),
+        crop_center: if matches!(crop, CropSpec::Aspect(_, _)) {
+            crop_center
+        } else {
+            None
+        },
+        crop_scale: s.get_f64("finish", "crop_scale"),
+        stars: s.get_str("finish", "stars").unwrap_or("reduce").to_string(),
+        blue_shift: s.get_f64("finish", "blue_shift"),
+        core_white: s.get_f64("finish", "core_white"),
+    })
+}
+
+pub struct StackTable {
+    pub subs: PathBuf,
+    pub cal: Calibration,
+    pub sub_glob: String,
+    pub framing: Framing,
+    pub keep_fwhm: f64,
+    pub keep_round: f64,
+    pub keep_bkg: f64,
+    pub keep_stars: f64,
+    pub mosaic: bool,
+    pub mosaic_crop: String,
+    pub focal: f64,
+    pub pixel: f64,
+    pub cpu: bool,
+}
+
+fn lights_survey(subs: &Path, glob: &str) -> Result<Survey> {
+    if !subs.is_dir() {
+        return Err(StageError::new(format!(
+            "subs directory not found: {}",
+            subs.display()
+        )));
+    }
+    let (files, _) = select_subs(subs, glob);
+    if files.is_empty() {
+        return Err(StageError::new(format!(
+            "no FITS files (*.fit, *.fits, *.fts) in {}",
+            subs.display()
+        )));
+    }
+    darks::survey(&files)
+}
+
+pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable> {
+    let subs_s = s.get_str("target", "subs").ok_or_else(|| {
+        StageError::new(
+            "the stack stage needs --subs and --dark (or --dark-library / --no-dark), or [target] subs and dark in darkroom.toml",
+        )
+    })?;
+    let dark_s = s.get_str("target", "dark").ok_or_else(|| {
+        StageError::new(
+            "the stack stage needs --subs and --dark (or --dark-library / --no-dark), or [target] subs and dark in darkroom.toml",
+        )
+    })?;
+    let subs = resolve_path(&expand_str(subs_s));
+    let glob = s.camera_meta.sub_glob.clone();
+    let mut sv: Option<Survey> = None;
+
+    let dark: Option<PathBuf> = if dark_s == "none" {
+        println!("dark: none (stacking without dark subtraction)");
+        None
+    } else if dark_s == "auto" {
+        let lib_s = s.get_str("target", "dark_library").ok_or_else(|| {
+            StageError::new(
+                "dark = \"auto\" needs a dark library: set [target] dark_library or pass --dark-library DIR",
+            )
+        })?;
+        let survey = lights_survey(&subs, &glob)?;
+        if survey.exposures.len() > 1 {
+            return Err(StageError::new(
+                "the subs have more than one exposure time; stack them separately or give one master dark with --dark",
+            ));
+        }
+        let picked = darks::select_dark(
+            &expand_str(lib_s),
+            &s.camera_meta,
+            survey.exposure(),
+            survey.gain(),
+            survey.temp_median,
+            Some(&survey),
+            |m| println!("{m}"),
+        )?;
+        sv = Some(survey);
+        Some(resolve_path(&picked))
+    } else {
+        Some(resolve_path(&expand_str(dark_s)))
+    };
+
+    let bias_opt = s
+        .get_str("target", "bias")
+        .filter(|&v| v != "none")
+        .map(|v| resolve_path(&expand_str(v)));
+    let flats_opt = s
+        .get_str("target", "flats")
+        .filter(|&v| v != "none")
+        .map(|v| resolve_path(&expand_str(v)));
+
+    let cal = if dark.is_some() || bias_opt.is_some() || flats_opt.is_some() {
+        if sv.is_none() && subs.is_dir() {
+            match lights_survey(&subs, &glob) {
+                Ok(survey) => sv = Some(survey),
+                Err(e) => println!("WARNING: cannot check calibration frames against lights: {e}"),
+            }
+        }
+        calib::prepare(
+            work,
+            sv.as_ref(),
+            dark.as_deref(),
+            bias_opt.as_deref(),
+            flats_opt.as_deref(),
+            dark_s == "auto",
+            |m| println!("{m}"),
+        )?
+    } else {
+        Calibration::default()
+    };
+
+    let mosaic_on = s.get_bool("stack", "mosaic");
+    let framing_s = s.get_str("stack", "framing").unwrap_or("min");
+    let framing = if mosaic_on {
+        Framing::Max
+    } else {
+        Framing::parse(framing_s).unwrap_or(Framing::Min)
+    };
+
+    Ok(StackTable {
+        subs,
+        cal,
+        sub_glob: glob,
+        framing,
+        keep_fwhm: s.get_f64("stack", "keep_fwhm"),
+        keep_round: s.get_f64("stack", "keep_round"),
+        keep_bkg: s.get_f64("stack", "keep_bkg"),
+        keep_stars: s.get_f64("stack", "keep_stars"),
+        mosaic: mosaic_on,
+        mosaic_crop: s.get_str("stack", "mosaic_crop").unwrap_or("rotate").to_string(),
+        focal: s.get_f64("color", "focal"),
+        pixel: s.get_f64("color", "pixel"),
+        cpu: s.get_bool("stack", "cpu"),
+    })
+}
+
+// ---------------------------------------------------------------- stage runners
+
+pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Result<()> {
+    let work = resolve_path(work);
+    fs::create_dir_all(&work)?;
+    if !table.subs.is_dir() {
+        return Err(StageError::new(format!(
+            "subs directory not found: {}",
+            table.subs.display()
+        )));
+    }
+    let (sub_files, matched) = select_subs(&table.subs, &table.sub_glob);
+    if sub_files.is_empty() {
+        return Err(StageError::new(format!(
+            "no FITS files (*.fit, *.fits, *.fts) in {}",
+            table.subs.display()
+        )));
+    }
+    if !matched {
+        println!(
+            "stack: no file in {} matches {}; stacking every FITS file there ({})",
+            table.subs.display(),
+            table.sub_glob,
+            sub_files.len()
+        );
+    }
+
+    if !table.mosaic {
+        if let Some(sp) = mosaic::detect(&sub_files, table.focal, table.pixel) {
+            if sp.is_mosaic {
+                println!(
+                    "WARNING: these subs look like a mosaic ({}), but [stack] mosaic is off; consider --mosaic",
+                    sp.describe()
+                );
+            }
+        }
+    }
+
+    let stacked = work.join(format!("{out_stem}.fit"));
+    let mut slog = StageLog::create(&work, "stack")?;
+    let cfg = StackConfig {
+        subs: sub_files,
+        out: stacked.clone(),
+        dark: table.cal.dark.clone(),
+        bias: table.cal.bias.clone(),
+        flat: table.cal.flats.clone(),
+        bayer_override: None,
+        framing: table.framing,
+        interp: Interp::Bicubic,
+        keep_fwhm: table.keep_fwhm,
+        keep_round: table.keep_round,
+        keep_bkg: table.keep_bkg,
+        keep_stars: table.keep_stars,
+        sigma_low: 3.0,
+        sigma_high: 3.0,
+        cc_sigma: 3.0,
+        force_cpu: table.cpu,
+        ram_budget_bytes: stack_ram_budget(),
+        mosaic: table.mosaic,
+        focal: table.focal,
+        pixel: table.pixel,
+    };
+    let summary = run_stack(&cfg, |m| slog.log(m))?;
+    slog.log(&format!(
+        "stack: {} frames stacked of {} ({}x{}, {}, {:.1}s)",
+        summary.stacked,
+        summary.total_subs,
+        summary.width,
+        summary.height,
+        summary.backend,
+        summary.total_secs
+    ));
+    if table.mosaic && table.mosaic_crop != "none" {
+        let full = work.join(format!("{out_stem}_full.fit"));
+        mosaic::crop_to_data(&stacked, &full, &table.mosaic_crop, |m| slog.log(m))?;
+    }
+    check_outputs(&[stacked], &slog.path)
+}
+
+pub fn run_stage_bge(work: &Path, s: &Settings) -> Result<()> {
+    let work = resolve_path(work);
+    let src = require_file(&work.join(STACK_FILE), "stack (run `darkroom stack` first)")?;
+    let dst = work.join(BGE_FILE);
+    let bg_dst = work.join(BGE_BG_FILE);
+    let mut slog = StageLog::create(&work, "bge")?;
+    run_bge(
+        &src,
+        &dst,
+        &bg_dst,
+        s.get_f64("bge", "smoothing"),
+        s.get_bool("bge", "cpu"),
+        |m| slog.log(m),
+    )?;
+    check_outputs(&[dst, bg_dst], &slog.path)
+}
+
+pub fn run_stage_color(work: &Path, s: &Settings) -> Result<()> {
+    let work = resolve_path(work);
+    let src = require_file(
+        &work.join(BGE_FILE),
+        "background-extracted image (run `darkroom bge` first)",
+    )?;
+    let dst = work.join(SPCC_FILE);
+    let mut slog = StageLog::create(&work, "color")?;
+    let cp = ColorParams {
+        sensor: s.get_str("color", "sensor").unwrap_or("Sony IMX585").to_string(),
+        filter: s.get_str("color", "filter").unwrap_or("UV/IR Block").to_string(),
+        focal: s.get_f64("color", "focal"),
+        pixel: s.get_f64("color", "pixel"),
+        whiteref: s
+            .get_str("color", "whiteref")
+            .unwrap_or("Average Spiral Galaxy")
+            .to_string(),
+        narrowband: s.get_str("color", "narrowband").unwrap_or("none").to_string(),
+    };
+    run_color(&src, &dst, &cp, |m| slog.log(m))?;
+    check_outputs(&[dst], &slog.path)
+}
+
+pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
+    let work = resolve_path(work);
+    let src = require_file(
+        &work.join(SPCC_FILE),
+        "colour-calibrated image (run `darkroom color` first)",
+    )?;
+    let dst = work.join(DENOISED_FILE);
+    let sky_dst = work.join(DENOISED_SKY_FILE);
+    let sky_str = s.get_f64("denoise", "sky_strength");
+    let sky = if sky_str > 0.0 {
+        Some((sky_dst.as_path(), sky_str))
+    } else {
+        None
+    };
+    let mut slog = StageLog::create(&work, "denoise")?;
+    run_denoise(
+        &src,
+        &dst,
+        s.get_f64("denoise", "strength"),
+        s.get_bool("denoise", "cpu"),
+        sky,
+        |m| slog.log(m),
+    )?;
+    let mut outs = vec![dst];
+    if sky.is_some() {
+        outs.push(sky_dst);
+    }
+    check_outputs(&outs, &slog.path)
+}
+
+pub fn run_stage_deconv(work: &Path, s: &Settings) -> Result<()> {
+    let work = resolve_path(work);
+    let strength = s.get_f64("deconv", "strength");
+    if !(strength > 0.0) {
+        return Err(StageError::new(
+            "deconvolution is off ([deconv] strength = 0); set [deconv] strength or pass --strength",
+        ));
+    }
+    let src = require_file(
+        &work.join(DENOISED_FILE),
+        "denoised image (run `darkroom denoise` first)",
+    )?;
+    let dst = work.join(DECONVOLVED_FILE);
+    let sky_src = work.join(DENOISED_SKY_FILE);
+    let sky_dst = work.join(DECONVOLVED_SKY_FILE);
+    let sky = if sky_on(s) {
+        require_file(&sky_src, "denoised sky version (run `darkroom denoise` first)")?;
+        Some((sky_src.as_path(), sky_dst.as_path()))
+    } else {
+        None
+    };
+    let mut slog = StageLog::create(&work, "deconv")?;
+    run_deconv(
+        &src,
+        &dst,
+        strength,
+        s.get_auto_num("deconv", "psf").as_num(),
+        s.get_bool("deconv", "cpu"),
+        sky,
+        |m| slog.log(m),
+    )?;
+    let mut outs = vec![dst];
+    if sky.is_some() {
+        outs.push(sky_dst);
+    }
+    check_outputs(&outs, &slog.path)
+}
+
+pub fn run_stage_stretch(work: &Path, s: &Settings) -> Result<()> {
+    let work = resolve_path(work);
+    let src_name = stretch_source(s);
+    let src = require_file(&work.join(src_name), "input FITS for stretch")?;
+    let sky_path = match stretch_sky_source(s) {
+        Some(sn) => Some(require_file(&work.join(sn), "sky input FITS for stretch")?),
+        None => None,
+    };
+    let sp = StretchParams {
+        asinh: s.get_f64("stretch", "asinh"),
+        shadows: s.get_f64("stretch", "shadows"),
+        target_bg: s.get_f64("stretch", "target_bg"),
+        sat: s.get_f64("stretch", "sat"),
+        method: s.get_str("stretch", "method").unwrap_or("asinh").to_string(),
+        ghs_d: s.get_f64("stretch", "ghs_d"),
+        ghs_b: s.get_f64("stretch", "ghs_b"),
+        ghs_hp: s.get_f64("stretch", "ghs_hp"),
+        ghs_sp: s.get_auto_num("stretch", "ghs_sp"),
+        balance: s.get_str("stretch", "balance").unwrap_or("1,1,1").to_string(),
+    };
+    let mut slog = StageLog::create(&work, "stretch")?;
+    run_stretch(&src, &work, sky_path.as_deref(), &sp, |m| slog.log(m))?;
+    check_outputs(&[work.join(STRETCHED_FIT), work.join(STRETCHED_TIF)], &slog.path)
+}
+
+pub fn run_stage_starnet(work: &Path, s: &Settings) -> Result<()> {
+    starnet::run_starnet(work, s.get_str("starnet", "dir"))
+}
+
+pub fn run_stage_finish(work: &Path, s: &Settings, out_base: &str) -> Result<()> {
+    let work = resolve_path(work);
+    let fp = finish_params_from_settings(s)?;
+    let orig = require_file(
+        &work.join(STRETCHED_TIF),
+        "stretched TIFF (run `darkroom stretch` first)",
+    )?;
+    let sl = if fp.stars != "keep" {
+        Some(require_file(
+            &work.join(STARLESS_FILE),
+            "starless TIFF (run `darkroom starnet` first)",
+        )?)
+    } else {
+        None
+    };
+    let mut slog = StageLog::create(&work, "finish")?;
+    run_finish(&orig, sl.as_deref(), &work.join(out_base), &fp, |m| slog.log(m))?;
+    check_outputs(
+        &[
+            work.join(format!("{out_base}.tif")),
+            work.join(format!("{out_base}.jpg")),
+        ],
+        &slog.path,
+    )
+}
+
+// ---------------------------------------------------------------- skip logic & params
+
+fn params_file(work: &Path, stage: &str) -> Result<PathBuf> {
+    Ok(logs_dir(work)?.join(format!("{stage}.params.json")))
+}
+
+pub fn forget_params(work: &Path, stage: &str) {
+    if let Ok(p) = params_file(work, stage) {
+        let _ = fs::remove_file(p);
+    }
+}
+
+pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Result<()> {
+    let p = params_file(work, stage)?;
+    let rec = serde_json::json!({
+        "stage": stage,
+        "darkroom": env!("CARGO_PKG_VERSION"),
+        "algorithm": algorithm_version(stage),
+        "params": params,
+    });
+    write_bytes_atomic(
+        &p,
+        (serde_json::to_string_pretty(&rec).unwrap() + "\n").as_bytes(),
+    )
+}
+
+pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> serde_json::Value {
+    match stage {
+        "stack" => {
+            let t = table.expect("stack table required");
+            let mut m = serde_json::Map::new();
+            m.insert("subs".into(), serde_json::json!(t.subs.display().to_string()));
+            if t.subs.is_dir() {
+                let (files, _) = select_subs(&t.subs, &t.sub_glob);
+                m.insert("subs_count".into(), serde_json::json!(files.len()));
+                m.insert("subs_digest".into(), serde_json::json!(selection_digest(&files)));
+            }
+            m.insert(
+                "dark".into(),
+                serde_json::json!(t
+                    .cal
+                    .dark
+                    .as_ref()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_else(|| "none".into())),
+            );
+            if let Some(ref b) = t.cal.bias {
+                m.insert("bias".into(), serde_json::json!(b.display().to_string()));
+            }
+            if let Some(ref f) = t.cal.flats {
+                m.insert("flats".into(), serde_json::json!(f.display().to_string()));
+            }
+            m.insert("framing".into(), serde_json::json!(format!("{:?}", t.framing).to_lowercase()));
+            m.insert("keep_fwhm".into(), serde_json::json!(t.keep_fwhm));
+            m.insert("keep_round".into(), serde_json::json!(t.keep_round));
+            if t.keep_bkg < 100.0 {
+                m.insert("keep_bkg".into(), serde_json::json!(t.keep_bkg));
+            }
+            if t.keep_stars < 100.0 {
+                m.insert("keep_stars".into(), serde_json::json!(t.keep_stars));
+            }
+            if t.mosaic {
+                m.insert("mosaic".into(), serde_json::json!(true));
+                m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
+                m.insert("focal".into(), serde_json::json!(t.focal));
+                m.insert("pixel".into(), serde_json::json!(t.pixel));
+            }
+            serde_json::Value::Object(m)
+        }
+        "bge" => serde_json::json!({
+            "smoothing": s.get_f64("bge", "smoothing"),
+        }),
+        "color" => {
+            let mut m = serde_json::Map::new();
+            for k in ["sensor", "filter", "catalog", "whiteref"] {
+                m.insert(k.into(), serde_json::json!(s.get_str("color", k).unwrap_or("")));
+            }
+            m.insert("focal".into(), serde_json::json!(s.get_f64("color", "focal")));
+            m.insert("pixel".into(), serde_json::json!(s.get_f64("color", "pixel")));
+            if let Some(nb) = s.get_str("color", "narrowband") {
+                if nb != "none" {
+                    m.insert("narrowband".into(), serde_json::json!(nb));
+                }
+            }
+            serde_json::Value::Object(m)
+        }
+        "denoise" => {
+            let mut m = serde_json::Map::new();
+            m.insert("strength".into(), serde_json::json!(s.get_f64("denoise", "strength")));
+            m.insert("cpu".into(), serde_json::json!(s.get_bool("denoise", "cpu")));
+            if sky_on(s) {
+                m.insert("sky_strength".into(), serde_json::json!(s.get_f64("denoise", "sky_strength")));
+            }
+            serde_json::Value::Object(m)
+        }
+        "deconv" => {
+            let mut m = serde_json::Map::new();
+            m.insert("strength".into(), serde_json::json!(s.get_f64("deconv", "strength")));
+            m.insert(
+                "psf".into(),
+                match s.get_auto_num("deconv", "psf") {
+                    config::AutoNum::Auto => serde_json::json!("auto"),
+                    config::AutoNum::Num(v) => serde_json::json!(v),
+                },
+            );
+            m.insert("cpu".into(), serde_json::json!(s.get_bool("deconv", "cpu")));
+            if sky_on(s) {
+                m.insert("sky_strength".into(), serde_json::json!(s.get_f64("denoise", "sky_strength")));
+            }
+            serde_json::Value::Object(m)
+        }
+        "stretch" => {
+            let method = s.get_str("stretch", "method").unwrap_or("asinh");
+            let mut m = serde_json::Map::new();
+            m.insert("shadows".into(), serde_json::json!(s.get_f64("stretch", "shadows")));
+            m.insert("target_bg".into(), serde_json::json!(s.get_f64("stretch", "target_bg")));
+            m.insert("sat".into(), serde_json::json!(s.get_f64("stretch", "sat")));
+            if method == "asinh" {
+                m.insert("asinh".into(), serde_json::json!(s.get_f64("stretch", "asinh")));
+            } else {
+                m.insert("method".into(), serde_json::json!(method));
+                m.insert("ghs_d".into(), serde_json::json!(s.get_f64("stretch", "ghs_d")));
+                m.insert("ghs_b".into(), serde_json::json!(s.get_f64("stretch", "ghs_b")));
+                m.insert("ghs_hp".into(), serde_json::json!(s.get_f64("stretch", "ghs_hp")));
+                m.insert(
+                    "ghs_sp".into(),
+                    match s.get_auto_num("stretch", "ghs_sp") {
+                        config::AutoNum::Auto => serde_json::json!("auto"),
+                        config::AutoNum::Num(v) => serde_json::json!(v),
+                    },
+                );
+            }
+            if let Ok(bal) = parse_balance(s.get_str("stretch", "balance").unwrap_or("1,1,1")) {
+                if bal != [1.0, 1.0, 1.0] {
+                    m.insert("balance".into(), serde_json::json!(bal));
+                }
+            }
+            if deconv_on(s) {
+                m.insert("input".into(), serde_json::json!(DECONVOLVED_FILE));
+            }
+            if sky_on(s) {
+                m.insert("sky_strength".into(), serde_json::json!(s.get_f64("denoise", "sky_strength")));
+                m.insert("sky_input".into(), serde_json::json!(stretch_sky_source(s)));
+            }
+            serde_json::Value::Object(m)
+        }
+        "starnet" => starnet_params(s),
+        "finish" => serde_json::json!({
+            "gamma": s.get_f64("finish", "gamma"),
+            "star_strength": s.get_f64("finish", "star_strength"),
+            "mid": s.get_f64("finish", "mid"),
+            "sat": s.get_f64("finish", "sat"),
+            "yb": s.get_f64("finish", "yb"),
+            "core": s.get_f64("finish", "core"),
+            "sharpen": s.get_f64("finish", "sharpen"),
+            "sharpen_radius": s.get_f64("finish", "sharpen_radius"),
+            "black": s.get_f64("finish", "black"),
+            "erode": s.get_i64("finish", "erode"),
+            "neutral": s.get_bool("finish", "neutral"),
+            "crop": s.get_str("finish", "crop").unwrap_or("none"),
+            "crop_center": s.get_str("finish", "crop_center"),
+            "crop_scale": s.get_f64("finish", "crop_scale"),
+            "stars": s.get_str("finish", "stars").unwrap_or("reduce"),
+            "blue_shift": s.get_f64("finish", "blue_shift"),
+            "core_white": s.get_f64("finish", "core_white"),
+        }),
+        _ => serde_json::json!({}),
+    }
+}
+
+fn stage_outputs(work: &Path, stage: &str, s: &Settings) -> Vec<PathBuf> {
+    let mut names: Vec<&str> = match stage {
+        "stack" => vec![STACK_FILE],
+        "bge" => vec![BGE_FILE, BGE_BG_FILE],
+        "color" => vec![SPCC_FILE],
+        "denoise" => vec![DENOISED_FILE],
+        "deconv" => vec![DECONVOLVED_FILE],
+        "stretch" => vec![STRETCHED_FIT, STRETCHED_TIF],
+        "starnet" => vec![STARLESS_FILE],
+        "finish" => vec!["final.tif", "final.jpg"],
+        _ => vec![],
+    };
+    if sky_on(s) {
+        if stage == "denoise" {
+            names.push(DENOISED_SKY_FILE);
+        } else if stage == "deconv" {
+            names.push(DECONVOLVED_SKY_FILE);
+        }
+    }
+    names.into_iter().map(|n| work.join(n)).collect()
+}
+
+fn stage_inputs(work: &Path, stage: &str, s: &Settings, table: Option<&StackTable>) -> Vec<PathBuf> {
+    match stage {
+        "stack" => {
+            let Some(t) = table else { return vec![] };
+            let mut v = if t.subs.is_dir() {
+                select_subs(&t.subs, &t.sub_glob).0
+            } else {
+                vec![]
+            };
+            if let Some(ref d) = t.cal.dark { v.push(d.clone()); }
+            if let Some(ref b) = t.cal.bias { v.push(b.clone()); }
+            if let Some(ref f) = t.cal.flats { v.push(f.clone()); }
+            v
+        }
+        "bge" => vec![work.join(STACK_FILE)],
+        "color" => vec![work.join(BGE_FILE)],
+        "denoise" => vec![work.join(SPCC_FILE)],
+        "deconv" => {
+            let mut v = vec![work.join(DENOISED_FILE)];
+            if sky_on(s) { v.push(work.join(DENOISED_SKY_FILE)); }
+            v
+        }
+        "stretch" => {
+            let mut v = vec![work.join(stretch_source(s))];
+            if let Some(sn) = stretch_sky_source(s) { v.push(work.join(sn)); }
+            v
+        }
+        "starnet" => vec![work.join(STRETCHED_TIF)],
+        "finish" => {
+            let mut v = vec![work.join(STRETCHED_TIF)];
+            if starnet_needed(s) { v.push(work.join(STARLESS_FILE)); }
+            v
+        }
+        _ => vec![],
+    }
+}
+
+fn mtime(p: &Path) -> Option<SystemTime> {
+    fs::metadata(p).ok()?.modified().ok()
+}
+
+pub fn up_to_date(
+    work: &Path,
+    stage: &str,
+    s: &Settings,
+    table: Option<&StackTable>,
+    params: &serde_json::Value,
+) -> (bool, String) {
+    let outs = stage_outputs(work, stage, s);
+    for o in &outs {
+        if !o.is_file() {
+            return (
+                false,
+                format!("{} does not exist", o.file_name().unwrap_or_default().to_string_lossy()),
+            );
+        }
+    }
+    let rec_path = match params_file(work, stage) {
+        Ok(p) => p,
+        Err(_) => return (false, "no record of previous run".into()),
+    };
+    let Ok(text) = fs::read_to_string(&rec_path) else {
+        return (false, "no record of the parameters of its last run".into());
+    };
+    let Ok(rec) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return (false, "unreadable parameter record".into());
+    };
+    let was_alg = rec.get("algorithm").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
+    let now_alg = algorithm_version(stage);
+    if was_alg != now_alg {
+        return (
+            false,
+            format!("darkroom's {stage} algorithm changed (version {was_alg} -> {now_alg})"),
+        );
+    }
+    if rec.get("params") != Some(params) {
+        return (false, "parameters changed".into());
+    }
+    let ins = stage_inputs(work, stage, s, table);
+    let oldest_out = outs.iter().filter_map(|p| mtime(p)).min();
+    for inp in &ins {
+        if !inp.exists() {
+            if stage == "stack" {
+                return (true, format!("inputs not available ({})", inp.display()));
+            }
+            return (
+                false,
+                format!("input {} does not exist", inp.file_name().unwrap_or_default().to_string_lossy()),
+            );
+        }
+        if let (Some(im), Some(om)) = (mtime(inp), oldest_out) {
+            if im > om {
+                return (
+                    false,
+                    format!("{} is newer than output", inp.file_name().unwrap_or_default().to_string_lossy()),
+                );
+            }
+        }
+    }
+    (true, String::new())
+}
+
+// ---------------------------------------------------------------- run & init
+
+pub fn run_pipeline(
+    work: &Path,
+    s: &Settings,
+    from: &str,
+    to: &str,
+    force: bool,
+    from_explicit: bool,
+) -> Result<()> {
+    let work = resolve_path(work);
+    fs::create_dir_all(&work)?;
+    let i = STAGES
+        .iter()
+        .position(|&x| x == from)
+        .ok_or_else(|| StageError::new(format!("unknown stage {from:?}")))?;
+    let j = STAGES
+        .iter()
+        .position(|&x| x == to)
+        .ok_or_else(|| StageError::new(format!("unknown stage {to:?}")))?;
+    if i > j {
+        return Err(StageError::new(format!("--from {from} comes after --to {to}")));
+    }
+    let todo = &STAGES[i..=j];
+    let force_all = force || from_explicit;
+    let table = if todo.contains(&"stack") {
+        Some(build_stack_table(s, Some(&work))?)
+    } else {
+        None
+    };
+
+    let mut timings: Vec<(&str, f64)> = Vec::new();
+    let mut ran_any = false;
+    let mut starnet_checked = false;
+    let use_starnet = starnet_needed(s);
+
+    for (idx, &stage) in todo.iter().enumerate() {
+        if stage == "starnet" && !use_starnet {
+            println!("-- starnet: not needed ([finish] stars = \"keep\")");
+            continue;
+        }
+        if stage == "deconv" && !deconv_on(s) {
+            println!("-- deconv: off ([deconv] strength = 0)");
+            continue;
+        }
+        let params = stage_params(stage, s, table.as_ref());
+        let forced = force_all || ran_any;
+        if !forced {
+            let (ok, why) = up_to_date(&work, stage, s, table.as_ref(), &params);
+            if ok {
+                println!(
+                    "-- {stage}: up to date, skipped{}",
+                    if why.is_empty() { String::new() } else { format!(" ({why})") }
+                );
+                continue;
+            }
+            println!("-- {stage}: has to run ({why})");
+        }
+        if use_starnet && todo[idx..].contains(&"starnet") && !starnet_checked {
+            let d = starnet::resolve_starnet_dir(s.get_str("starnet", "dir"))?;
+            if let Some(b) = starnet::detect(&d) {
+                starnet::require_runnable(&b)?;
+            }
+            starnet_checked = true;
+        }
+        forget_params(&work, stage);
+        println!("== {stage}");
+        let t0 = Instant::now();
+        match stage {
+            "stack" => run_stage_stack(&work, table.as_ref().unwrap(), "stack")?,
+            "bge" => run_stage_bge(&work, s)?,
+            "color" => run_stage_color(&work, s)?,
+            "denoise" => run_stage_denoise(&work, s)?,
+            "deconv" => run_stage_deconv(&work, s)?,
+            "stretch" => run_stage_stretch(&work, s)?,
+            "starnet" => run_stage_starnet(&work, s)?,
+            "finish" => run_stage_finish(&work, s, FINAL_BASE)?,
+            _ => unreachable!(),
+        }
+        let dt = t0.elapsed().as_secs_f64();
+        println!("== {stage} done in {dt:.1}s");
+        record_params(&work, stage, &params)?;
+        timings.push((stage, dt));
+        ran_any = true;
+    }
+
+    if !timings.is_empty() {
+        let total: f64 = timings.iter().map(|(_, t)| *t).sum();
+        let parts: Vec<String> = timings
+            .iter()
+            .map(|(k, v)| format!("{k} {v:.1}s"))
+            .collect();
+        println!("timings: {}, total {total:.1}s", parts.join(", "));
+    } else {
+        println!("nothing to do: every stage is up to date");
+    }
+    Ok(())
+}
+
+pub struct InitArgs {
+    pub work: PathBuf,
+    pub subs: PathBuf,
+    pub dark: Option<PathBuf>,
+    pub dark_library: Option<PathBuf>,
+    pub no_dark: bool,
+    pub bias: Option<PathBuf>,
+    pub flats: Option<PathBuf>,
+    pub camera: Option<String>,
+    pub look: String,
+    pub name: Option<String>,
+    pub force: bool,
+}
+
+pub fn run_init(a: &InitArgs) -> Result<()> {
+    let work = resolve_path(&a.work);
+    let dest = work.join(CONFIG_NAME);
+    if dest.exists() && !a.force {
+        return Err(StageError::new(format!(
+            "{} already exists; pass --force to overwrite it",
+            dest.display()
+        )));
+    }
+    let subs = resolve_path(&a.subs);
+    if !subs.is_dir() {
+        return Err(StageError::new(format!(
+            "subs directory not found: {}",
+            subs.display()
+        )));
+    }
+    let every = darks::list_subs(&subs, "*.fit");
+    if every.is_empty() {
+        return Err(StageError::new(format!(
+            "no FITS files (*.fit, *.fits, *.fts) in {}",
+            subs.display()
+        )));
+    }
+
+    let mut notes = Vec::new();
+    let (camera, how) = if let Some(ref c) = a.camera {
+        (Some(c.clone()), "given")
+    } else {
+        let mut presets = BTreeMap::new();
+        for name in camera_preset_names() {
+            if let Ok((_, meta, _, _)) = load_camera(name, None) {
+                presets.insert(name.to_string(), meta);
+            }
+        }
+        let det = darks::detect_camera(&every[0], &presets)?;
+        if det.is_none() {
+            notes.push("no camera preset matches these subs; using built-in defaults".to_string());
+        }
+        (det, "detected from the FITS header")
+    };
+
+    let preset_arg = |name: &str| -> String {
+        if is_preset_path(name) {
+            resolve_path(&expand_str(name)).display().to_string()
+        } else {
+            name.to_string()
+        }
+    };
+
+    let mut base_ov = HashMap::new();
+    if let Some(ref c) = camera {
+        base_ov.insert(("target".into(), "camera".into()), Val::Str(preset_arg(c)));
+    }
+    base_ov.insert(("target".into(), "look".into()), Val::Str(preset_arg(&a.look)));
+    let base = resolve(&work, None, &base_ov, false)?;
+    let meta = &base.camera_meta;
+
+    let (files, matched) = select_subs(&subs, &meta.sub_glob);
+    if !matched {
+        notes.push(format!(
+            "no file in subs matches {}; using every FITS file",
+            meta.sub_glob
+        ));
+    }
+    let sv = darks::survey(&files)?;
+
+    let mut explicit: HashMap<(String, String), Val> = HashMap::new();
+    let target_name = a.name.clone().or_else(|| sv.object.clone());
+    if let Some(ref n) = target_name {
+        explicit.insert(("target".into(), "name".into()), Val::Str(n.clone()));
+    }
+    explicit.insert(("target".into(), "subs".into()), Val::Str(subs.display().to_string()));
+    if a.no_dark {
+        explicit.insert(("target".into(), "dark".into()), Val::Str("none".into()));
+    } else if let Some(ref d) = a.dark {
+        explicit.insert(("target".into(), "dark".into()), Val::Str(resolve_path(d).display().to_string()));
+    } else if let Some(ref lib) = a.dark_library {
+        explicit.insert(("target".into(), "dark".into()), Val::Str("auto".into()));
+        explicit.insert(
+            ("target".into(), "dark_library".into()),
+            Val::Str(resolve_path(lib).display().to_string()),
+        );
+    } else {
+        explicit.insert(("target".into(), "dark".into()), Val::Str("auto".into()));
+        notes.push("no dark given: set [target] dark_library or dark before stacking".into());
+    }
+    if let Some(ref b) = a.bias {
+        explicit.insert(("target".into(), "bias".into()), Val::Str(resolve_path(b).display().to_string()));
+    }
+    if let Some(ref f) = a.flats {
+        explicit.insert(("target".into(), "flats".into()), Val::Str(resolve_path(f).display().to_string()));
+    }
+    for (k, v) in base_ov {
+        explicit.insert(k, v);
+    }
+
+    if sv.filters.len() == 1 {
+        if let Some(spcc_filt) = meta.filters.get(&sv.filters[0]) {
+            explicit.insert(("color".into(), "filter".into()), Val::Str(spcc_filt.clone()));
+        }
+    }
+    if let Some(foc) = sv.focal {
+        explicit.insert(("color".into(), "focal".into()), Val::Float((foc * 10.0).round() / 10.0));
+    }
+    if let Some(pix) = sv.pixel {
+        explicit.insert(("color".into(), "pixel".into()), Val::Float((pix * 100.0).round() / 100.0));
+    }
+    if let Some(sp) = mosaic::detect(
+        &files,
+        sv.focal.unwrap_or_else(|| base.get_f64("color", "focal")),
+        sv.pixel.unwrap_or_else(|| base.get_f64("color", "pixel")),
+    ) {
+        if sp.is_mosaic {
+            explicit.insert(("stack".into(), "mosaic".into()), Val::Bool(true));
+            notes.push(format!("mosaic detected ({})", sp.describe()));
+        }
+    }
+
+    let effective = resolve(&work, None, &explicit, false)?;
+    let exp_str = match (sv.exposure(), sv.total_seconds()) {
+        (Some(e), Some(tot)) => format!("{e} s each, {} in total", darks::format_duration(tot)),
+        _ => "mixed".to_string(),
+    };
+    let head = vec![
+        format!(
+            "darkroom.toml for {}, written by `darkroom init`.",
+            target_name.as_deref().unwrap_or("a new target")
+        ),
+        format!(
+            "Subs: {} x {exp_str}; filter {}; camera {}.",
+            sv.count,
+            if sv.filters.is_empty() { "?".to_string() } else { sv.filters.join(", ") },
+            camera.as_deref().unwrap_or("default")
+        ),
+    ];
+
+    fs::create_dir_all(&work)?;
+    let content = render_config(&explicit, &effective, &head);
+    write_bytes_atomic(&dest, content.as_bytes())?;
+    println!("wrote {}", dest.display());
+    println!("  target        {}", target_name.as_deref().unwrap_or("not in header"));
+    println!("  subs          {} frames", sv.count);
+    println!("  exposure      {exp_str}");
+    println!("  camera        {} ({how})", camera.as_deref().unwrap_or("no preset"));
+    println!("  look          {}", a.look);
+    for n in &notes {
+        println!("NOTE: {n}");
+    }
+    println!(
+        "next: review {}, then `darkroom run --work {}`",
+        dest.file_name().unwrap_or_default().to_string_lossy(),
+        a.work.display()
+    );
+    Ok(())
+}
+
+
+/// RAM for caching calibrated frames before the stack spills them to a scratch file next to
+/// the output: 16 GB, or DARKROOM_STACK_RAM_GB.
+fn stack_ram_budget() -> usize {
+    std::env::var("DARKROOM_STACK_RAM_GB")
+        .ok()
+        .and_then(|v| v.trim().parse::<f64>().ok())
+        .filter(|g| g.is_finite() && *g >= 0.0)
+        .map(|g| (g * 1e9) as usize)
+        .unwrap_or(16_000_000_000)
+}
+
+/// What decides the starless image: which StarNet program ran (kind and executable size and
+/// modification time, so an upgrade reruns the stage). No paths, so the record stays portable.
+fn starnet_params(s: &Settings) -> serde_json::Value {
+    let Some(b) = starnet::resolve_starnet_dir(s.get_str("starnet", "dir"))
+        .ok()
+        .and_then(|d| starnet::detect(&d))
+    else {
+        return serde_json::json!({ "program": "not found" });
+    };
+    let (size, mtime) = std::fs::metadata(b.exe())
+        .map(|m| {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            (m.len(), t.map(|d| d.as_secs()).unwrap_or(0))
+        })
+        .unwrap_or((0, 0));
+    serde_json::json!({ "program": b.label(), "exe_size": size, "exe_mtime": mtime })
+}
