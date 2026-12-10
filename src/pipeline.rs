@@ -129,12 +129,14 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
         stars: s.get_str("finish", "stars").unwrap_or("reduce").to_string(),
         blue_shift: s.get_f64("finish", "blue_shift"),
         core_white: s.get_f64("finish", "core_white"),
+        palette: s.get_str("finish", "palette").unwrap_or("rgb").to_string(),
     })
 }
 
 pub struct StackTable {
     pub subs: PathBuf,
     pub cal: Calibration,
+    pub dark_candidates: Vec<(f64, PathBuf)>,
     pub sub_glob: String,
     pub framing: Framing,
     pub keep_fwhm: f64,
@@ -145,6 +147,8 @@ pub struct StackTable {
     pub mosaic_crop: String,
     pub focal: f64,
     pub pixel: f64,
+    pub drizzle: usize,
+    pub pixfrac: f32,
     pub cpu: bool,
 }
 
@@ -247,9 +251,34 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable
         Framing::parse(framing_s).unwrap_or(Framing::Min)
     };
 
+    let dark_candidates = if dark_s == "auto" {
+        if let Some(lib_s) = s.get_str("target", "dark_library") {
+            let lib = resolve_path(&expand_str(lib_s));
+            if let Ok(cands) = darks::select_dark_candidates(
+                &lib,
+                &s.camera_meta,
+                sv.as_ref().and_then(|x| x.exposure()),
+                sv.as_ref().and_then(|x| x.gain()),
+                sv.as_ref(),
+            ) {
+                cands
+                    .into_iter()
+                    .filter_map(|d| d.temp.map(|t| (t, resolve_path(&d.path))))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     Ok(StackTable {
         subs,
         cal,
+        dark_candidates,
         sub_glob: glob,
         framing,
         keep_fwhm: s.get_f64("stack", "keep_fwhm"),
@@ -260,6 +289,8 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable
         mosaic_crop: s.get_str("stack", "mosaic_crop").unwrap_or("rotate").to_string(),
         focal: s.get_f64("color", "focal"),
         pixel: s.get_f64("color", "pixel"),
+        drizzle: s.get_i64("stack", "drizzle").max(1) as usize,
+        pixfrac: s.get_f64("stack", "pixfrac") as f32,
         cpu: s.get_bool("stack", "cpu"),
     })
 }
@@ -308,6 +339,7 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         subs: sub_files,
         out: stacked.clone(),
         dark: table.cal.dark.clone(),
+        dark_candidates: table.dark_candidates.clone(),
         bias: table.cal.bias.clone(),
         flat: table.cal.flats.clone(),
         bayer_override: None,
@@ -326,6 +358,8 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         mosaic: table.mosaic,
         focal: table.focal,
         pixel: table.pixel,
+        drizzle: table.drizzle,
+        pixfrac: table.pixfrac,
     };
     let summary = run_stack(&cfg, |m| slog.log(m))?;
     slog.log(&format!(
@@ -369,11 +403,19 @@ pub fn run_stage_color(work: &Path, s: &Settings) -> Result<()> {
     )?;
     let dst = work.join(SPCC_FILE);
     let mut slog = StageLog::create(&work, "color")?;
+    // Honour DRIZZLE scale recorded by `stack --drizzle 2` so plate solving uses the
+    // effective upsampled pixel size (pixel / drizzle) automatically.
+    let drizzle_scale = crate::fits::read_header(&src)
+        .ok()
+        .and_then(|h| h.get_f64("DRIZZLE"))
+        .filter(|&d| d.is_finite() && d >= 1.0)
+        .unwrap_or(1.0);
+    let eff_pixel = s.get_f64("color", "pixel") / drizzle_scale;
     let cp = ColorParams {
         sensor: s.get_str("color", "sensor").unwrap_or("Sony IMX585").to_string(),
         filter: s.get_str("color", "filter").unwrap_or("UV/IR Block").to_string(),
         focal: s.get_f64("color", "focal"),
-        pixel: s.get_f64("color", "pixel"),
+        pixel: eff_pixel,
         whiteref: s
             .get_str("color", "whiteref")
             .unwrap_or("Average Spiral Galaxy")
@@ -403,6 +445,7 @@ pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
         &src,
         &dst,
         s.get_f64("denoise", "strength"),
+        s.get_i64("denoise", "stride") as usize,
         s.get_bool("denoise", "cpu"),
         sky,
         |m| slog.log(m),
@@ -573,6 +616,22 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
                 m.insert("focal".into(), serde_json::json!(t.focal));
                 m.insert("pixel".into(), serde_json::json!(t.pixel));
+                // Mosaics now match panels by offset only and feather frame edges, so a
+                // mosaic stacked before that change has to be stacked again.
+                m.insert("mosaic_blend".into(), serde_json::json!("offset-feather64"));
+            }
+            if t.dark_candidates.len() > 1 {
+                // Per-sub dark matching: the darks in use, by temperature.
+                let darks: Vec<String> = t
+                    .dark_candidates
+                    .iter()
+                    .map(|(tc, p)| format!("{tc:.1}C {}", p.display()))
+                    .collect();
+                m.insert("dark_per_temp".into(), serde_json::json!(darks));
+            }
+            if t.drizzle > 1 {
+                m.insert("drizzle".into(), serde_json::json!(t.drizzle));
+                m.insert("pixfrac".into(), serde_json::json!(t.pixfrac));
             }
             serde_json::Value::Object(m)
         }
@@ -596,6 +655,10 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
         "denoise" => {
             let mut m = serde_json::Map::new();
             m.insert("strength".into(), serde_json::json!(s.get_f64("denoise", "strength")));
+            let dstride = s.get_i64("denoise", "stride");
+            if dstride != 128 {
+                m.insert("stride".into(), serde_json::json!(dstride));
+            }
             m.insert("cpu".into(), serde_json::json!(s.get_bool("denoise", "cpu")));
             if sky_on(s) {
                 m.insert("sky_strength".into(), serde_json::json!(s.get_f64("denoise", "sky_strength")));
@@ -683,6 +746,11 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 let x = s.get_f64("finish", key);
                 if x != 0.0 {
                     v[key] = serde_json::json!(x);
+                }
+            }
+            if let Some(pal) = s.get_str("finish", "palette") {
+                if pal != "rgb" {
+                    v["palette"] = serde_json::json!(pal);
                 }
             }
             v

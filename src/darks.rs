@@ -66,20 +66,51 @@ pub fn matches_glob(name: &str, glob: &str) -> bool {
 }
 
 pub fn list_subs(dir: &Path, glob: &str) -> Vec<PathBuf> {
-    let Ok(rd) = fs::read_dir(dir) else {
-        return Vec::new();
+    let scan_dir = |d: &Path| -> Vec<PathBuf> {
+        let Ok(rd) = fs::read_dir(d) else {
+            return Vec::new();
+        };
+        rd.flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.is_file()
+                    && p.file_name()
+                        .and_then(|n| n.to_str())
+                        .map(|n| !n.starts_with('.') && matches_glob(n, glob))
+                        .unwrap_or(false)
+            })
+            .collect()
     };
-    let mut out: Vec<PathBuf> = rd
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| {
-            p.is_file()
-                && p.file_name()
-                    .and_then(|n| n.to_str())
-                    .map(|n| !n.starts_with('.') && matches_glob(n, glob))
-                    .unwrap_or(false)
-        })
-        .collect();
+
+    let mut out = scan_dir(dir);
+    // Multi-night / multi-panel convenience: if the top-level folder holds no matching
+    // subs, scan immediate night/panel subdirectories (skipping hidden & calibration dirs).
+    if out.is_empty() {
+        if let Ok(rd) = fs::read_dir(dir) {
+            let mut subdirs: Vec<PathBuf> = rd
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.is_dir()
+                        && p.file_name()
+                            .and_then(|n| n.to_str())
+                            .map(|n| {
+                                let low = n.to_ascii_lowercase();
+                                !n.starts_with('.')
+                                    && !matches!(
+                                        low.as_str(),
+                                        "masters" | "darks" | "dark" | "bias" | "flats" | "flat" | "darklibrary"
+                                    )
+                            })
+                            .unwrap_or(false)
+                })
+                .collect();
+            subdirs.sort();
+            for sd in subdirs {
+                out.extend(scan_dir(&sd));
+            }
+        }
+    }
     out.sort();
     out
 }
@@ -544,6 +575,52 @@ pub fn select_dark<F: FnMut(&str)>(
         ));
     }
     Ok(best.path)
+}
+
+/// Return all matching master darks in `library` (same exposure, dimensions, Bayer, gain)
+/// that carry a `CCD-TEMP` / filename temperature, keeping the newest per distinct temperature
+/// and sorted by temperature ascending. Used for per-sub temperature dark matching across
+/// multi-night sessions.
+pub fn select_dark_candidates(
+    library: &Path,
+    meta: &CameraMeta,
+    exposure: Option<f64>,
+    gain: Option<f64>,
+    lights: Option<&Survey>,
+) -> Result<Vec<DarkInfo>> {
+    let Some(exposure) = exposure else {
+        return Ok(Vec::new());
+    };
+    let mut darks = scan_library(library, meta)?;
+    darks.retain(|d| {
+        d.readable
+            && d.temp.is_some()
+            && d.exposure.map(|e| (e - exposure).abs() < 0.01).unwrap_or(false)
+    });
+    if let Some(ls) = lights {
+        darks.retain(|d| misfit(d, ls).is_none());
+    }
+    if let Some(g) = gain {
+        if darks.iter().any(|d| d.gain.is_some()) {
+            darks.retain(|d| d.gain.map(|dg| (dg - g).abs() < 0.01).unwrap_or(true));
+        }
+    }
+    darks.sort_by(|a, b| {
+        a.temp
+            .unwrap_or(0.0)
+            .total_cmp(&b.temp.unwrap_or(0.0))
+            .then_with(|| b.stamp_key().cmp(&a.stamp_key()))
+    });
+    let mut dedup: Vec<DarkInfo> = Vec::new();
+    for d in darks {
+        if let Some(last) = dedup.last() {
+            if (last.temp.unwrap_or(0.0) - d.temp.unwrap_or(0.0)).abs() < 0.05 {
+                continue;
+            }
+        }
+        dedup.push(d);
+    }
+    Ok(dedup)
 }
 
 pub fn format_duration(seconds: f64) -> String {

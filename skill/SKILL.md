@@ -49,6 +49,9 @@ that you can look at images. If you cannot look at images, do these steps:
    - Read one FITS header (exposure, gain, temperature, filter, Bayer pattern,
      target).
    - Look at a few of the camera's preview JPGs, spread across the session.
+   - Run `darkroom inspect --subs SUBS`. It lists subs with wide or trailed
+     stars, a bright sky or few stars. Report them to the user. It does not
+     remove subs.
 4. Never write inside the folder that holds the user's raw subs. Never delete
    or move the raw subs. Work in a separate work directory on a disk with
    space. Stacking caches the calibrated frames in RAM, up to 16 GB

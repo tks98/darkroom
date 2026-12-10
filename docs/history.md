@@ -260,3 +260,27 @@ That change told CoreML to expect fixed input shapes (`with_static_input_shapes`
 `deconv` now fixes the batch size at 3, one input per colour channel, which is what it sends. On M31 each pass takes 6.6 s and the stage 15 s. The output differs from the CPU result by at most 1.8e-6, on an image with a mean of 0.0029, so the algorithm version stays the same.
 
 The same change also stopped `stack` from using a software GPU adapter. On GitHub's Windows runners, which have no GPU, wgpu picks WARP, Windows' software version of DirectX 12. After the stacking change of 10 December 2026, the GPU stack test crashed there with an access violation inside the driver. A software adapter is also slower than the Rayon CPU stacker, so `stack` and `doctor` now treat it as no GPU.
+
+## Bayer drizzle, a sub inspector, and other additions
+
+These additions came in two changes on 10 December 2026:
+
+- `[stack] drizzle = 2` and `pixfrac`: Bayer drizzle onto a grid with twice the resolution, on the GPU and the CPU. A unit test checks that the GPU and CPU results agree.
+- Per-sub master darks: when the dark library has darks at several temperatures, each sub gets the dark nearest to its own temperature.
+- `subs` can point at a folder of nights. darkroom reads the subfolders when the folder itself holds no FITS files.
+- Mosaics: frame edges fade over 64 pixels, and the stack matches panels by an offset only, so a bright panel no longer rescales a dark one.
+- `[denoise] stride`: fewer, overlapping denoise tiles, blended with a cosine weight.
+- `[finish] palette`: `hoo` and `foraxx` colours for dual-band data.
+- `darkroom inspect`: measures every sub before a stack.
+- A release workflow that builds binaries for macOS, Linux and Windows when someone pushes a version tag. No release exists yet.
+
+I tested them on M81, M42 and M31. Without `drizzle`, the normal stacks match the earlier ones. At the same image size, drizzle made the stars a little smaller and the sky a little smoother. It showed no new detail on Seestar data, and the whole run took about three times as long (see [`[stack]`](configuration.md#stack)). `stride = 192` halved the time of `denoise` on M42 with no seams at the tile edges. My dark library has one dark, and I took all the data through the IR-cut filter. So I could not test the per-sub darks or the palettes on real data.
+
+A review before merging fixed these problems:
+
+- A mosaic stacked before this change counted as up to date, although the new blending changes its result. The stack record now notes the blending for mosaics, so they stack again once. Normal stacks are not affected.
+- The per-sub darks were not in the stack record, so a change to the library did not restack.
+- A sub without `CCD-TEMP` got the coldest dark. It now gets the dark that `dark = "auto"` picks for the whole set.
+- `inspect` counted at most 200 stars per sub, so the star count could not show cloud. It now counts up to 2000. It still measures FWHM and roundness on 200 stars, as `stack` does. Its `--keep-fwhm` tip now counts only the subs with wide stars.
+- The release job called `gh release` with no repository named, so it would have failed.
+

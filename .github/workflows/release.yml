@@ -1,0 +1,108 @@
+# Builds pre-compiled darkroom binaries for macOS (Apple Silicon), Linux (x64),
+# and Windows (x64) whenever a version tag (v*) is pushed, and attaches the
+# archives + SHA256SUMS.txt to a GitHub Release.
+#
+# Also runnable manually via workflow_dispatch to verify packaging without
+# publishing a release.
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            ext: tar.gz
+            bin: darkroom
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: tar.gz
+            bin: darkroom
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: zip
+            bin: darkroom.exe
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.86.0  # pinned: ort-sys 2.0.0-rc.10 breaks under newer cargo build-dir layout
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked
+      - name: Build release binary
+        run: cargo build --release --locked
+      - name: Package archive
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          BIN: ${{ matrix.bin }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME:-dev}"
+          PKG="darkroom-${TAG}-${TARGET}"
+          mkdir -p "dist/${PKG}"
+          cp "target/release/${BIN}" "dist/${PKG}/"
+          cp README.md "dist/${PKG}/"
+          if [ -f LICENSE ]; then cp LICENSE "dist/${PKG}/"; fi
+          mkdir -p artifacts
+          if [ "${EXT}" = "tar.gz" ]; then
+            tar -C dist -czf "artifacts/${PKG}.tar.gz" "${PKG}"
+          else
+            (cd dist && 7z a -tzip "../artifacts/${PKG}.zip" "${PKG}")
+          fi
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: darkroom-${{ matrix.target }}
+          path: artifacts/*
+
+  publish:
+    name: publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum darkroom-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}  # this job has no checkout, so gh needs the repo named
+          TAG: ${{ github.ref_name }}
+        run: |
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* \
+              --title "darkroom ${TAG}" \
+              --generate-notes
+          fi

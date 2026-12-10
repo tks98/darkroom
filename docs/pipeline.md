@@ -22,7 +22,7 @@ Each section ends with what to check before you run the next stage. The images i
 `stack` reads the selected subs. They are the FITS files that match the camera's `sub_glob`, or every FITS file in the folder when none matches. It never writes into the subs folder. For each sub it does these steps:
 
 1. It subtracts the master dark, divides by the master flat, and fixes the hot and cold pixels that the dark shows. A master bias takes the place of the dark when there is no dark.
-2. It converts the colour-filter data to RGB (two-pass RCD debayering).
+2. It converts the colour-filter data to RGB (two-pass RCD debayering). With `drizzle = 2` it skips this step. The stack then puts each raw pixel of each colour onto a grid with twice the resolution (see [drizzle](configuration.md#stack)).
 3. It detects the stars and measures their sharpness and roundness.
 
 It then registers the frames against the best reference frame, with a triangle match of the star patterns and a refinement of the fit. `keep_fwhm` and `keep_round` (90% by default) keep the sharpest and roundest frames. It warps each kept frame with a bicubic filter, normalises each channel to the reference, and stacks with winsorized sigma rejection (3 sigma). It weights each frame by its sharpness. The result is a 32-bit file.

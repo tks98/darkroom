@@ -24,6 +24,7 @@ pub mod gaia_xp;
 pub mod get_starnet;
 pub mod gpu;
 pub mod image_io;
+pub mod inspect;
 pub mod models;
 pub mod mosaic;
 pub mod onnx;

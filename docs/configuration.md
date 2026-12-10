@@ -17,7 +17,7 @@ Unknown keys and bad values are errors that name the file and the key. The old k
 | Key | Default | Meaning |
 |---|---|---|
 | `name` | from the FITS `OBJECT` | target name, for your own reference |
-| `subs` | none | folder with the light subs: the FITS files (`.fit`, `.fits` or `.fts`, any case) that match the camera preset's `sub_glob` (`Light_*.fit` for the shipped presets), or every FITS file there when none matches. darkroom ignores other files. darkroom never writes into this folder |
+| `subs` | none | folder with the light subs: the FITS files (`.fit`, `.fits` or `.fts`, any case) that match the camera preset's `sub_glob` (`Light_*.fit` for the shipped presets), or every FITS file there when none matches. If the folder holds no FITS files, darkroom reads the ones in each subfolder instead, for example one per night. It skips hidden folders and folders named `darks`, `dark`, `flats`, `flat`, `bias`, `masters` or `darklibrary`. darkroom ignores other files. darkroom never writes into this folder |
 | `dark` | none | `"auto"` to pick from `dark_library`, `"none"`, the path of a master dark, or a folder of raw darks |
 | `dark_library` | none | folder of master darks, used when `dark = "auto"` |
 | `bias` | `"none"` | the path of a master bias, or a folder of raw bias frames (flag `--bias`) |
@@ -34,6 +34,8 @@ With `dark = "auto"`, darkroom picks a master dark from the dark library in thre
 1. It finds the masters with the same exposure as the subs.
 2. It keeps the ones with the same gain.
 3. It takes the one whose temperature is closest to the subs' median sensor temperature. Ties go to the newest.
+
+When the library holds matching darks at more than one temperature, `stack` uses all of them. It calibrates each sub with the dark nearest to that sub's `CCD-TEMP`, which helps when the nights of a set were at different temperatures. A sub without `CCD-TEMP` gets the dark from step 3. darkroom keeps the newest dark at each temperature.
 
 It prints which dark it chose. It warns when the temperature is more than 5 °C off. The library layout is the Seestar's: `<library>/<exposure>s/MasterDark_*.fit`.
 
@@ -58,8 +60,14 @@ darkroom records these settings only when they are set, so work directories made
 | `cpu` | false | stack on the CPU instead of the GPU (flag `--cpu`) |
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
 | `mosaic_crop` | `rotate` | how a mosaic's canvas is cropped: `rotate`, `rect` or `none` (see below) |
+| `drizzle` | 1 (off) | `1` debayers each sub and stacks it with a bicubic warp. `2` is Bayer drizzle: it puts the raw sensor pixels onto a grid with twice the resolution, with no debayering (flag `--drizzle`). See below |
+| `pixfrac` | 0.8 | size of each dropped pixel for Bayer drizzle, from 0.1 to 1. A smaller value is sharper, but it needs more subs with more offset between them (flag `--pixfrac`) |
 
 `framing` decides what to do with the edges when the frames do not line up exactly. See [tuning](tuning.md#framing).
+
+`drizzle = 2` makes an image with twice the width and height, so every later stage works on four times the pixels. Settings in pixels keep their numbers, so they cover half the sky that they did. Double `[finish] crop` when it is in pixels (`"x,y,w,h"`), `crop_center` and `sharpen_radius`. A crop given as a shape (`"2:3"`) needs no change. `color` reads the drizzle factor from the stack and halves the pixel size for the plate solve by itself.
+
+Drizzle helps most when the stars are small, about 2 pixels across or less. Seestar stars are about 4 pixels across, so the gain is small. I tried it on M81 and M42 on 10 December 2026. At the same image size, drizzle made the stars a little smaller and the sky a little smoother. It showed no new detail, M81's arms came out softer, and the run took three times as long (2 min 4 s against 37 s on M81). Most of that extra time is in `denoise` and StarNet.
 
 With `mosaic = true`, the framing is always `max`, and darkroom then crops to the largest rectangle with data everywhere. If `framing` has another value, darkroom ignores it with a warning.
 
@@ -130,7 +138,10 @@ The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `
 |---|---|---|
 | `strength` | 0.6 | 0 to 1 |
 | `sky_strength` | 0 (off) | 0 to 1: a second strength for the sky, blended in after the stretch. `strength` then sets the target. See below |
+| `stride` | 128 | step between the model's 256-pixel tiles, from 64 to 224 (flag `--stride` on `denoise`, `--denoise-stride` on `run`). `128` keeps the centre of each tile, as GraXpert does. Any other value blends the overlapping tiles with a cosine weight. See below |
 | `cpu` | false | run on the CPU instead of the GPU (CoreML / DirectML / CUDA) |
+
+A larger `stride` makes fewer tiles. On M42, `stride = 192` took 7.2 s against 15.6 s for 128, with no seams at the tile edges. The two results differed by about 1/30 of the step between neighbouring pixels. The default stays at 128, so existing work directories stay up to date.
 
 `sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
@@ -203,6 +214,7 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `green` | 0 (off) | remove a green cast from the finished image (SCNR, average neutral). It reduces green where green is above the mean of red and blue. 0 (off) to 1 |
 | `blue_shift` | 0 | turn purple hues toward blue, 0 (off) to 1 (cosmetic) |
 | `core_white` | 0 | take colour out of the brightest part of the image, 0 (off) to 1 (cosmetic) |
+| `palette` | `rgb` | colours for dual-band data, such as subs taken through the Seestar's LP filter. `rgb` keeps the colours. `hoo` puts Hα (red) in red and OIII (the mean of green and blue) in green and blue. `foraxx` mixes the two in green, so areas with both turn gold. It changes the starless layer, so the stars keep their colour. With `stars = "keep"` there is no starless layer, and the palette changes the stars too. Through the IR-cut filter, green and blue are not OIII, so do not use `hoo` or `foraxx` there |
 | `sharpen` | 0.8 | sharpening of the target |
 | `sharpen_radius` | 2.0 | sharpening radius in pixels |
 | `black` | 0.02 | black point |
@@ -227,6 +239,8 @@ darkroom checks values when it reads the settings, before any stage runs:
 
 - `[color] focal` and `pixel`: above 0
 - `[bge] smoothing`, `[denoise] strength` and `sky_strength`: from 0 to 1
+- `[stack] drizzle`: 1 or 2. `pixfrac`: from 0.1 to 1
+- `[denoise] stride`: a whole number from 64 to 224
 - Stretch settings:
   - `[stretch] asinh`: above 0
   - `shadows`: from -10 to 0
@@ -246,6 +260,7 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `hdr` and `green`: from 0 to 1
   - `sat`, `yb` and `sharpen`: at least 0
   - `core`, `star_strength`, `blue_shift` and `core_white`: from 0 to 1
+  - `palette`: `rgb`, `hoo`, or `foraxx`
   - `erode`: a whole number of at least 0
 
 NaN and infinity are refused. The `[color]` names cannot contain a double quote.

@@ -679,6 +679,7 @@ fn test_calibrate_cfa_rows_and_fits_direct_match_full_frame() {
             bitpix: img.header.bitpix,
             bscale: img.header.bscale,
             bzero: img.header.bzero,
+            calib_idx: 0,
         });
         let mut full = img.data;
         calib.calibrate_cfa(&mut full);
@@ -787,4 +788,135 @@ fn test_remove_green() {
     let mut b = vec![0.2f32, 0.6, 0.4];
     remove_green(&mut b, 0.5);
     assert!((b[1] - 0.45).abs() < 1e-6);
+}
+
+#[test]
+fn test_list_subs_discovers_multi_night_subdirs() {
+    let dir = tmp_dir("multi_night_subs");
+    std::fs::create_dir_all(dir.join("2026-11-15")).unwrap();
+    std::fs::create_dir_all(dir.join("2026-11-20")).unwrap();
+    std::fs::create_dir_all(dir.join("darks")).unwrap();
+    std::fs::create_dir_all(dir.join(".hidden")).unwrap();
+
+    std::fs::write(dir.join("2026-11-15/Light_001.fit"), b"x").unwrap();
+    std::fs::write(dir.join("2026-11-20/Light_002.fit"), b"x").unwrap();
+    std::fs::write(dir.join("darks/Light_dark.fit"), b"x").unwrap();
+    std::fs::write(dir.join(".hidden/Light_hid.fit"), b"x").unwrap();
+
+    let found = crate::darks::list_subs(&dir, "Light_*.fit");
+    assert_eq!(found.len(), 2, "expected 2 night subs, got {found:?}");
+    assert!(found.iter().all(|p| !p.to_string_lossy().contains("darks")));
+    assert!(found.iter().all(|p| !p.to_string_lossy().contains(".hidden")));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_apply_palette() {
+    use crate::finish::apply_palette;
+    let orig = vec![0.8f32, 0.2, 0.4, 0.1, 0.7, 0.5];
+
+    // rgb is a no-op
+    let mut rgb = orig.clone();
+    apply_palette(&mut rgb, "rgb");
+    assert_eq!(rgb, orig);
+
+    // hoo: R = Ha, G = B = 0.5 * (G + B)
+    let mut hoo = orig.clone();
+    apply_palette(&mut hoo, "hoo");
+    assert!((hoo[0] - 0.8).abs() < 1e-6);
+    assert!((hoo[1] - 0.3).abs() < 1e-6);
+    assert!((hoo[2] - 0.3).abs() < 1e-6);
+    assert!((hoo[3] - 0.1).abs() < 1e-6);
+    assert!((hoo[4] - 0.6).abs() < 1e-6);
+    assert!((hoo[5] - 0.6).abs() < 1e-6);
+
+    // foraxx: R = Ha, B = OIII, G lies between Ha and OIII
+    let mut fx = orig.clone();
+    apply_palette(&mut fx, "foraxx");
+    assert!((fx[0] - 0.8).abs() < 1e-6);
+    assert!((fx[2] - 0.3).abs() < 1e-6);
+    assert!(fx[1] > 0.3 && fx[1] < 0.8, "expected G between OIII and Ha, got {}", fx[1]);
+    assert!(fx.iter().all(|v| (0.0..=1.0).contains(v)));
+}
+
+#[test]
+fn test_stride_and_palette_validation() {
+    let dir = tmp_dir("stride_palette_val");
+
+    let mut ov = HashMap::new();
+    ov.insert(("denoise".into(), "stride".into()), Val::Int(192));
+    ov.insert(("finish".into(), "palette".into()), Val::Str("foraxx".into()));
+    let s = config::resolve(&dir, None, &ov, false).unwrap();
+    assert_eq!(s.get_i64("denoise", "stride"), 192);
+    assert_eq!(s.get_str("finish", "palette"), Some("foraxx"));
+
+    let mut bad_stride = HashMap::new();
+    bad_stride.insert(("denoise".into(), "stride".into()), Val::Int(240));
+    assert!(config::resolve(&dir, None, &bad_stride, false).is_err());
+
+    let mut bad_pal = HashMap::new();
+    bad_pal.insert(("finish".into(), "palette".into()), Val::Str("sho".into()));
+    assert!(config::resolve(&dir, None, &bad_pal, false).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_select_dark_candidates_multi_temp() {
+    use crate::darks::select_dark_candidates;
+    let dir = tmp_dir("multi_temp_darks");
+    let lib = dir.join("darklibrary");
+    std::fs::create_dir_all(&lib).unwrap();
+
+    // Create two 20C darks (different dates) and one 10C dark, plus one light sub.
+    let img = vec![0.01f32; 16 * 16];
+    let make_fits = |p: &std::path::Path, exp: f64, gain: f64, temp: f64, date: &str| {
+        let mut h = FitsHeader::default();
+        h.cards.insert("EXPTIME".into(), format!("{exp}"));
+        h.cards.insert("GAIN".into(), format!("{gain}"));
+        h.cards.insert("CCD-TEMP".into(), format!("{temp}"));
+        h.cards.insert("DATE-OBS".into(), date.into());
+        crate::fits::write_mono_f32_fits(p, 16, 16, &img, Some(&h), None, &[]).unwrap();
+    };
+    make_fits(&lib.join("dark_10s_g80_10C_2026-11-01.fit"), 10.0, 80.0, 10.0, "2026-11-01T00:00:00");
+    make_fits(&lib.join("dark_10s_g80_20C_2026-10-01.fit"), 10.0, 80.0, 20.0, "2026-10-01T00:00:00");
+    make_fits(&lib.join("dark_10s_g80_20C_2026-12-01.fit"), 10.0, 80.0, 20.0, "2026-12-01T00:00:00");
+    let light = dir.join("light.fit");
+    make_fits(&light, 10.0, 80.0, 15.0, "2026-12-05T00:00:00");
+    let mut meta = crate::config::CameraMeta::default();
+    meta.darks_glob = "*.fit".into();
+    let surv = crate::darks::survey(&[light]).unwrap();
+
+    let cands = select_dark_candidates(&lib, &meta, Some(10.0), Some(80.0), Some(&surv)).unwrap();
+    assert_eq!(cands.len(), 2, "expected 1 candidate per distinct temperature");
+    assert!((cands[0].temp.unwrap() - 10.0).abs() < 0.1);
+    assert!((cands[1].temp.unwrap() - 20.0).abs() < 0.1);
+    assert!(
+        cands[1].path.to_string_lossy().contains("2026-12-01"),
+        "expected newest 20C dark, got {:?}",
+        cands[1].path
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn test_cli_parse_inspect() {
+    use clap::Parser;
+    let cli = crate::cli::Cli::try_parse_from([
+        "darkroom",
+        "inspect",
+        "--subs",
+        "/tmp/subs",
+        "--json",
+    ])
+    .unwrap();
+    match cli.cmd {
+        crate::cli::Cmd::Inspect { subs, json, .. } => {
+            assert_eq!(subs, std::path::PathBuf::from("/tmp/subs"));
+            assert!(json);
+        }
+        _ => panic!("expected Cmd::Inspect"),
+    }
 }

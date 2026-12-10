@@ -322,6 +322,8 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "stack", key: "clean", typ: Bool, default: Val::Bool(false), doc: "delete any temporary scratch folder after a successful stack" },
         SchemaEntry { section: "stack", key: "mosaic", typ: Bool, default: Val::Bool(false), doc: "mosaic (many pointings): plate-solve each frame, stack onto one canvas (framing max), crop to the data" },
         SchemaEntry { section: "stack", key: "mosaic_crop", typ: Str, default: Val::Str("rotate".into()), doc: "rotate (largest rectangle with data everywhere at any angle) | rect (upright) | none" },
+        SchemaEntry { section: "stack", key: "drizzle", typ: Int, default: Val::Int(1), doc: "1 (normal RCD debayer + bicubic stack) | 2 (2x CFA Bayer Drizzle: skips debayering, drops raw sensels onto a 2x grid)" },
+        SchemaEntry { section: "stack", key: "pixfrac", typ: Float, default: Val::Float(0.8), doc: "drop shrink factor for Bayer Drizzle (0.1 to 1.0; smaller = sharper but needs more dithered subs)" },
         SchemaEntry { section: "stack", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run stacking on the CPU instead of the GPU (Metal / DX12 / Vulkan via wgpu)" },
         // [bge]
         SchemaEntry { section: "bge", key: "smoothing", typ: Float, default: Val::Float(0.1), doc: "GraXpert background smoothing" },
@@ -337,6 +339,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         // [denoise]
         SchemaEntry { section: "denoise", key: "strength", typ: Float, default: Val::Float(0.6), doc: "denoise strength 0..1" },
         SchemaEntry { section: "denoise", key: "sky_strength", typ: Float, default: Val::Float(0.0), doc: "denoise strength 0..1 for the sky, blended in after the stretch (strength then sets the target); 0 = off" },
+        SchemaEntry { section: "denoise", key: "stride", typ: Int, default: Val::Int(128), doc: "denoise tile stride in pixels (64..224; default 128 matches GraXpert; 192 uses cosine overlap blending for ~2.2x speedup)" },
         SchemaEntry { section: "denoise", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run on the CPU instead of the GPU (CoreML / DirectML / CUDA)" },
         // [deconv]
         SchemaEntry { section: "deconv", key: "strength", typ: Float, default: Val::Float(0.0), doc: "GraXpert object deconvolution strength 0..1; 0 = off (the stage is skipped)" },
@@ -375,6 +378,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "finish", key: "crop_scale", typ: Float, default: Val::Float(1.0), doc: "aspect-ratio crop: fraction of the largest box that fits (1 = largest; lower for a small target)" },
         SchemaEntry { section: "finish", key: "blue_shift", typ: Float, default: Val::Float(0.0), doc: "turn purple hues toward blue, 0 (off) to 1 (cosmetic)" },
         SchemaEntry { section: "finish", key: "core_white", typ: Float, default: Val::Float(0.0), doc: "take colour out of the brightest part of the image, 0 (off) to 1 (cosmetic)" },
+        SchemaEntry { section: "finish", key: "palette", typ: Str, default: Val::Str("rgb".into()), doc: "\"rgb\" (natural) | \"hoo\" (Ha->R, OIII->G/B) | \"foraxx\" (dynamic golden-teal Ha/OIII palette, applied to the nebula layer)" },
         SchemaEntry { section: "finish", key: "stars", typ: Str, default: Val::Str("reduce".into()), doc: "\"reduce\" (remove stars with StarNet, enhance, add them back smaller) | \"keep\" (no star removal: for clusters)" },
     ]
 }
@@ -737,6 +741,18 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
             )));
         }
     }
+    let drizzle = get(values, "stack", "drizzle").as_i64();
+    if drizzle != 1 && drizzle != 2 {
+        return Err(StageError::new(format!(
+            "[stack] drizzle should be 1 (off) or 2 (2x Bayer Drizzle), got {drizzle}"
+        )));
+    }
+    let pixfrac = get(values, "stack", "pixfrac").as_f64();
+    if !(pixfrac >= 0.1 && pixfrac <= 1.0) {
+        return Err(StageError::new(format!(
+            "[stack] pixfrac should be between 0.1 and 1.0, got {pixfrac}"
+        )));
+    }
 
     let crop_str = get(values, "finish", "crop").as_str().unwrap().to_string();
     parse_crop_spec(Some(&crop_str)).map_err(|e| StageError::new(format!("[finish] {e}")))?;
@@ -747,6 +763,12 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
     if stars != "reduce" && stars != "keep" {
         return Err(StageError::new(format!(
             "[finish] stars should be \"reduce\" or \"keep\", got {stars:?}"
+        )));
+    }
+    let palette = get(values, "finish", "palette").as_str().unwrap().to_string();
+    if !matches!(palette.as_str(), "rgb" | "hoo" | "foraxx") {
+        return Err(StageError::new(format!(
+            "[finish] palette should be \"rgb\", \"hoo\", or \"foraxx\", got {palette:?}"
         )));
     }
     let cscale = get(values, "finish", "crop_scale").as_f64();
@@ -762,6 +784,7 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
         ("color", "pixel", |v| v > 0.0, "a pixel size in um (> 0)"),
         ("denoise", "strength", |v| (0.0..=1.0).contains(&v), "0 to 1"),
         ("denoise", "sky_strength", |v| (0.0..=1.0).contains(&v), "0 (off) to 1"),
+        ("denoise", "stride", |v| (64.0..=224.0).contains(&v), "a tile stride in pixels, 64 to 224"),
         ("deconv", "strength", |v| (0.0..=1.0).contains(&v), "0 (off) to 1"),
         ("stretch", "asinh", |v| v > 0.0, "a stretch factor > 0"),
         ("stretch", "shadows", |v| (-10.0..=0.0).contains(&v), "a clipping point in sigma, -10 to 0"),

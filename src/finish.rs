@@ -37,6 +37,8 @@ pub struct FinishParams {
     pub hdr: f64,
     /// Take a green cast out of the finished image, 0 (off) to 1.
     pub green: f64,
+    /// Dual-band colour palette for the nebula/starless layer: "rgb" | "hoo" | "foraxx".
+    pub palette: String,
 }
 
 impl Default for FinishParams {
@@ -62,7 +64,44 @@ impl Default for FinishParams {
             core_white: 0.0,
             hdr: 0.0,
             green: 0.0,
+            palette: "rgb".into(),
         }
+    }
+}
+
+/// Remap an RGB buffer to a dual-band narrowband palette (`"hoo"` or `"foraxx"`).
+/// For `"rgb"` (or any other value) the buffer is left untouched.
+///
+/// Assumes an OSC dual-band filter (e.g. Seestar LP / L-eXtreme / L-eNhance) where
+/// H-alpha lands in R and OIII lands in G and B (`OIII = 0.5 * (G + B)`).
+pub fn apply_palette(data: &mut [f32], palette: &str) {
+    match palette {
+        "hoo" => {
+            data.par_chunks_mut(3).for_each(|px| {
+                let ha = px[0].clamp(0.0, 1.0);
+                let oiii = (0.5 * (px[1] + px[2])).clamp(0.0, 1.0);
+                px[0] = ha;
+                px[1] = oiii;
+                px[2] = oiii;
+            });
+        }
+        "foraxx" => {
+            // Dynamic Foraxx HOO palette:
+            //   R = Ha
+            //   G = mix * Ha + (1 - mix) * OIII, where mix = (Ha * OIII)^(1 - Ha * OIII)
+            //   B = OIII
+            data.par_chunks_mut(3).for_each(|px| {
+                let ha = px[0].clamp(0.0, 1.0);
+                let oiii = (0.5 * (px[1] + px[2])).clamp(0.0, 1.0);
+                let ho = (ha * oiii).clamp(0.0, 1.0);
+                let mix = if ho > 0.0 { ho.powf(1.0 - ho) } else { 0.0 };
+                let g = (mix * ha + (1.0 - mix) * oiii).clamp(0.0, 1.0);
+                px[0] = ha;
+                px[1] = g;
+                px[2] = oiii;
+            });
+        }
+        _ => {}
     }
 }
 
@@ -480,8 +519,12 @@ pub fn run_finish<F: FnMut(&str)>(
     if p.hdr > 0.0 {
         log(&format!("hdr {} (radius {HDR_RADIUS} px)", p.hdr));
     }
+    if p.palette != "rgb" {
+        log(&format!("palette {}", p.palette));
+    }
     let (mut out_img, ref_for_crop, ref_name) = if p.stars == "keep" {
         let mut g = apply_base_tone(&hdr_compress(&orig.data, w, h, p.hdr));
+        apply_palette(&mut g, &p.palette);
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
         let mut lcopy = lum.clone();
         let sky = median_f32(&mut lcopy);
@@ -509,8 +552,11 @@ pub fn run_finish<F: FnMut(&str)>(
                 *dst = ((o - s) / (1.0 - s).max(1e-4)).clamp(0.0, 1.0);
             });
 
-        // HDR works on the starless layer only, after the stars were taken from it above.
+        // HDR and palette mapping work on the starless nebula layer only, so recombined stars keep
+        // their natural colour. (With stars = "keep" there is no starless layer, so the palette
+        // above recolours the stars too.)
         let mut g = apply_base_tone(&hdr_compress(&sl.data, w, h, p.hdr));
+        apply_palette(&mut g, &p.palette);
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
         let mut lcopy = lum.clone();
         let sky = median_f32(&mut lcopy);
