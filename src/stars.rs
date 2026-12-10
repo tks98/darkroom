@@ -57,18 +57,22 @@ pub fn analyze_cfa_with_buf(
         }
     }
 
-    let mut sample = Vec::with_capacity((hw * hh) / 16);
-    for by in (0..hh).step_by(4) {
-        for bx in (0..hw).step_by(4) {
-            let v = lum[by * hw + bx];
+    let step = if hw * hh >= 500_000 { 8 } else { 4 };
+    let mut sample = Vec::with_capacity((hw / step + 1) * (hh / step + 1));
+    for by in (0..hh).step_by(step) {
+        let row = &lum[by * hw..(by + 1) * hw];
+        for bx in (0..hw).step_by(step) {
+            let v = row[bx];
             if v.is_finite() {
                 sample.push(v);
             }
         }
     }
     let lmed = median_f32(&mut sample);
-    let mut devs: Vec<f32> = sample.iter().map(|&v| (v - lmed).abs()).collect();
-    let lsig = (1.4826 * median_f32(&mut devs)).max(1e-6);
+    for v in &mut sample {
+        *v = (*v - lmed).abs();
+    }
+    let lsig = (1.4826 * median_f32(&mut sample)).max(1e-6);
 
     let thr = lmed + 8.0 * lsig;
     let margin = 4usize;
