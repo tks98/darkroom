@@ -15,6 +15,17 @@ bash setup.sh --skill-dir ~/.claude/skills --skill-dir path/to/other/agent/skill
 
 `--no-skill` skips the link. If `<dir>/darkroom` already links to another darkroom checkout, `setup.sh` says so and does not change the link. To link it to this checkout, pass `--replace-skill`. Because the skill is a link, an update to the repo also updates the skill. With the skill installed, you only need to ask the agent to process a folder of subs.
 
+## General editing skills
+
+`skills/` holds four more skills with general advice for editing deep-sky images, for any tool. They come from images processed with darkroom and from research on how other tools handle the same problems, and they name darkroom's setting where one exists:
+
+- `astro-tuning-method`: comparing variants, measuring the sky and a radial profile, and finding which stage caused a problem
+- `astro-artifact-diagnosis`: a lookup from a symptom (such as haze around a galaxy) to its cause, a check and a fix
+- `astro-background-and-noise`: background extraction, how dark the sky should be, the black point, and denoising the sky and the target differently
+- `astro-stretch-and-contrast`: stretches, bright cores, local contrast without halos, saturation and stars
+
+`setup.sh` does not link them. To use them, link each folder into your agent's skills folder. [skills/README.md](../skills/README.md) shows how.
+
 ## Agents that read AGENTS.md
 
 Some coding agents do not load skills, but read an `AGENTS.md` file from the repository root. darkroom has one. It points them to `skill/SKILL.md` for image processing. It also gives the rules for work on the code itself.

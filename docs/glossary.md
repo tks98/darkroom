@@ -70,6 +70,14 @@ Generalised hyperbolic stretch. Its parameters let you place the strongest part 
 
 A slow change in sky brightness across the frame. See [background extraction](#background-extraction).
 
+### Guided filter
+
+An edge-preserving blur (He, Sun and Tang). It smooths within a region but follows strong edges, so a base layer made with it leaves no halo where a bright region ends. `[finish] hdr` uses it (see [`hdr`](tuning.md#a-bright-core-with-no-structure-hdr)).
+
+### HDR compression
+
+High-dynamic-range compression: lowering the large-scale brightness of a bright region while keeping or strengthening the detail inside it, so a nebula's centre shows structure instead of one flat shade. darkroom does it with `[finish] hdr`. Taking short exposures for the brightest part is the other way.
+
 ### HEALPix
 
 A way to divide the sky into pixels of equal area, at several levels of detail. Siril publishes its Gaia spectra catalogue by HEALPix pixel. darkroom's local copy of those spectra holds only the pixels that it has fetched.
@@ -122,9 +130,17 @@ Point spread function: the shape into which the optics and the atmosphere spread
 
 The alignment of all subs to one reference frame before they are stacked. darkroom registers in the [`stack`](pipeline.md#stack) stage, against the best reference frame. A mosaic uses a plate solve of each frame instead.
 
+### SCNR
+
+Subtractive chromatic noise reduction: green above the mean of red and blue is taken out, to remove a green cast that one-shot-colour cameras often leave. darkroom does it with `[finish] green`.
+
 ### SNR
 
 Signal-to-noise ratio: the signal of the target divided by the noise. A higher SNR gives a smoother image. The [gallery](gallery.md) measures it as the median above the sky divided by the pixel-to-pixel noise.
+
+### Soft knee
+
+A black point that compresses the values just below it toward black instead of cutting them. A hard black point near the sky level leaves a hazy zone with an edge around a galaxy. darkroom uses `[finish] black_knee` (see [configuration](configuration.md#finish)).
 
 ### SPCC
 

@@ -26,7 +26,7 @@ darkroom runs seven stages. Each stage reads the previous stage's output from a 
 4. `denoise`: Direct ONNX inference with GraXpert's denoise model (CoreML on macOS, DirectML on Windows, optional CUDA on NVIDIA, or CPU).
 5. `stretch`: Native `asinh` or Generalized Hyperbolic Stretch (`ghs`) + linked autostretch and HSL saturation.
 6. `starnet`: Optional external [StarNet](https://www.starnetastro.com) CLI separates the stars from the target.
-7. `finish`: Native Rust star reduction, core compression, sharpening, sky neutralisation, cropping, and Oklab colour grading.
+7. `finish`: Native Rust star reduction, core and HDR compression of bright regions, sharpening, a soft black point, sky neutralisation, green removal, cropping, and Oklab colour grading.
 
 An optional `deconv` stage sharpens the linear image with GraXpert's deconvolution ONNX model. darkroom skips a stage when its output is up to date. A change to a finishing setting therefore reruns only the last stage or two. [How it works](docs/pipeline.md) has the details.
 

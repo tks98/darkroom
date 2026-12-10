@@ -100,7 +100,7 @@ Fine structure should become slightly crisper and stars slightly tighter. Dark r
 
 With `[stretch] method = "ghs"`, a generalised hyperbolic stretch replaces the `asinh` step. That stretch centres on the sky level that darkroom measures from the linear image. `[stretch] balance` can multiply R, G and B before either stretch, as a cosmetic shift on top of SPCC. See [configuration](configuration.md#stretch).
 
-With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength. When `deconv` is on, it also writes `deconvolved_sky.fits`. This stage then stretches both versions with the same settings and blends them through a brightness mask. The target comes from the normal version and the sky from the stronger one. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
+With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength. When `deconv` is on, it also writes `deconvolved_sky.fits`. This stage then measures the stretch curve on the normal version, applies that same curve to both, and blends them through a brightness mask. The target comes from the normal version and the sky from the stronger one. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
 ### What to check after stretch
 
@@ -122,10 +122,10 @@ Open `starless.tif`. Look for blotches or holes where bright stars were. Also lo
 
 With stars removed, `finish` works on two layers:
 
-- The starless layer gets a black point, a midtone lift and saturation. Inside the target only, it then gets a yellow and blue contrast push and sharpening.
+- The starless layer gets an optional HDR compression of its bright regions (`hdr`), then a black point (with an optional soft knee, `black_knee`), a midtone lift and saturation. Its brightest part is compressed (`core`). Inside the target only, it then gets a yellow and blue contrast push and sharpening.
 - A gamma curve shrinks the star layer.
 
-`finish` combines the two layers with a screen blend, makes the sky neutral, and crops the result. When `blue_shift` and `core_white` are on, they then turn purple hues toward blue and remove colour from the brightest areas. [Configuration](configuration.md#finish) covers each setting with examples.
+`finish` combines the two layers with a screen blend, makes the sky neutral, and crops the result. When `blue_shift` and `core_white` are on, they then turn purple hues toward blue and remove colour from the brightest areas. `green`, when on, then takes out a green cast. [Configuration](configuration.md#finish) covers each setting with examples.
 
 darkroom measures the sky colour as the median of every pixel outside the target. An earlier version measured only the darker half of those pixels. That method is biased toward whichever colour channel is noisiest. On M13 it added a blue cast to a sky that was already neutral. See [history](history.md#phase-5-a-second-target).
 
@@ -137,6 +137,8 @@ Examine the core, each corner, the edge of the target and any companion objects 
 - Nothing should be clipped.
 - Stars should be smaller, and faint stars should still be there. If faint stars vanished, the star reduction is too strong.
 - The colour should be plausible for the object, with no colour fringe where the galaxy mask ends.
+- A large bright region (a nebula's centre) should show structure, not one flat shade. If it is flat, and the linear stack is not clipped there, try `[finish] hdr` at 0.3 to 0.5. See [tuning](tuning.md#a-bright-core-with-no-structure-hdr).
+- A darker sky should fade into the target without a hazy zone or step around it. With a high `black`, add `black_knee`.
 
 ## Without StarNet
 

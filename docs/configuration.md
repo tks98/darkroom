@@ -171,7 +171,7 @@ With `ghs_sp = "auto"`, darkroom measures the sky level of the linear input befo
 
 `balance` multiplies R, G and B before the stretch (nothing happens at 1,1,1). It is a cosmetic shift on top of SPCC, not measured colour. On the same M31 stack (earlier Python version), `"0.92,0.90,1.18"` gave a blue-lavender outer disk. Pushed further, it goes wrong. `"0.78,1,1.32"` gave a teal cast. `"0.88,0.86,1.26"` with a higher `[finish] sat` and `yb` gave a hard purple edge where the finish galaxy mask ends.
 
-The `galaxy` look keeps `asinh` and `balance = "1,1,1"`. For a galaxy with a bright core, `method = "ghs"` with `balance = "0.92,0.90,1.18"` is worth trying as a variant. Changing `method`, `balance` or a `ghs_*` setting (while `method = "ghs"`) reruns `stretch` and everything after it. Work directories stretched before these settings existed stay up to date while `method = "asinh"` and `balance = "1,1,1"`.
+The `galaxy` look keeps `asinh` and `balance = "1,1,1"`. For a galaxy with a bright core, `method = "ghs"` is worth trying as a variant. A `balance` other than `1,1,1` is a gain on every pixel before the stretch, and `[finish] neutral` only cancels the sky's colour, so it tints the stars as well: a blue balance of 1.18 made 20% of M31's bright stars blue-dominant. For a stronger look, try more `[finish] sat` on the calibrated colour first. Changing `method`, `balance` or a `ghs_*` setting (while `method = "ghs"`) reruns `stretch` and everything after it. Work directories stretched before these settings existed stay up to date while `method = "asinh"` and `balance = "1,1,1"`.
 
 ## [starnet]
 
@@ -213,11 +213,11 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `crop_center` | the target | `"x,y"` centre for a shape crop |
 | `crop_scale` | 1.0 | fraction of the largest box of that shape |
 
-With `stars = "keep"`, only `mid`, `sat`, `black`, `neutral`, `blue_shift`, `core_white` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
+With `stars = "keep"`, only `mid`, `sat`, `black`, `black_knee`, `hdr`, `neutral`, `blue_shift`, `core_white`, `green` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
 
 `gamma` and `erode` shrink the stars in different ways. See [tuning](tuning.md#shrinking-stars).
 
-`yb`, `sharpen`, `core`, `blue_shift` and `core_white` change colour and detail in the finished image. See [tuning](tuning.md#colour-and-sharpening).
+`yb`, `sharpen`, `core`, `hdr`, `blue_shift`, `core_white` and `green` change colour and detail in the finished image. See [tuning](tuning.md#colour-and-sharpening) and [a bright core with no structure](tuning.md#a-bright-core-with-no-structure-hdr).
 
 `crop`, `crop_center` and `crop_scale` choose the part of the image to keep. See [tuning](tuning.md#cropping).
 
