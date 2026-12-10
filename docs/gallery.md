@@ -8,7 +8,7 @@ I took M31, M42 and M81/M82 from the same suburban site, under a Bortle 6 sky. A
 
 ## M31, the Andromeda Galaxy
 
-![M31, the Andromeda Galaxy, running diagonally across a dense star field: a cream-gold core, a golden inner disk with brown dust lanes, and fainter lilac outer arms with the blue star cloud NGC 206, with M32 below the core and M110 at upper right.](images/m31_final.jpg)
+![M31, the Andromeda Galaxy, running diagonally across a dense star field: a cream-gold core, a golden inner disk with brown dust lanes, and fainter lilac outer arms with the blue star cloud NGC 206, with M32 below the core and M110 at upper right.](images/m31_final_2026-12-10.jpg)
 
 ZWO Seestar S30 Pro at gain 200, Bortle 6: three nights, 1,178 subs of 30 s, 9 h 49 min in total (see [two nights](#two-nights) and [three nights](#three-nights) below). Galaxy look, `crop = "2:3"`, and the optional deconvolution stage at `strength = 0.5` with the PSF measured from the image (2.5 px), plus these changes from the look's defaults:
 
@@ -79,7 +79,7 @@ Colour calibration moved little (factors 0.652 / 0.920 / 1.000 for two nights, 0
 
 ## M42, the Orion Nebula
 
-![The Orion Nebula: a pink-magenta cloud with folds of brighter gas around its centre, blue-white outer wings and dark dust lanes, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final.jpg)
+![The Orion Nebula: a pink-magenta cloud with folds of brighter gas around its centre, blue-white outer wings and dark dust lanes, and the blue Running Man Nebula above it, in a field of stars.](images/m42_final_2026-12-10.jpg)
 
 ZWO Seestar S30 Pro at gain 200, Bortle 6, two nights (7 and 8 December) through the IR-cut filter rather than the dual-band LP filter. The LP filter would have removed most of the blue reflection nebulae, such as the Running Man (NGC 1977) at the top. Broadband data also lets SPCC calibrate the colour as it does for galaxies. M42 never climbs above 42° from the site, so only subs taken above about 25° went into the folder: 301 of 432 from the first night (below 25° the sky grew up to 1.7 times brighter) and all 515 from the second, whose [plan](planning.md) ended as M42 reached 25°. The stack kept 703 of the 816, 5 h 52 min in total (the Python version kept 714).
 
@@ -126,7 +126,7 @@ So the image above uses `[denoise] sky_strength = 0.9` next to `strength = 0.6`.
 
 The nebula keeps the 0.6 version's colour and contrast: 44.9 and 51 before, 45.0 and 49 after. The sky keeps the 0.9 version's noise (6.4). No seam shows at 1:1. I first made the image by hand this way. The setting gives the same `stretched.tif`, pixel for pixel.
 
-![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, "darkroom (703 frames, 2 nights)": a pink nebula with folds of gas in its bright centre, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom.jpg)
+![The same field of M42 side by side. Left, "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, "darkroom (703 frames, 2 nights)": a pink nebula with folds of gas in its bright centre, much more of the outer gas and dark dust, and the blue Running Man Nebula.](images/m42_seestar_vs_darkroom_2026-12-10.jpg)
 
 On the left is the Seestar app's own stack of both nights. After each night the app had a stack of that session only (430 and 497 frames). Its Deep Sky Stack tool (Post-Processing in the app) then restacked all 947 saved subs on the telescope in about an hour, and kept 946. That includes the 131 low subs from the first night that darkroom left out. The app's stack has no plate solution, so I plate-solved it with Siril, and it is resampled onto darkroom's field through the two solutions.
 
