@@ -129,12 +129,14 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
         stars: s.get_str("finish", "stars").unwrap_or("reduce").to_string(),
         blue_shift: s.get_f64("finish", "blue_shift"),
         core_white: s.get_f64("finish", "core_white"),
+        palette: s.get_str("finish", "palette").unwrap_or("rgb").to_string(),
     })
 }
 
 pub struct StackTable {
     pub subs: PathBuf,
     pub cal: Calibration,
+    pub dark_candidates: Vec<(f64, PathBuf)>,
     pub sub_glob: String,
     pub framing: Framing,
     pub keep_fwhm: f64,
@@ -249,9 +251,34 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable
         Framing::parse(framing_s).unwrap_or(Framing::Min)
     };
 
+    let dark_candidates = if dark_s == "auto" {
+        if let Some(lib_s) = s.get_str("target", "dark_library") {
+            let lib = resolve_path(&expand_str(lib_s));
+            if let Ok(cands) = darks::select_dark_candidates(
+                &lib,
+                &s.camera_meta,
+                sv.as_ref().and_then(|x| x.exposure()),
+                sv.as_ref().and_then(|x| x.gain()),
+                sv.as_ref(),
+            ) {
+                cands
+                    .into_iter()
+                    .filter_map(|d| d.temp.map(|t| (t, resolve_path(&d.path))))
+                    .collect()
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        }
+    } else {
+        Vec::new()
+    };
+
     Ok(StackTable {
         subs,
         cal,
+        dark_candidates,
         sub_glob: glob,
         framing,
         keep_fwhm: s.get_f64("stack", "keep_fwhm"),
@@ -312,6 +339,7 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         subs: sub_files,
         out: stacked.clone(),
         dark: table.cal.dark.clone(),
+        dark_candidates: table.dark_candidates.clone(),
         bias: table.cal.bias.clone(),
         flat: table.cal.flats.clone(),
         bayer_override: None,
@@ -417,6 +445,7 @@ pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
         &src,
         &dst,
         s.get_f64("denoise", "strength"),
+        s.get_i64("denoise", "stride") as usize,
         s.get_bool("denoise", "cpu"),
         sky,
         |m| slog.log(m),
@@ -614,6 +643,10 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
         "denoise" => {
             let mut m = serde_json::Map::new();
             m.insert("strength".into(), serde_json::json!(s.get_f64("denoise", "strength")));
+            let dstride = s.get_i64("denoise", "stride");
+            if dstride != 128 {
+                m.insert("stride".into(), serde_json::json!(dstride));
+            }
             m.insert("cpu".into(), serde_json::json!(s.get_bool("denoise", "cpu")));
             if sky_on(s) {
                 m.insert("sky_strength".into(), serde_json::json!(s.get_f64("denoise", "sky_strength")));
@@ -701,6 +734,11 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 let x = s.get_f64("finish", key);
                 if x != 0.0 {
                     v[key] = serde_json::json!(x);
+                }
+            }
+            if let Some(pal) = s.get_str("finish", "palette") {
+                if pal != "rgb" {
+                    v["palette"] = serde_json::json!(pal);
                 }
             }
             v

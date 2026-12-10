@@ -339,6 +339,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         // [denoise]
         SchemaEntry { section: "denoise", key: "strength", typ: Float, default: Val::Float(0.6), doc: "denoise strength 0..1" },
         SchemaEntry { section: "denoise", key: "sky_strength", typ: Float, default: Val::Float(0.0), doc: "denoise strength 0..1 for the sky, blended in after the stretch (strength then sets the target); 0 = off" },
+        SchemaEntry { section: "denoise", key: "stride", typ: Int, default: Val::Int(128), doc: "denoise tile stride in pixels (64..224; default 128 matches GraXpert; 192 uses cosine overlap blending for ~2.2x speedup)" },
         SchemaEntry { section: "denoise", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run on the CPU instead of the GPU (CoreML / DirectML / CUDA)" },
         // [deconv]
         SchemaEntry { section: "deconv", key: "strength", typ: Float, default: Val::Float(0.0), doc: "GraXpert object deconvolution strength 0..1; 0 = off (the stage is skipped)" },
@@ -377,6 +378,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "finish", key: "crop_scale", typ: Float, default: Val::Float(1.0), doc: "aspect-ratio crop: fraction of the largest box that fits (1 = largest; lower for a small target)" },
         SchemaEntry { section: "finish", key: "blue_shift", typ: Float, default: Val::Float(0.0), doc: "turn purple hues toward blue, 0 (off) to 1 (cosmetic)" },
         SchemaEntry { section: "finish", key: "core_white", typ: Float, default: Val::Float(0.0), doc: "take colour out of the brightest part of the image, 0 (off) to 1 (cosmetic)" },
+        SchemaEntry { section: "finish", key: "palette", typ: Str, default: Val::Str("rgb".into()), doc: "\"rgb\" (natural) | \"hoo\" (Ha->R, OIII->G/B) | \"foraxx\" (dynamic golden-teal Ha/OIII palette, applied to the nebula layer)" },
         SchemaEntry { section: "finish", key: "stars", typ: Str, default: Val::Str("reduce".into()), doc: "\"reduce\" (remove stars with StarNet, enhance, add them back smaller) | \"keep\" (no star removal: for clusters)" },
     ]
 }
@@ -763,6 +765,12 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
             "[finish] stars should be \"reduce\" or \"keep\", got {stars:?}"
         )));
     }
+    let palette = get(values, "finish", "palette").as_str().unwrap().to_string();
+    if !matches!(palette.as_str(), "rgb" | "hoo" | "foraxx") {
+        return Err(StageError::new(format!(
+            "[finish] palette should be \"rgb\", \"hoo\", or \"foraxx\", got {palette:?}"
+        )));
+    }
     let cscale = get(values, "finish", "crop_scale").as_f64();
     if !(cscale > 0.0 && cscale <= 1.0) {
         return Err(StageError::new(format!(
@@ -776,6 +784,7 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
         ("color", "pixel", |v| v > 0.0, "a pixel size in um (> 0)"),
         ("denoise", "strength", |v| (0.0..=1.0).contains(&v), "0 to 1"),
         ("denoise", "sky_strength", |v| (0.0..=1.0).contains(&v), "0 (off) to 1"),
+        ("denoise", "stride", |v| (64.0..=224.0).contains(&v), "a tile stride in pixels, 64 to 224"),
         ("deconv", "strength", |v| (0.0..=1.0).contains(&v), "0 (off) to 1"),
         ("stretch", "asinh", |v| v > 0.0, "a stretch factor > 0"),
         ("stretch", "shadows", |v| (-10.0..=0.0).contains(&v), "a clipping point in sigma, -10 to 0"),

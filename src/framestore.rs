@@ -32,6 +32,7 @@ pub struct FitsFrameSource {
     pub bitpix: i32,
     pub bscale: f64,
     pub bzero: f64,
+    pub calib_idx: usize,
 }
 
 enum Backing {
@@ -43,7 +44,7 @@ enum Backing {
     },
     FitsDirect {
         sources: Vec<FitsFrameSource>,
-        calib: Arc<CalibrationContext>,
+        calibs: Vec<Arc<CalibrationContext>>,
         windows: Vec<Mutex<Window>>,
     },
 }
@@ -122,11 +123,22 @@ impl FrameStore {
         height: usize,
         calib: Arc<CalibrationContext>,
     ) -> Self {
+        Self::new_fits_direct_multi(sources, width, height, vec![calib])
+    }
+
+    /// Like [`Self::new_fits_direct`], supporting per-frame calibration contexts (e.g.
+    /// per-temperature master darks across multi-night sessions).
+    pub fn new_fits_direct_multi(
+        sources: Vec<FitsFrameSource>,
+        width: usize,
+        height: usize,
+        calibs: Vec<Arc<CalibrationContext>>,
+    ) -> Self {
         let n = sources.len();
         Self {
             backing: Backing::FitsDirect {
                 sources,
-                calib,
+                calibs,
                 windows: (0..n).map(|_| Mutex::new(Window::default())).collect(),
             },
             width,
@@ -261,7 +273,7 @@ impl FrameStore {
             }
             Backing::FitsDirect {
                 sources,
-                calib,
+                calibs,
                 windows,
             } => {
                 let mut win = windows[slot].lock().unwrap_or_else(|e| e.into_inner());
@@ -296,6 +308,7 @@ impl FrameStore {
                         raw_scratch,
                         f32_scratch,
                     )?;
+                    let calib = &calibs[src.calib_idx.min(calibs.len().saturating_sub(1))];
                     calib.calibrate_cfa_rows(f32_scratch, src_y0, src_rows, start, n);
 
                     data.resize(n * self.width, 0);

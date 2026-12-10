@@ -11,6 +11,7 @@ use crate::doctor;
 use crate::error::{Result, StageError};
 use crate::gaia_xp::Store;
 use crate::get_starnet::{self, GetStarnetArgs};
+use crate::inspect;
 use crate::models::{ensure_spcc_db, fetch_bge_model, fetch_deconv_model, fetch_denoise_model};
 use crate::pipeline::{
     self, build_stack_table, forget_params, record_params, run_init, run_pipeline,
@@ -28,11 +29,11 @@ use crate::star_reduce;
 )]
 pub(crate) struct Cli {
     #[command(subcommand)]
-    cmd: Cmd,
+    pub(crate) cmd: Cmd,
 }
 
 #[derive(Subcommand)]
-enum Cmd {
+pub(crate) enum Cmd {
     /// Write a commented darkroom.toml for a new target from the subs' FITS headers
     Init {
         #[arg(long)]
@@ -142,6 +143,8 @@ enum Cmd {
         #[arg(long)]
         sky_strength: Option<f64>,
         #[arg(long)]
+        stride: Option<i64>,
+        #[arg(long)]
         cpu: bool,
     },
     /// Optional AI object deconvolution via ONNX Runtime: denoised.fits -> deconvolved.fits
@@ -234,6 +237,8 @@ enum Cmd {
         #[arg(long)]
         core_white: Option<f64>,
         #[arg(long)]
+        palette: Option<String>,
+        #[arg(long)]
         no_neutral: bool,
         #[arg(long)]
         crop: Option<String>,
@@ -281,13 +286,28 @@ enum Cmd {
         #[arg(long)]
         sky_strength: Option<f64>,
         #[arg(long)]
+        denoise_stride: Option<i64>,
+        #[arg(long)]
         crop: Option<String>,
         #[arg(long)]
         crop_center: Option<String>,
         #[arg(long)]
         crop_scale: Option<f64>,
         #[arg(long)]
+        palette: Option<String>,
+        #[arg(long)]
         stars: Option<String>,
+    },
+    /// Inspect raw subs (FWHM, roundness, stars, sky background, temp) and flag outliers
+    Inspect {
+        #[arg(long)]
+        subs: PathBuf,
+        #[arg(long)]
+        sub_glob: Option<String>,
+        #[arg(long)]
+        dark: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
     },
     /// Morphological star reduction on a stretched RGB FITS (non-StarNet fallback)
     StarReduce {
@@ -348,7 +368,7 @@ enum Cmd {
 }
 
 #[derive(Subcommand)]
-enum CatalogAction {
+pub(crate) enum CatalogAction {
     /// Show how much of the sky is cached locally
     Status,
     /// Fetch Gaia XP star spectra covering a sky disc
@@ -365,7 +385,7 @@ enum CatalogAction {
 }
 
 #[derive(Subcommand)]
-enum PlanAction {
+pub(crate) enum PlanAction {
     /// Print targets, times, and the JSON the Seestar app imports
     Show { file: PathBuf },
     /// Altitude of each target, the Sun, and the Moon over its slot (offline)
@@ -498,6 +518,9 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             PlanAction::Qr { file, out, yes } => plan::run_plan_qr(&file, &out, yes),
             PlanAction::Import { link, out } => plan::run_plan_import(&link, out.as_deref()),
         },
+        Cmd::Inspect { subs, sub_glob, dark, json } => {
+            inspect::run_inspect(&subs, sub_glob.as_deref(), dark.as_deref(), json)
+        }
         Cmd::StarReduce { input, output, amount, iters, radius, k, mask } => {
             star_reduce::run_star_reduce(&input, &output, amount, iters, radius, k, mask.as_deref())
         }
@@ -551,10 +574,11 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
             run_single_stage(&work, "color", &s, None, true, || run_stage_color(&work, &s))
         }
-        Cmd::Denoise { work, config, strength, sky_strength, cpu } => {
+        Cmd::Denoise { work, config, strength, sky_strength, stride, cpu } => {
             let mut ov = HashMap::new();
             if let Some(v) = strength { ov.insert(("denoise".into(), "strength".into()), Val::Float(v)); }
             if let Some(v) = sky_strength { ov.insert(("denoise".into(), "sky_strength".into()), Val::Float(v)); }
+            if let Some(v) = stride { ov.insert(("denoise".into(), "stride".into()), Val::Int(v)); }
             if cpu { ov.insert(("denoise".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
             run_single_stage(&work, "denoise", &s, None, true, || run_stage_denoise(&work, &s))
@@ -595,7 +619,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Finish {
             work, config, gamma, star_strength, mid, sat, yb, core, sharpen, sharpen_radius,
-            black, black_knee, hdr, green, erode, blue_shift, core_white, no_neutral, crop, crop_center, crop_scale,
+            black, black_knee, hdr, green, erode, blue_shift, core_white, palette, no_neutral, crop, crop_center, crop_scale,
             stars, out,
         } => {
             let mut ov = HashMap::new();
@@ -614,6 +638,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(v) = erode { ov.insert(("finish".into(), "erode".into()), Val::Int(v)); }
             if let Some(v) = blue_shift { ov.insert(("finish".into(), "blue_shift".into()), Val::Float(v)); }
             if let Some(v) = core_white { ov.insert(("finish".into(), "core_white".into()), Val::Float(v)); }
+            if let Some(v) = palette { ov.insert(("finish".into(), "palette".into()), Val::Str(v)); }
             if no_neutral { ov.insert(("finish".into(), "neutral".into()), Val::Bool(false)); }
             if let Some(v) = crop { ov.insert(("finish".into(), "crop".into()), Val::Str(v)); }
             if let Some(v) = crop_center { ov.insert(("finish".into(), "crop_center".into()), Val::Str(v)); }
@@ -626,11 +651,13 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Run {
             work, config, subs, dark, dark_library, no_dark, bias, flats, from, to, force,
-            starnet_dir, cpu, drizzle, pixfrac, sky_strength, crop, crop_center, crop_scale, stars,
+            starnet_dir, cpu, drizzle, pixfrac, sky_strength, denoise_stride, crop, crop_center, crop_scale, palette, stars,
         } => {
             let mut ov = HashMap::new();
             if let Some(d) = drizzle { ov.insert(("stack".into(), "drizzle".into()), Val::Int(d)); }
             if let Some(pf) = pixfrac { ov.insert(("stack".into(), "pixfrac".into()), Val::Float(pf)); }
+            if let Some(ds) = denoise_stride { ov.insert(("denoise".into(), "stride".into()), Val::Int(ds)); }
+            if let Some(p) = palette { ov.insert(("finish".into(), "palette".into()), Val::Str(p)); }
             if let Some(p) = subs { ov.insert(("target".into(), "subs".into()), Val::Str(p.display().to_string())); }
             if no_dark { ov.insert(("target".into(), "dark".into()), Val::Str("none".into())); }
             if let Some(d) = dark { ov.insert(("target".into(), "dark".into()), Val::Str(d)); }

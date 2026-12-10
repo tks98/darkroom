@@ -577,6 +577,52 @@ pub fn select_dark<F: FnMut(&str)>(
     Ok(best.path)
 }
 
+/// Return all matching master darks in `library` (same exposure, dimensions, Bayer, gain)
+/// that carry a `CCD-TEMP` / filename temperature, keeping the newest per distinct temperature
+/// and sorted by temperature ascending. Used for per-sub temperature dark matching across
+/// multi-night sessions.
+pub fn select_dark_candidates(
+    library: &Path,
+    meta: &CameraMeta,
+    exposure: Option<f64>,
+    gain: Option<f64>,
+    lights: Option<&Survey>,
+) -> Result<Vec<DarkInfo>> {
+    let Some(exposure) = exposure else {
+        return Ok(Vec::new());
+    };
+    let mut darks = scan_library(library, meta)?;
+    darks.retain(|d| {
+        d.readable
+            && d.temp.is_some()
+            && d.exposure.map(|e| (e - exposure).abs() < 0.01).unwrap_or(false)
+    });
+    if let Some(ls) = lights {
+        darks.retain(|d| misfit(d, ls).is_none());
+    }
+    if let Some(g) = gain {
+        if darks.iter().any(|d| d.gain.is_some()) {
+            darks.retain(|d| d.gain.map(|dg| (dg - g).abs() < 0.01).unwrap_or(true));
+        }
+    }
+    darks.sort_by(|a, b| {
+        a.temp
+            .unwrap_or(0.0)
+            .total_cmp(&b.temp.unwrap_or(0.0))
+            .then_with(|| b.stamp_key().cmp(&a.stamp_key()))
+    });
+    let mut dedup: Vec<DarkInfo> = Vec::new();
+    for d in darks {
+        if let Some(last) = dedup.last() {
+            if (last.temp.unwrap_or(0.0) - d.temp.unwrap_or(0.0)).abs() < 0.05 {
+                continue;
+            }
+        }
+        dedup.push(d);
+    }
+    Ok(dedup)
+}
+
 pub fn format_duration(seconds: f64) -> String {
     let m = (seconds / 60.0).round() as i64;
     if m >= 60 {

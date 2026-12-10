@@ -132,6 +132,7 @@ The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `
 |---|---|---|
 | `strength` | 0.6 | 0 to 1 |
 | `sky_strength` | 0 (off) | 0 to 1: a second strength for the sky, blended in after the stretch. `strength` then sets the target. See below |
+| `stride` | 128 | tile step in pixels (64 to 224). `128` uses the exact GraXpert crop; `192` uses cosine-blended overlap and is ~2× faster (useful on 2× drizzled stacks) |
 | `cpu` | false | run on the CPU instead of the GPU (CoreML / DirectML / CUDA) |
 
 `sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
@@ -205,6 +206,7 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `green` | 0 (off) | remove a green cast from the finished image (SCNR, average neutral). It reduces green where green is above the mean of red and blue. 0 (off) to 1 |
 | `blue_shift` | 0 | turn purple hues toward blue, 0 (off) to 1 (cosmetic) |
 | `core_white` | 0 | take colour out of the brightest part of the image, 0 (off) to 1 (cosmetic) |
+| `palette` | `rgb` | `rgb` (natural), `hoo` (Hα→R, OIII→G/B), or `foraxx` (dynamic HOO with golden-cyan transitions). Applied to the starless nebula layer so recombined stars keep natural RGB colour |
 | `sharpen` | 0.8 | sharpening of the target |
 | `sharpen_radius` | 2.0 | sharpening radius in pixels |
 | `black` | 0.02 | black point |
@@ -229,6 +231,7 @@ darkroom checks values when it reads the settings, before any stage runs:
 
 - `[color] focal` and `pixel`: above 0
 - `[bge] smoothing`, `[denoise] strength` and `sky_strength`: from 0 to 1
+- `[denoise] stride`: a whole number from 64 to 224
 - Stretch settings:
   - `[stretch] asinh`: above 0
   - `shadows`: from -10 to 0
@@ -248,6 +251,7 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `hdr` and `green`: from 0 to 1
   - `sat`, `yb` and `sharpen`: at least 0
   - `core`, `star_strength`, `blue_shift` and `core_white`: from 0 to 1
+  - `palette`: `rgb`, `hoo`, or `foraxx`
   - `erode`: a whole number of at least 0
 
 NaN and infinity are refused. The `[color]` names cannot contain a double quote.

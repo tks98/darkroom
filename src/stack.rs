@@ -29,6 +29,9 @@ pub struct StackConfig {
     pub subs: Vec<PathBuf>,
     pub out: PathBuf,
     pub dark: Option<PathBuf>,
+    /// Optional list of `(temp_c, path)` master darks from `--dark-library` for per-sub
+    /// temperature matching across multi-night sessions. When len <= 1, `dark` is used.
+    pub dark_candidates: Vec<(f64, PathBuf)>,
     pub bias: Option<PathBuf>,
     pub flat: Option<PathBuf>,
     pub bayer_override: Option<BayerPattern>,
@@ -551,10 +554,6 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         })?;
     let ref_header: FitsHeader = first.header.clone();
 
-    let dark_data = match &cfg.dark {
-        Some(p) => Some(read_fits(p)?.data),
-        None => None,
-    };
     let bias_data = match &cfg.bias {
         Some(p) => Some(read_fits(p)?.data),
         None => None,
@@ -563,13 +562,70 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         Some(p) => Some(read_fits(p)?.data),
         None => None,
     };
-    let calib = CalibrationContext::new(w, h, bayer, dark_data, bias_data, flat_data, cfg.cc_sigma)?;
-    log(&format!(
-        "stack: {} subs, {w}x{h} {:?}, {} hot/cold dark pixels flagged",
-        cfg.subs.len(),
-        bayer,
-        calib.bad_pixels.len()
-    ));
+    // Support per-sub temperature master dark matching when multiple darks exist in dark_library.
+    let (calibs, dark_temps): (Vec<Arc<CalibrationContext>>, Vec<f64>) =
+        if cfg.dark_candidates.len() > 1 {
+            let mut cs = Vec::with_capacity(cfg.dark_candidates.len());
+            let mut ts = Vec::with_capacity(cfg.dark_candidates.len());
+            for (temp_c, dp) in &cfg.dark_candidates {
+                let d_data = Some(read_fits(dp)?.data);
+                let c = CalibrationContext::new(
+                    w,
+                    h,
+                    bayer,
+                    d_data,
+                    bias_data.clone(),
+                    flat_data.clone(),
+                    cfg.cc_sigma,
+                )?;
+                cs.push(Arc::new(c));
+                ts.push(*temp_c);
+            }
+            log(&format!(
+                "stack: {} subs, {w}x{h} {:?}, per-sub dark matching across {} master darks ({})",
+                cfg.subs.len(),
+                bayer,
+                cs.len(),
+                ts.iter()
+                    .map(|t| format!("{t:.1}C"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
+            (cs, ts)
+        } else {
+            let dark_data = match &cfg.dark {
+                Some(p) => Some(read_fits(p)?.data),
+                None => None,
+            };
+            let calib =
+                CalibrationContext::new(w, h, bayer, dark_data, bias_data, flat_data, cfg.cc_sigma)?;
+            log(&format!(
+                "stack: {} subs, {w}x{h} {:?}, {} hot/cold dark pixels flagged",
+                cfg.subs.len(),
+                bayer,
+                calib.bad_pixels.len()
+            ));
+            (vec![Arc::new(calib)], Vec::new())
+        };
+
+    let pick_calib_idx = |hdr: &FitsHeader| -> usize {
+        if calibs.len() <= 1 {
+            return 0;
+        }
+        let Some(t) = hdr.get_f64("CCD-TEMP") else {
+            return 0;
+        };
+        let mut best_i = 0usize;
+        let mut best_d = f64::INFINITY;
+        for (i, &dt) in dark_temps.iter().enumerate() {
+            let d = (dt - t).abs();
+            if d < best_d {
+                best_d = d;
+                best_i = i;
+            }
+        }
+        best_i
+    };
 
     // Decide whether all calibrated f16 CFA frames fit in RAM budget (2 B/px). When they do
     // not, `cfg.overflow` says whether Pass 1 writes them to a temporary file or the stacking
@@ -577,7 +633,6 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     let per_frame_bytes = w * h * 2;
     let total_cfa_bytes = per_frame_bytes.saturating_mul(cfg.subs.len());
     let cache_in_ram = total_cfa_bytes <= cfg.ram_budget_bytes;
-    let calib = Arc::new(calib);
     let cache_dir = cfg
         .out
         .parent()
@@ -625,14 +680,16 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                                     h
                                 )));
                             }
+                            let c_idx = pick_calib_idx(&hdr);
                             let src = FitsFrameSource {
                                 path: path.clone(),
                                 data_offset: hdr.data_offset,
                                 bitpix: hdr.bitpix,
                                 bscale: hdr.bscale,
                                 bzero: hdr.bzero,
+                                calib_idx: c_idx,
                             };
-                            calib.calibrate_cfa(data_buf);
+                            calibs[c_idx].calibrate_cfa(data_buf);
                             let m = analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf);
                             let packed = pack_cfa_f16(data_buf);
                             tx.send((slot, packed)).map_err(|_| {
@@ -669,14 +726,16 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                                 h
                             )));
                         }
+                        let c_idx = pick_calib_idx(&hdr);
                         let src = FitsFrameSource {
                             path: path.clone(),
                             data_offset: hdr.data_offset,
                             bitpix: hdr.bitpix,
                             bscale: hdr.bscale,
                             bzero: hdr.bzero,
+                            calib_idx: c_idx,
                         };
-                        calib.calibrate_cfa(data_buf);
+                        calibs[c_idx].calibrate_cfa(data_buf);
                         let m = analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf);
                         let cached = if cache_in_ram {
                             Some(pack_cfa_f16(data_buf))
@@ -713,7 +772,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             metrics.push(m);
             sources.push(src);
         }
-        FrameStore::new_fits_direct(sources, w, h, Arc::clone(&calib))
+        FrameStore::new_fits_direct_multi(sources, w, h, calibs.clone())
     };
     compute_wfwhm(&mut metrics);
     let pass1_secs = t_p1.elapsed().as_secs_f64();
