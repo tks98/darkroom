@@ -1037,9 +1037,71 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     // Read-ahead for the disk cache: a quarter of the RAM budget, at most 4 GB.
     store.set_read_budget((cfg.ram_budget_bytes as u64 / 4).min(4_000_000_000));
 
-    // Pass 3: GPU (wgpu) or Rayon CPU strip stacking
+    // Pass 3: Native Metal UMA (macOS), wgpu GPU, or Rayon CPU strip stacking
     let t_stack = Instant::now();
-    let gpu = if cfg.force_cpu {
+    let drizzle = cfg.drizzle.max(1);
+    let out_w = canvas.width * drizzle;
+    let out_h = canvas.height * drizzle;
+    if drizzle > 1 {
+        log(&format!(
+            "stack: {drizzle}x CFA Bayer Drizzle (pixfrac {:.2}, output {out_w}x{out_h})",
+            cfg.pixfrac
+        ));
+    }
+
+    #[cfg(target_os = "macos")]
+    let metal_result: Option<(String, Vec<f32>, Vec<f32>, Vec<f32>)> = if cfg.force_cpu {
+        None
+    } else {
+        match crate::metal_gpu::MetalStacker::try_new() {
+            Ok(ms) => {
+                let label = ms.label();
+                log(&format!("stack: {label} backend"));
+                let (r, g, b) = if drizzle > 1 {
+                    ms.stack_all_strips_drizzle(
+                        &store,
+                        w,
+                        h,
+                        bayer,
+                        drizzle,
+                        cfg.pixfrac,
+                        canvas,
+                        &homographies,
+                        &scales,
+                        &offsets,
+                        &weights,
+                        cfg.sigma_low,
+                        cfg.sigma_high,
+                    )?
+                } else {
+                    ms.stack_all_strips(
+                        &store,
+                        w,
+                        h,
+                        bayer,
+                        cfg.interp,
+                        canvas,
+                        &homographies,
+                        &scales,
+                        &offsets,
+                        &weights,
+                        cfg.sigma_low,
+                        cfg.sigma_high,
+                        feather_px,
+                    )?
+                };
+                Some((label, r, g, b))
+            }
+            Err(e) => {
+                log(&format!("stack: native Metal unavailable ({e}); trying wgpu"));
+                None
+            }
+        }
+    };
+    #[cfg(not(target_os = "macos"))]
+    let metal_result: Option<(String, Vec<f32>, Vec<f32>, Vec<f32>)> = None;
+
+    let gpu = if metal_result.is_some() || cfg.force_cpu {
         None
     } else {
         match GpuStacker::try_new() {
@@ -1051,17 +1113,9 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         }
     };
 
-    let drizzle = cfg.drizzle.max(1);
-    let out_w = canvas.width * drizzle;
-    let out_h = canvas.height * drizzle;
-    if drizzle > 1 {
-        log(&format!(
-            "stack: {drizzle}x CFA Bayer Drizzle (pixfrac {:.2}, output {out_w}x{out_h})",
-            cfg.pixfrac
-        ));
-    }
-
-    let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
+    let (backend, mut out_r, mut out_g, mut out_b) = if let Some(res) = metal_result {
+        res
+    } else if let Some(gpu) = gpu {
         let label = gpu.label();
         log(&format!("stack: {label} backend"));
         let (r, g, b) = if drizzle > 1 {
@@ -1492,5 +1546,79 @@ mod tests {
             assert!(mean_diff < 2e-5, "wgpu vs CPU drizzle mean diff = {mean_diff}");
             assert!(g.iter().any(|&v| v > 0.2), "GPU drizzle lost the stars");
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn metal_uma_and_cpu_match_on_synthetic_frames() {
+        let (w, h, n) = (128usize, 200usize, 6usize);
+        let frames = synthetic_frames(n, w, h);
+        let homs = turned(n, w, h);
+        let canvas = Canvas { ox: 4, oy: 6, width: w - 12, height: h - 16 };
+        let dir = std::env::temp_dir();
+        let store = store_of(&frames, w, h, true, &dir);
+        let cpu = cpu_stack(&store, w, h, canvas, &homs, 16);
+        let ms = crate::metal_gpu::MetalStacker::try_new().expect("Metal device on macOS");
+        let (scales, offsets, weights) = (vec![[1.0f32; 3]; n], vec![[0.0f32; 3]; n], vec![1.0f32; n]);
+        let (mr, mg, mb) = ms
+            .stack_all_strips(
+                &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs, &scales,
+                &offsets, &weights, 3.0, 3.0, 0.0,
+            )
+            .unwrap();
+        let m = [mr, mg, mb].concat();
+        let mut diffs: Vec<f32> = cpu.iter().zip(&m).map(|(a, b)| (a - b).abs()).collect();
+        diffs.sort_by(|a, b| a.total_cmp(b));
+        let p999 = diffs[(diffs.len() * 999) / 1000];
+        let mean_diff: f32 = diffs.iter().sum::<f32>() / diffs.len() as f32;
+        assert!(p999 < 1e-4, "Metal UMA vs CPU p99.9 diff = {p999}");
+        assert!(mean_diff < 1e-5, "Metal UMA vs CPU mean diff = {mean_diff}");
+        assert!(m.iter().any(|&v| v > 0.2), "Metal UMA stack lost the stars");
+
+        // Also verify 2x CFA Bayer Drizzle parity on Metal UMA
+        let (dw, dh, dn) = (96usize, 128usize, 16usize);
+        let dframes = synthetic_frames(dn, dw, dh);
+        let dhoms: Vec<Homography> = (0..dn)
+            .map(|f| {
+                let a = 0.004 * f as f64;
+                let (c, s) = (a.cos(), a.sin());
+                let (cx, cy) = (dw as f64 / 2.0, dh as f64 / 2.0);
+                let dx = ((f % 4) as f64) * 0.5 - 0.75;
+                let dy = ((f / 4) as f64) * 0.5 - 0.75;
+                Homography {
+                    m: [c, -s, cx - c * cx + s * cy + dx, s, c, cy - s * cx - c * cy + dy, 0.0, 0.0, 1.0],
+                }
+            })
+            .collect();
+        let dcanvas = Canvas { ox: 4, oy: 6, width: dw - 12, height: dh - 16 };
+        let dstore = store_of(&dframes, dw, dh, true, &dir);
+        let (dscales, doffsets, dweights) = (vec![[1.0f32; 3]; dn], vec![[0.0f32; 3]; dn], vec![1.0f32; dn]);
+        let (out_w, out_h) = (dcanvas.width * 2, dcanvas.height * 2);
+        let (mut cr, mut cg, mut cb) = (vec![0.0f32; out_w * out_h], vec![0.0f32; out_w * out_h], vec![0.0f32; out_w * out_h]);
+        let mut y0 = 0;
+        while y0 < out_h {
+            let sh = 32.min(out_h - y0);
+            let (o, l) = (y0 * out_w, sh * out_w);
+            cpu_drizzle_strip(
+                &dstore, dw, dh, BayerPattern::Grbg, 2, 0.8, dcanvas, y0, &dhoms, &dscales,
+                &doffsets, &dweights, 3.0, 3.0, &mut cr[o..o + l], &mut cg[o..o + l], &mut cb[o..o + l],
+            )
+            .unwrap();
+            y0 += sh;
+        }
+        let dcpu = [cr, cg, cb].concat();
+        let (dmr, dmg, dmb) = ms
+            .stack_all_strips_drizzle(
+                &dstore, dw, dh, BayerPattern::Grbg, 2, 0.8, dcanvas, &dhoms, &dscales,
+                &doffsets, &dweights, 3.0, 3.0,
+            )
+            .unwrap();
+        let dm = [dmr, dmg, dmb].concat();
+        let mut ddiffs: Vec<f32> = dcpu.iter().zip(&dm).map(|(a, b)| (a - b).abs()).collect();
+        ddiffs.sort_by(|a, b| a.total_cmp(b));
+        let dp999 = ddiffs[(ddiffs.len() * 999) / 1000];
+        let dmean: f32 = ddiffs.iter().sum::<f32>() / ddiffs.len() as f32;
+        assert!(dp999 < 2e-4, "Metal UMA vs CPU drizzle p99.9 diff = {dp999}");
+        assert!(dmean < 2e-5, "Metal UMA vs CPU drizzle mean diff = {dmean}");
     }
 }

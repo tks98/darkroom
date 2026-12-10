@@ -413,6 +413,7 @@ dependencies = [
  "half",
  "hex",
  "jpeg-encoder",
+ "metal",
  "ort",
  "pollster",
  "rand",

@@ -89,12 +89,10 @@ pub fn stretch_source(s: &Settings) -> &'static str {
 }
 
 pub fn stretch_sky_source(s: &Settings) -> Option<&'static str> {
-    if !sky_on(s) {
-        None
-    } else if deconv_on(s) {
-        Some(DECONVOLVED_SKY_FILE)
-    } else {
+    if sky_on(s) {
         Some(DENOISED_SKY_FILE)
+    } else {
+        None
     }
 }
 
@@ -470,14 +468,6 @@ pub fn run_stage_deconv(work: &Path, s: &Settings) -> Result<()> {
         "denoised image (run `darkroom denoise` first)",
     )?;
     let dst = work.join(DECONVOLVED_FILE);
-    let sky_src = work.join(DENOISED_SKY_FILE);
-    let sky_dst = work.join(DECONVOLVED_SKY_FILE);
-    let sky = if sky_on(s) {
-        require_file(&sky_src, "denoised sky version (run `darkroom denoise` first)")?;
-        Some((sky_src.as_path(), sky_dst.as_path()))
-    } else {
-        None
-    };
     let mut slog = StageLog::create(&work, "deconv")?;
     run_deconv(
         &src,
@@ -485,14 +475,10 @@ pub fn run_stage_deconv(work: &Path, s: &Settings) -> Result<()> {
         strength,
         s.get_auto_num("deconv", "psf").as_num(),
         s.get_bool("deconv", "cpu"),
-        sky,
+        None,
         |m| slog.log(m),
     )?;
-    let mut outs = vec![dst];
-    if sky.is_some() {
-        outs.push(sky_dst);
-    }
-    check_outputs(&outs, &slog.path)
+    check_outputs(&[dst], &slog.path)
 }
 
 pub fn run_stage_stretch(work: &Path, s: &Settings) -> Result<()> {
@@ -678,9 +664,6 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 },
             );
             m.insert("cpu".into(), serde_json::json!(s.get_bool("deconv", "cpu")));
-            if sky_on(s) {
-                m.insert("sky_strength".into(), serde_json::json!(s.get_f64("denoise", "sky_strength")));
-            }
             serde_json::Value::Object(m)
         }
         "stretch" => {
@@ -773,12 +756,8 @@ fn stage_outputs(work: &Path, stage: &str, s: &Settings) -> Vec<PathBuf> {
         "finish" => vec!["final.tif", "final.jpg"],
         _ => vec![],
     };
-    if sky_on(s) {
-        if stage == "denoise" {
-            names.push(DENOISED_SKY_FILE);
-        } else if stage == "deconv" {
-            names.push(DECONVOLVED_SKY_FILE);
-        }
+    if sky_on(s) && stage == "denoise" {
+        names.push(DENOISED_SKY_FILE);
     }
     names.into_iter().map(|n| work.join(n)).collect()
 }
@@ -800,11 +779,7 @@ fn stage_inputs(work: &Path, stage: &str, s: &Settings, table: Option<&StackTabl
         "bge" => vec![work.join(STACK_FILE)],
         "color" => vec![work.join(BGE_FILE)],
         "denoise" => vec![work.join(SPCC_FILE)],
-        "deconv" => {
-            let mut v = vec![work.join(DENOISED_FILE)];
-            if sky_on(s) { v.push(work.join(DENOISED_SKY_FILE)); }
-            v
-        }
+        "deconv" => vec![work.join(DENOISED_FILE)],
         "stretch" => {
             let mut v = vec![work.join(stretch_source(s))];
             if let Some(sn) = stretch_sky_source(s) { v.push(work.join(sn)); }

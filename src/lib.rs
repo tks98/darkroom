@@ -23,6 +23,8 @@ pub mod fits;
 pub mod gaia_xp;
 pub mod get_starnet;
 pub mod gpu;
+#[cfg(target_os = "macos")]
+pub mod metal_gpu;
 pub mod image_io;
 pub mod inspect;
 pub mod models;
