@@ -614,7 +614,63 @@ pub fn f16_to_f32(h: u16) -> f32 {
     half::f16::from_bits(h).to_f32()
 }
 
+#[cfg(target_arch = "aarch64")]
+#[target_feature(enable = "fp16")]
+unsafe fn pack_cfa_f16_neon(src: &[f32], dst: &mut [u16]) {
+    let n = src.len();
+    let mut i = 0usize;
+    let lo_v = [-65504.0f32; 4];
+    let hi_v = [65504.0f32; 4];
+    let sp = src.as_ptr();
+    let dp = dst.as_mut_ptr();
+    let chunks = n / 8;
+    if chunks > 0 {
+        let rem = chunks;
+        core::arch::asm!(
+            "ldr q2, [{lo}]",
+            "ldr q3, [{hi}]",
+            "2:",
+            "ldp q0, q1, [{sp}], #32",
+            "fmaxnm v0.4s, v0.4s, v2.4s",
+            "fminnm v0.4s, v0.4s, v3.4s",
+            "fmaxnm v1.4s, v1.4s, v2.4s",
+            "fminnm v1.4s, v1.4s, v3.4s",
+            "fcvtn  v0.4h, v0.4s",
+            "fcvtn2 v0.8h, v1.4s",
+            "str q0, [{dp}], #16",
+            "subs {rem}, {rem}, #1",
+            "b.ne 2b",
+            lo = in(reg) lo_v.as_ptr(),
+            hi = in(reg) hi_v.as_ptr(),
+            sp = inout(reg) sp => _,
+            dp = inout(reg) dp => _,
+            rem = inout(reg) rem => _,
+            out("v0") _,
+            out("v1") _,
+            out("v2") _,
+            out("v3") _,
+            options(nostack),
+        );
+        i = chunks * 8;
+    }
+    while i < n {
+        dst[i] = f32_to_f16(src[i]);
+        i += 1;
+    }
+}
+
 pub fn pack_cfa_f16(cfa: &[f32]) -> Vec<u16> {
+    #[cfg(target_arch = "aarch64")]
+    {
+        if std::arch::is_aarch64_feature_detected!("fp16") {
+            let mut out = vec![0u16; cfa.len()];
+            // SAFETY: fp16 feature checked above; out.len() == cfa.len().
+            unsafe {
+                pack_cfa_f16_neon(cfa, &mut out);
+            }
+            return out;
+        }
+    }
     cfa.iter().map(|&v| f32_to_f16(v)).collect()
 }
 

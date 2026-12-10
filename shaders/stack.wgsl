@@ -273,7 +273,7 @@ fn sample_rgb_batch(slot_base: u32, x: i32, y: i32, w: i32, band_y0: i32, band_h
     return vec3<f32>(rg.x, rg.y, ba.x);
 }
 
-@compute @workgroup_size(16, 16, 1)
+@compute @workgroup_size(32, 8, 1)
 fn warp_rgb_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
     let batch_slot = gid.z;
     if (batch_slot >= bu_w.batch_len) {
@@ -386,18 +386,22 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tile_base = tile_id * sp.n_frames * 32u + lane;
 
     var count: u32 = 0u;
-    var center = vec3<f32>(0.0);
-    var m2 = vec3<f32>(0.0);
+    var v0 = vec3<f32>(0.0);
+    var sum_d = vec3<f32>(0.0);
+    var sum_d2 = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
         let p = strip_all_s[tile_base + f * 32u];
         let ba = unpack2x16float(p.y);
         if (ba.y > 0.0) {
             let rg = unpack2x16float(p.x);
             let v = vec3<f32>(rg.x, rg.y, ba.x);
+            if (count == 0u) {
+                v0 = v;
+            }
+            let d = v - v0;
+            sum_d = sum_d + d;
+            sum_d2 = sum_d2 + d * d;
             count = count + 1u;
-            let delta = v - center;
-            center = center + delta / f32(count);
-            m2 = m2 + delta * (v - center);
         }
     }
     if (count == 0u) {
@@ -427,7 +431,9 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
 
     let inv_n = 1.0 / f32(count);
-    var sigma = sqrt(max(m2 * inv_n, vec3<f32>(0.0)));
+    let mean_d = sum_d * inv_n;
+    var center = v0 + mean_d;
+    var sigma = sqrt(max((sum_d2 - sum_d * mean_d) * inv_n, vec3<f32>(0.0)));
     var done = (sigma < vec3<f32>(1e-7));
 
     for (var it: u32 = 0u; it < sp.max_iters; it = it + 1u) {
@@ -436,22 +442,22 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         }
         let lo = center - 1.5 * sigma;
         let hi = center + 1.5 * sigma;
-        var k: u32 = 0u;
-        var new_center = vec3<f32>(0.0);
-        var new_m2 = vec3<f32>(0.0);
+        var w_sum = vec3<f32>(0.0);
+        var w_sum2 = vec3<f32>(0.0);
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
             let p = strip_all_s[tile_base + f * 32u];
             let ba = unpack2x16float(p.y);
             if (ba.y > 0.0) {
                 let rg = unpack2x16float(p.x);
                 let vc = clamp(vec3<f32>(rg.x, rg.y, ba.x), lo, hi);
-                k = k + 1u;
-                let d = vc - new_center;
-                new_center = new_center + d / f32(k);
-                new_m2 = new_m2 + d * (vc - new_center);
+                let d = vc - center;
+                w_sum = w_sum + d;
+                w_sum2 = w_sum2 + d * d;
             }
         }
-        let new_sigma = 1.134 * sqrt(max(new_m2 * inv_n, vec3<f32>(0.0)));
+        let w_mean = w_sum * inv_n;
+        let new_center = center + w_mean;
+        let new_sigma = 1.134 * sqrt(max((w_sum2 - w_sum * w_mean) * inv_n, vec3<f32>(0.0)));
         let conv = abs(new_sigma - sigma) <= 1e-5 * max(sigma, vec3<f32>(1e-6));
         center = select(new_center, center, done);
         sigma = select(new_sigma, sigma, done);
@@ -520,7 +526,7 @@ fn load_cfa_drizzle(dp: DrizzleParams, x: i32, y: i32) -> f32 {
     return select(pair.y, pair.x, (idx & 1u) == 0u);
 }
 
-@compute @workgroup_size(16, 16, 1)
+@compute @workgroup_size(32, 8, 1)
 fn drizzle_cfa_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
     let batch_slot = gid.z;
     if (batch_slot >= bu_dz.batch_len) {
@@ -616,89 +622,6 @@ fn drizzle_cfa_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(4) var<storage, read_write> dz_out_b: array<f32>;
 @group(0) @binding(5) var<uniform> dz_sp: StackParams;
 
-fn drizzle_winsorized_channel(tile_base: u32, ch: u32) -> f32 {
-    var count: u32 = 0u;
-    var center: f32 = 0.0;
-    var m2: f32 = 0.0;
-
-    for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
-        let p = strip_drizzle_s[tile_base + f * 32u];
-        let vw = unpack2x16float(p[ch]);
-        if (vw.y > 0.0) {
-            count = count + 1u;
-            let d = vw.x - center;
-            center = center + d / f32(count);
-            m2 = m2 + d * (vw.x - center);
-        }
-    }
-    if (count == 0u) {
-        return 0.0;
-    }
-    if (count <= 2u) {
-        var wsum: f32 = 0.0;
-        var vsum: f32 = 0.0;
-        for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
-            let p = strip_drizzle_s[tile_base + f * 32u];
-            let vw = unpack2x16float(p[ch]);
-            if (vw.y > 0.0) {
-                let w = dz_weights_s[f] * vw.y;
-                vsum = vsum + vw.x * w;
-                wsum = wsum + w;
-            }
-        }
-        return select(0.0, vsum / wsum, wsum > 0.0);
-    }
-
-    let inv_n = 1.0 / f32(count);
-    var sigma = sqrt(max(m2 * inv_n, 0.0));
-    for (var it: u32 = 0u; it < dz_sp.max_iters; it = it + 1u) {
-        if (sigma < 1e-7) {
-            break;
-        }
-        let lo = center - 1.5 * sigma;
-        let hi = center + 1.5 * sigma;
-        var k: u32 = 0u;
-        var nc: f32 = 0.0;
-        var nm2: f32 = 0.0;
-        for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
-            let p = strip_drizzle_s[tile_base + f * 32u];
-            let vw = unpack2x16float(p[ch]);
-            if (vw.y > 0.0) {
-                let vc = clamp(vw.x, lo, hi);
-                k = k + 1u;
-                let d = vc - nc;
-                nc = nc + d / f32(k);
-                nm2 = nm2 + d * (vc - nc);
-            }
-        }
-        let ns = 1.134 * sqrt(max(nm2 * inv_n, 0.0));
-        let conv = abs(ns - sigma) <= 1e-5 * max(sigma, 1e-6);
-        center = nc;
-        sigma = ns;
-        if (conv) {
-            break;
-        }
-    }
-
-    let lo_cut = center - dz_sp.sigma_low * sigma;
-    let hi_cut = center + dz_sp.sigma_high * sigma;
-    let flat = (sigma < 1e-7);
-    var wsum: f32 = 0.0;
-    var vsum: f32 = 0.0;
-    for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
-        let p = strip_drizzle_s[tile_base + f * 32u];
-        let vw = unpack2x16float(p[ch]);
-        if (vw.y > 0.0) {
-            if (flat || (vw.x >= lo_cut && vw.x <= hi_cut)) {
-                let w = dz_weights_s[f] * vw.y;
-                vsum = vsum + vw.x * w;
-                wsum = wsum + w;
-            }
-        }
-    }
-    return select(center, vsum / max(wsum, 1e-30), wsum > 0.0);
-}
-
 @compute @workgroup_size(256, 1, 1)
 fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     let pix = gid.x;
@@ -708,7 +631,90 @@ fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     let tile_id = pix >> 5u;
     let lane = pix & 31u;
     let tile_base = tile_id * dz_sp.n_frames * 32u + lane;
-    dz_out_r[pix] = drizzle_winsorized_channel(tile_base, 0u);
-    dz_out_g[pix] = drizzle_winsorized_channel(tile_base, 1u);
-    dz_out_b[pix] = drizzle_winsorized_channel(tile_base, 2u);
+
+    var count = vec3<u32>(0u);
+    var v0 = vec3<f32>(0.0);
+    var sum_d = vec3<f32>(0.0);
+    var sum_d2 = vec3<f32>(0.0);
+
+    for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+        let p = strip_drizzle_s[tile_base + f * 32u];
+        let r_vw = unpack2x16float(p.x);
+        let g_vw = unpack2x16float(p.y);
+        let b_vw = unpack2x16float(p.z);
+        let v = vec3<f32>(r_vw.x, g_vw.x, b_vw.x);
+        let valid = vec3<bool>(r_vw.y > 0.0, g_vw.y > 0.0, b_vw.y > 0.0);
+        let is_first = valid & (count == vec3<u32>(0u));
+        v0 = select(v0, v, is_first);
+        let d = select(vec3<f32>(0.0), v - v0, valid);
+        sum_d = sum_d + d;
+        sum_d2 = sum_d2 + d * d;
+        count = count + select(vec3<u32>(0u), vec3<u32>(1u), valid);
+    }
+
+    if (all(count == vec3<u32>(0u))) {
+        dz_out_r[pix] = 0.0;
+        dz_out_g[pix] = 0.0;
+        dz_out_b[pix] = 0.0;
+        return;
+    }
+
+    let inv_n = 1.0 / max(vec3<f32>(count), vec3<f32>(1.0));
+    let mean_d = sum_d * inv_n;
+    var center = v0 + mean_d;
+    var sigma = sqrt(max((sum_d2 - sum_d * mean_d) * inv_n, vec3<f32>(0.0)));
+    var done = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+
+    for (var it: u32 = 0u; it < dz_sp.max_iters; it = it + 1u) {
+        if (all(done)) {
+            break;
+        }
+        let lo = center - 1.5 * sigma;
+        let hi = center + 1.5 * sigma;
+        var w_sum = vec3<f32>(0.0);
+        var w_sum2 = vec3<f32>(0.0);
+        for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+            let p = strip_drizzle_s[tile_base + f * 32u];
+            let r_vw = unpack2x16float(p.x);
+            let g_vw = unpack2x16float(p.y);
+            let b_vw = unpack2x16float(p.z);
+            let v = vec3<f32>(r_vw.x, g_vw.x, b_vw.x);
+            let valid = vec3<bool>(r_vw.y > 0.0, g_vw.y > 0.0, b_vw.y > 0.0);
+            let vc = clamp(v, lo, hi);
+            let d = select(vec3<f32>(0.0), vc - center, valid);
+            w_sum = w_sum + d;
+            w_sum2 = w_sum2 + d * d;
+        }
+        let w_mean = w_sum * inv_n;
+        let new_center = center + w_mean;
+        let new_sigma = 1.134 * sqrt(max((w_sum2 - w_sum * w_mean) * inv_n, vec3<f32>(0.0)));
+        let conv = abs(new_sigma - sigma) <= 1e-5 * max(sigma, vec3<f32>(1e-6));
+        center = select(new_center, center, done);
+        sigma = select(new_sigma, sigma, done);
+        done = done | conv | (sigma < vec3<f32>(1e-7));
+    }
+
+    let lo_cut = center - dz_sp.sigma_low * sigma;
+    let hi_cut = center + dz_sp.sigma_high * sigma;
+    let keep_all = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+    var wsum = vec3<f32>(0.0);
+    var vsum = vec3<f32>(0.0);
+    for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
+        let p = strip_drizzle_s[tile_base + f * 32u];
+        let r_vw = unpack2x16float(p.x);
+        let g_vw = unpack2x16float(p.y);
+        let b_vw = unpack2x16float(p.z);
+        let v = vec3<f32>(r_vw.x, g_vw.x, b_vw.x);
+        let dw = vec3<f32>(r_vw.y, g_vw.y, b_vw.y);
+        let valid = dw > vec3<f32>(0.0);
+        let keep = valid & (keep_all | ((v >= lo_cut) & (v <= hi_cut)));
+        let w = select(vec3<f32>(0.0), dw * dz_weights_s[f], keep);
+        vsum = vsum + v * w;
+        wsum = wsum + w;
+    }
+    let fallback = select(vec3<f32>(0.0), center, count > vec3<u32>(0u));
+    let out_val = select(fallback, vsum / max(wsum, vec3<f32>(1e-30)), wsum > vec3<f32>(0.0));
+    dz_out_r[pix] = out_val.x;
+    dz_out_g[pix] = out_val.y;
+    dz_out_b[pix] = out_val.z;
 }

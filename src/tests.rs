@@ -920,3 +920,21 @@ fn test_cli_parse_inspect() {
         _ => panic!("expected Cmd::Inspect"),
     }
 }
+
+#[test]
+fn test_pack_cfa_f16_matches_scalar_bit_exact() {
+    use crate::calib::{f32_to_f16, pack_cfa_f16};
+    let mut vals = vec![
+        0.0f32, -0.0, 1.0, -1.0, 0.0001, 0.123456, 65504.0, 1e9, -1e9, 1e-7, 0.5, 0.9999,
+        123.45, -42.25, 3.14159, 2.71828, 0.000061035, 0.00001, 0.75,
+    ];
+    for i in 0..100 {
+        vals.push((i as f32 - 50.0) * 0.0137);
+    }
+    let packed = pack_cfa_f16(&vals);
+    assert_eq!(packed.len(), vals.len());
+    for (idx, (&v, &got)) in vals.iter().zip(packed.iter()).enumerate() {
+        let want = f32_to_f16(v);
+        assert_eq!(got, want, "mismatch at idx {idx} for val {v}: got {got:#06x} want {want:#06x}");
+    }
+}
