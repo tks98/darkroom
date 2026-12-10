@@ -371,8 +371,8 @@ impl GpuStacker {
                 let mut used: u64 = 0;
                 let mut f = f0;
                 while f < n_frames {
-                    let nb = ((src_w * windows[f].1 * 2) as u64 + 3) / 4 * 4;
-                    let start = (used + align - 1) / align * align;
+                    let nb = ((src_w * windows[f].1 * 2) as u64).div_ceil(4) * 4;
+                    let start = used.div_ceil(align) * align;
                     if !group.is_empty() && start + nb > cfa_cap {
                         break;
                     }
@@ -550,7 +550,7 @@ impl GpuStacker {
                 });
                 pass.set_pipeline(&self.stack_pipeline);
                 pass.set_bind_group(0, &stack_bg, &[]);
-                pass.dispatch_workgroups((n_pixels as u32 + 255) / 256, 1, 1);
+                pass.dispatch_workgroups((n_pixels as u32).div_ceil(256), 1, 1);
             }
 
             let copy_bytes = (n_pixels * 4) as u64;

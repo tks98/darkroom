@@ -414,7 +414,7 @@ fn test_finish_and_mosaic_geometry() {
     // Spherical separation & RA wrap-around mean
     assert!((separation_deg(0.0, 0.0, 0.0, 1.0) - 1.0).abs() < 1e-6);
     let (mra, mdec) = mean_pointing(&[(359.5, 10.0), (0.5, 10.0)]);
-    assert!(mra < 0.01 || mra > 359.99, "mra={mra}");
+    assert!(!(0.01..=359.99).contains(&mra), "mra={mra}");
     assert!((mdec - 10.0).abs() < 0.01);
 }
 
@@ -534,7 +534,7 @@ fn test_fits_header_larger_than_file_is_an_error() {
     cards[4] = "NAXIS2  =               400000".to_string();
     let p = dir.join("a.fit");
     std::fs::write(&p, fits_bytes(&cards, &[0u8; 16])).unwrap();
-    let e = crate::fits::read_fits(&p).err().expect("must refuse").to_string();
+    let e = crate::fits::read_fits(&p).expect_err("must refuse").to_string();
     assert!(e.contains("truncated or damaged"), "{e}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -570,5 +570,33 @@ fn test_plan_share_id_accepts_only_seestar_links() {
         "",
     ] {
         assert!(share_id(bad).is_err(), "accepted {bad:?}");
+    }
+}
+
+#[test]
+fn test_spcc_digest_skips_case_collisions_and_is_order_free() {
+    use crate::models::spcc_entries_digest;
+    let e = |a: &str, h: &str| (a.to_string(), h.to_string());
+    let base = vec![e("osc_sensors/a.json", "11"), e("wb_refs/b.json", "22")];
+    let mut more = base.clone();
+    more.push(e("wb_refs/Star_M9iii.json", "33"));
+    more.push(e("wb_refs/Star_m9iii.json", "44"));
+    more.reverse();
+    assert_eq!(spcc_entries_digest(&base), spcc_entries_digest(&more));
+    let mut changed = base.clone();
+    changed[0].1 = "12".into();
+    assert_ne!(spcc_entries_digest(&base), spcc_entries_digest(&changed));
+}
+
+#[test]
+fn test_dark_flags_conflict() {
+    use clap::Parser;
+    let cases: [&[&str]; 3] = [
+        &["darkroom", "stack", "--work", "w", "--dark", "d.fit", "--no-dark"],
+        &["darkroom", "run", "--work", "w", "--dark", "d.fit", "--dark-library", "lib"],
+        &["darkroom", "init", "--work", "w", "--dark-library", "lib", "--no-dark"],
+    ];
+    for args in cases {
+        assert!(crate::cli::Cli::try_parse_from(args).is_err(), "{args:?} accepted");
     }
 }

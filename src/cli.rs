@@ -26,7 +26,7 @@ use crate::star_reduce;
     version,
     about = "Pure-Rust cross-platform GPU astrophotography pipeline: stack, BGE, SPCC, denoise, deconv, stretch, star removal, finish."
 )]
-struct Cli {
+pub(crate) struct Cli {
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -66,11 +66,11 @@ enum Cmd {
         config: Option<PathBuf>,
         #[arg(long)]
         subs: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dark_library", "no_dark"])]
         dark: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dark", "no_dark"])]
         dark_library: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dark", "dark_library"])]
         no_dark: bool,
         #[arg(long)]
         bias: Option<String>,
@@ -244,11 +244,11 @@ enum Cmd {
         config: Option<PathBuf>,
         #[arg(long)]
         subs: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dark_library", "no_dark"])]
         dark: Option<String>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dark", "no_dark"])]
         dark_library: Option<PathBuf>,
-        #[arg(long)]
+        #[arg(long, conflicts_with_all = ["dark", "dark_library"])]
         no_dark: bool,
         #[arg(long)]
         bias: Option<String>,

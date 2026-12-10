@@ -544,8 +544,8 @@ pub fn psf_param(fwhm_px: f64) -> f32 {
 }
 
 fn block_background(lum: &[f32], w: usize, h: usize, block: usize) -> Vec<f32> {
-    let nh = ((h + block - 1) / block).max(1);
-    let nw = ((w + block - 1) / block).max(1);
+    let nh = h.div_ceil(block).max(1);
+    let nw = w.div_ceil(block).max(1);
     let mut med = vec![0.0f32; nh * nw];
     for by in 0..nh {
         for bx in 0..nw {

@@ -231,7 +231,7 @@ pub fn largest_rectangle(mask: &[bool], width: usize, height: usize) -> (usize, 
 }
 
 fn shrink_blocks(mask: &[bool], width: usize, height: usize, max_blocks: usize) -> (Vec<bool>, usize, usize, usize) {
-    let f = (((width.max(height) + max_blocks - 1) / max_blocks).max(1))
+    let f = (width.max(height).div_ceil(max_blocks).max(1))
         .min(width)
         .min(height);
     let wb = width / f;

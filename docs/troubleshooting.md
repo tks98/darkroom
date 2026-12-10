@@ -16,6 +16,8 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 After darkroom has fetched a field once, colour calibration of that field needs no network. To fetch a field in advance, run `darkroom catalog fetch --ra DEG --dec DEG --radius DEG` while you are online. `darkroom catalog status` shows what is stored and `darkroom catalog clear` deletes it. `doctor` also reports how much of the sky the store covers.
 
+darkroom checks every downloaded star lies in the sky area it was asked for. `coverage.json` records the size and an index digest of each file. If a file is later truncated, damaged or replaced, its area counts as missing and is downloaded again. If `color` says a local Gaia XP file is damaged, run `catalog fetch` for that field again. Stores written before these checks existed are downloaded again once.
+
 If `color` says that its input has no RA/DEC position in the FITS header, it cannot plate-solve locally. The subs need to carry the pointing.
 
 ## The master dark does not match the subs

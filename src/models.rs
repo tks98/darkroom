@@ -27,8 +27,32 @@ pub const DECONV_BYTES: u64 = 279_252_211;
 pub const DECONV_SHA256: &str = "36b88b422cf98521a27187bc230a5b9bb3565100f66c967911f7f5602bbe7198";
 
 const HF_BASE: &str = "https://huggingface.co/jromanghf/graxpert-models/resolve/main";
-pub const SPCC_DB_TARBALL_URL: &str =
-    "https://gitlab.com/free-astro/siril-spcc-database/-/archive/main/siril-spcc-database-main.tar.gz";
+/// Siril's SPCC database, pinned to one commit. The archive bytes are not guaranteed stable,
+/// so what is checked is a digest of its JSON entries (see [`spcc_entries_digest`]).
+pub const SPCC_DB_COMMIT: &str = "304efb29396e0aaf7a38adb10ef01fc8b236e70d";
+pub const SPCC_DB_TARBALL_URL: &str = "https://gitlab.com/free-astro/siril-spcc-database/-/archive/304efb29396e0aaf7a38adb10ef01fc8b236e70d/siril-spcc-database-304efb29396e0aaf7a38adb10ef01fc8b236e70d.tar.gz";
+pub const SPCC_DB_DIGEST: &str = "4e35c575c001160bec5a28ce9358ba94fee354c7841186e7b6160a8a1221084e";
+
+/// SHA-256 over `lowercase(relative path) NUL sha256(content) LF` of every `.json` entry, sorted
+/// by lowercase path. Paths that differ only by case are left out: upstream has one such pair,
+/// and on a case-insensitive disk one file of it overwrites the other.
+pub fn spcc_entries_digest(entries: &[(String, String)]) -> String {
+    let mut count: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    for (rel, _) in entries {
+        *count.entry(rel.to_lowercase()).or_default() += 1;
+    }
+    let mut keep: Vec<(String, &str)> = entries
+        .iter()
+        .filter(|(rel, _)| count[&rel.to_lowercase()] == 1)
+        .map(|(rel, h)| (rel.to_lowercase(), h.as_str()))
+        .collect();
+    keep.sort();
+    let mut h = Sha256::new();
+    for (rel, d) in keep {
+        h.update(format!("{rel}\0{d}\n").as_bytes());
+    }
+    hex::encode(h.finalize())
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ModelSpec {
@@ -284,6 +308,7 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
     let _ = fs::remove_dir_all(&tmp_dir);
     fs::create_dir_all(&tmp_dir)?;
 
+    let mut json_entries: Vec<(String, String)> = Vec::new();
     let unpack_res = (|| -> Result<()> {
         let dec = GzDecoder::new(&gz_bytes[..]);
         let mut archive = Archive::new(dec);
@@ -309,8 +334,13 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
                 if let Some(p) = out_path.parent() {
                     fs::create_dir_all(p)?;
                 }
-                let mut f = File::create(&out_path)?;
-                std::io::copy(&mut entry, &mut f)?;
+                let mut buf = Vec::new();
+                entry.read_to_end(&mut buf)?;
+                if rel.extension().and_then(|e| e.to_str()) == Some("json") {
+                    let rel_s = rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/");
+                    json_entries.push((rel_s, hex::encode(Sha256::digest(&buf))));
+                }
+                fs::write(&out_path, &buf)?;
             }
         }
         Ok(())
@@ -320,6 +350,15 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(e);
     }
+    let digest = spcc_entries_digest(&json_entries);
+    if digest != SPCC_DB_DIGEST {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(StageError::new(format!(
+            "the SPCC database download does not match the pinned revision {} (digest {digest}); nothing was installed",
+            &SPCC_DB_COMMIT[..8]
+        )));
+    }
+    fs::write(tmp_dir.join(".darkroom-pin"), format!("{SPCC_DB_COMMIT}\n"))?;
     if !tmp_dir.join("osc_sensors").is_dir() || !tmp_dir.join("wb_refs").is_dir() {
         let _ = fs::remove_dir_all(&tmp_dir);
         return Err(StageError::new(

@@ -645,7 +645,7 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             }
             serde_json::Value::Object(m)
         }
-        "starnet" => serde_json::json!({}),
+        "starnet" => starnet_params(s),
         "finish" => serde_json::json!({
             "gamma": s.get_f64("finish", "gamma"),
             "star_strength": s.get_f64("finish", "star_strength"),
@@ -1072,4 +1072,22 @@ fn stack_ram_budget() -> usize {
         .filter(|g| g.is_finite() && *g >= 0.0)
         .map(|g| (g * 1e9) as usize)
         .unwrap_or(16_000_000_000)
+}
+
+/// What decides the starless image: which StarNet program ran (kind and executable size and
+/// modification time, so an upgrade reruns the stage). No paths, so the record stays portable.
+fn starnet_params(s: &Settings) -> serde_json::Value {
+    let Some(b) = starnet::resolve_starnet_dir(s.get_str("starnet", "dir"))
+        .ok()
+        .and_then(|d| starnet::detect(&d))
+    else {
+        return serde_json::json!({ "program": "not found" });
+    };
+    let (size, mtime) = std::fs::metadata(b.exe())
+        .map(|m| {
+            let t = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+            (m.len(), t.map(|d| d.as_secs()).unwrap_or(0))
+        })
+        .unwrap_or((0, 0));
+    serde_json::json!({ "program": b.label(), "exe_size": size, "exe_mtime": mtime })
 }

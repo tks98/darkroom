@@ -495,7 +495,27 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
     let wf = (w - 1) as f64;
     let hf = (h - 1) as f64;
     match framing {
-        Framing::Cog => Canvas { ox: 0, oy: 0, width: w, height: h },
+        // As Siril: the reference frame's size, centred on the mean centre of all frames, so a
+        // session that drifted keeps the area most frames cover instead of the reference's.
+        Framing::Cog => {
+            let (mut sx, mut sy, mut n) = (0.0_f64, 0.0_f64, 0usize);
+            for reg in regs {
+                if let Some((cx, cy)) = reg.src_to_ref.apply(wf / 2.0, hf / 2.0) {
+                    sx += cx;
+                    sy += cy;
+                    n += 1;
+                }
+            }
+            if n == 0 {
+                return Canvas { ox: 0, oy: 0, width: w, height: h };
+            }
+            Canvas {
+                ox: (sx / n as f64 - wf / 2.0).round() as i32,
+                oy: (sy / n as f64 - hf / 2.0).round() as i32,
+                width: w,
+                height: h,
+            }
+        }
         Framing::Min => {
             let mut min_x = 0.0_f64;
             let mut min_y = 0.0_f64;
@@ -616,10 +636,29 @@ pub fn filter_frames(
         .copied()
         .filter(|&i| {
             let m = &metrics[i];
-            fwhm_cut.map_or(true, |c| m.wfwhm <= c)
-                && round_cut.map_or(true, |c| m.roundness >= c)
-                && bkg_cut.map_or(true, |c| m.bkg <= c)
-                && stars_cut.map_or(true, |c| (m.nbstars as f64) >= c)
+            fwhm_cut.is_none_or(|c| m.wfwhm <= c)
+                && round_cut.is_none_or(|c| m.roundness >= c)
+                && bkg_cut.is_none_or(|c| m.bkg <= c)
+                && stars_cut.is_none_or(|c| (m.nbstars as f64) >= c)
         })
         .collect()
+}
+
+#[cfg(test)]
+mod framing_tests {
+    use super::*;
+
+    fn shifted(dx: f64, dy: f64) -> Registration {
+        let h = Homography { m: [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] };
+        Registration { ref_to_src: h.invert().unwrap(), src_to_ref: h, inliers: 50, rms_px: 0.1 }
+    }
+
+    #[test]
+    fn cog_framing_follows_the_mean_frame_centre() {
+        // reference at 0, two frames drifted 30 px right and 12 px down
+        let regs = [shifted(0.0, 0.0), shifted(30.0, 12.0), shifted(30.0, 12.0)];
+        let refs: Vec<&Registration> = regs.iter().collect();
+        let c = compute_canvas(400, 300, &refs, Framing::Cog);
+        assert_eq!((c.ox, c.oy, c.width, c.height), (20, 8, 400, 300));
+    }
 }

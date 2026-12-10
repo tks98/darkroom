@@ -199,6 +199,74 @@ fn validate_header(raw: &[u8], expected_chunk: usize) -> Result<()> {
     Ok(())
 }
 
+fn parse_index(raw: &[u8]) -> Result<Vec<u32>> {
+    if raw.len() != INDEX_SIZE {
+        return Err(StageError::new(format!("Gaia XP index is {} bytes, not {INDEX_SIZE}", raw.len())));
+    }
+    let idx: Vec<u32> = raw.chunks_exact(4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+    if idx.windows(2).any(|w| w[1] < w[0]) {
+        return Err(StageError::new("Gaia XP index is not cumulative"));
+    }
+    Ok(idx)
+}
+
+/// The catalogue files stars by Gaia source_id, whose HEALPix number comes from a slightly
+/// different position, so a few stars sit just across the edge of their pixel.
+const EDGE_TOLERANCE_DEG: f64 = 0.02;
+
+/// Every record must lie in `pixel` (or within EDGE_TOLERANCE_DEG of it): catches a wrong
+/// byte range or a corrupt download.
+fn check_records(data: &[u8], pixel: usize) -> Result<()> {
+    if data.len() % RECORD_SIZE != 0 {
+        return Err(StageError::new(format!("{} bytes is not a whole number of Gaia XP records", data.len())));
+    }
+    let mut bad = 0usize;
+    for rec in data.chunks_exact(RECORD_SIZE) {
+        let ra = i32::from_le_bytes([rec[0], rec[1], rec[2], rec[3]]) as f64 * COORD_SCALE;
+        let dec = i32::from_le_bytes([rec[4], rec[5], rec[6], rec[7]]) as f64 * COORD_SCALE;
+        if !(-90.0..=90.0).contains(&dec) || !ra.is_finite() {
+            bad += 1;
+            continue;
+        }
+        if ang2pix(ra.rem_euclid(360.0), dec) == pixel {
+            continue;
+        }
+        let t = EDGE_TOLERANCE_DEG;
+        let cosd = dec.to_radians().cos().max(1e-3);
+        let near = [-t, 0.0, t].iter().any(|&da| {
+            [-t, 0.0, t].iter().any(|&dd| {
+                ang2pix((ra + da / cosd).rem_euclid(360.0), (dec + dd).clamp(-90.0, 90.0)) == pixel
+            })
+        });
+        if !near {
+            bad += 1;
+        }
+    }
+    if bad > 0 {
+        return Err(StageError::new(format!(
+            "{bad} of {} Gaia XP records do not lie in pixel {pixel} (corrupt download?)",
+            data.len() / RECORD_SIZE
+        )));
+    }
+    Ok(())
+}
+
+/// Size and index digest of a chunk file that is whole (valid header, cumulative index, as
+/// many records as the index says), else None.
+fn fingerprint(path: &Path, chunk: usize) -> Option<serde_json::Value> {
+    let size = fs::metadata(path).ok()?.len();
+    let mut head = vec![0u8; HEADER_SIZE + INDEX_SIZE];
+    File::open(path).ok()?.read_exact(&mut head).ok()?;
+    validate_header(&head[..HEADER_SIZE], chunk).ok()?;
+    let idx = parse_index(&head[HEADER_SIZE..]).ok()?;
+    if size != (HEADER_SIZE + INDEX_SIZE) as u64 + *idx.last()? as u64 * RECORD_SIZE as u64 {
+        return None;
+    }
+    use sha2::{Digest, Sha256};
+    let d = hex::encode(Sha256::digest(&head[HEADER_SIZE..]));
+    Some(serde_json::json!({ "size": size, "index": &d[..16] }))
+}
+
 // ---------------------------------------------------------------- Store
 
 pub struct Store {
@@ -227,13 +295,19 @@ impl Store {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
             return BTreeSet::new();
         };
+        if v.get("level").and_then(|x| x.as_u64()) != Some(LEVEL as u64)
+            || v.get("chunk_level").and_then(|x| x.as_u64()) != Some(CHUNK_LEVEL as u64)
+        {
+            return BTreeSet::new();
+        }
+        let files = v.get("chunks").cloned().unwrap_or(serde_json::Value::Null);
         let mut out = BTreeSet::new();
-        if let Some(arr) = v.get("pixels").or_else(|| v.get("runs")).and_then(|x| x.as_array()) {
+        if let Some(arr) = v.get("pixels").and_then(|x| x.as_array()) {
             for r in arr {
                 if let Some(pair) = r.as_array() {
                     if pair.len() == 2 {
                         if let (Some(a), Some(b)) = (pair[0].as_u64(), pair[1].as_u64()) {
-                            for p in a..=b {
+                            for p in a..=b.min(NPIX as u64 - 1) {
                                 out.insert(p as usize);
                             }
                         }
@@ -241,6 +315,16 @@ impl Store {
                 }
             }
         }
+        // A pixel counts only while its chunk file is whole and is the one recorded, so a damaged,
+        // truncated or replaced file is fetched again instead of giving SPCC fewer stars.
+        let mut ok_chunk: BTreeMap<usize, bool> = BTreeMap::new();
+        out.retain(|&p| {
+            let c = chunk_of(p);
+            *ok_chunk.entry(c).or_insert_with(|| {
+                let fp = fingerprint(&self.chunk_path(c), c);
+                fp.is_some() && files.get(c.to_string()) == fp.as_ref()
+            })
+        });
         out
     }
 
@@ -255,10 +339,17 @@ impl Store {
             }
             runs.push([p, p]);
         }
+        let mut chunks = serde_json::Map::new();
+        for c in pixels.iter().map(|&p| chunk_of(p)).collect::<BTreeSet<_>>() {
+            if let Some(fp) = fingerprint(&self.chunk_path(c), c) {
+                chunks.insert(c.to_string(), fp);
+            }
+        }
         let doc = serde_json::json!({
             "level": LEVEL,
             "chunk_level": CHUNK_LEVEL,
             "pixels": runs,
+            "chunks": chunks,
         });
         write_bytes_atomic(
             &self.coverage_path(),
@@ -305,10 +396,9 @@ impl Store {
                 "gaia_xp: fetching {} level-8 pixel(s) from chunk {chunk}",
                 pix_list.len()
             ));
-            self.fetch_chunk_pixels(&agent, chunk, &pix_list, &mut log)?;
-            for p in pix_list {
-                have.insert(p);
-            }
+            let kept_old = self.fetch_chunk_pixels(&agent, chunk, &pix_list, &have, &mut log)?;
+            have.retain(|&p| chunk_of(p) != chunk || kept_old.contains(&p));
+            have.extend(pix_list);
             self.save_coverage(&have)?;
         }
         Ok(self.root.clone())
@@ -358,42 +448,31 @@ impl Store {
         agent: &ureq::Agent,
         chunk: usize,
         pixels: &[usize],
+        known: &BTreeSet<usize>,
         log: &mut F,
-    ) -> Result<()> {
+    ) -> Result<BTreeSet<usize>> {
         let fname = chunk_name(chunk);
         // 1. Fetch remote header + index
         let hdr_idx = Self::http_range_get(agent, &fname, 0, (HEADER_SIZE + INDEX_SIZE - 1) as u64)?;
         let header_bytes = &hdr_idx[..HEADER_SIZE];
         validate_header(header_bytes, chunk)?;
-        let mut remote_idx = vec![0u32; PIX_PER_CHUNK];
-        for i in 0..PIX_PER_CHUNK {
-            let o = HEADER_SIZE + i * 4;
-            remote_idx[i] = u32::from_le_bytes([hdr_idx[o], hdr_idx[o + 1], hdr_idx[o + 2], hdr_idx[o + 3]]);
-        }
+        let remote_idx = parse_index(&hdr_idx[HEADER_SIZE..])?;
 
-        // 2. Load any existing local chunk records into a per-local-pixel map
+        // 2. Keep the records of pixels already recorded as fetched, from a local file that is
+        //    whole and of the same release as the remote one; anything else starts over.
         let base_pix = chunk * PIX_PER_CHUNK;
         let mut local_recs: BTreeMap<usize, Vec<u8>> = BTreeMap::new();
         let chunk_file = self.chunk_path(chunk);
-        if chunk_file.is_file() {
-            if let Ok(mut f) = File::open(&chunk_file) {
-                let mut lhdr = vec![0u8; HEADER_SIZE + INDEX_SIZE];
-                if f.read_exact(&mut lhdr).is_ok() {
-                    let mut lidx = vec![0u32; PIX_PER_CHUNK];
-                    for i in 0..PIX_PER_CHUNK {
-                        let o = HEADER_SIZE + i * 4;
-                        lidx[i] = u32::from_le_bytes([lhdr[o], lhdr[o + 1], lhdr[o + 2], lhdr[o + 3]]);
-                    }
-                    let mut all_data = Vec::new();
-                    if f.read_to_end(&mut all_data).is_ok() {
+        if fingerprint(&chunk_file, chunk).is_some() {
+            if let Ok(raw) = fs::read(&chunk_file) {
+                if raw[..HEADER_SIZE] == *header_bytes {
+                    if let Ok(lidx) = parse_index(&raw[HEADER_SIZE..HEADER_SIZE + INDEX_SIZE]) {
+                        let data = &raw[HEADER_SIZE + INDEX_SIZE..];
                         let mut prev = 0usize;
-                        for local in 0..PIX_PER_CHUNK {
-                            let end = lidx[local] as usize;
-                            if end > prev && end * RECORD_SIZE <= all_data.len() {
-                                local_recs.insert(
-                                    local,
-                                    all_data[prev * RECORD_SIZE..end * RECORD_SIZE].to_vec(),
-                                );
+                        for (local, &end) in lidx.iter().enumerate() {
+                            let end = end as usize;
+                            if end > prev && known.contains(&(base_pix + local)) {
+                                local_recs.insert(local, data[prev * RECORD_SIZE..end * RECORD_SIZE].to_vec());
                             }
                             prev = end;
                         }
@@ -401,6 +480,7 @@ impl Store {
                 }
             }
         }
+        let kept_old: BTreeSet<usize> = local_recs.keys().map(|l| base_pix + l).collect();
 
         // 3. Determine byte spans to fetch for requested pixels, merging gaps <= MERGE_GAP
         let data_base = (HEADER_SIZE + INDEX_SIZE) as u64;
@@ -436,7 +516,9 @@ impl Store {
             for (local, b0, b1) in items {
                 let off0 = (b0 - g0) as usize;
                 let off1 = (b1 - g0 + 1) as usize;
-                local_recs.insert(local, blob[off0..off1].to_vec());
+                let recs = &blob[off0..off1];
+                check_records(recs, base_pix + local)?;
+                local_recs.insert(local, recs.to_vec());
             }
         }
         log(&format!(
@@ -473,7 +555,7 @@ impl Store {
             return Err(e);
         }
         fs::rename(&tmp, &chunk_file)?;
-        Ok(())
+        Ok(kept_old)
     }
 
     /// Query all stars within `radius_deg` of `(ra_deg, dec_deg)` (sorted brightest first).
@@ -490,14 +572,16 @@ impl Store {
             if !path.is_file() {
                 continue;
             }
+            if fingerprint(&path, chunk).is_none() {
+                return Err(StageError::new(format!(
+                    "the local Gaia XP file {} is damaged; run `darkroom catalog fetch` for this field again",
+                    path.display()
+                )));
+            }
             let mut f = File::open(&path)?;
             let mut hdr_idx = vec![0u8; HEADER_SIZE + INDEX_SIZE];
             f.read_exact(&mut hdr_idx)?;
-            let mut idx = vec![0u32; PIX_PER_CHUNK];
-            for i in 0..PIX_PER_CHUNK {
-                let o = HEADER_SIZE + i * 4;
-                idx[i] = u32::from_le_bytes([hdr_idx[o], hdr_idx[o + 1], hdr_idx[o + 2], hdr_idx[o + 3]]);
-            }
+            let idx = parse_index(&hdr_idx[HEADER_SIZE..])?;
             let base_pix = chunk * PIX_PER_CHUNK;
             let data_base = (HEADER_SIZE + INDEX_SIZE) as u64;
             for p in pix_list {
@@ -559,4 +643,91 @@ pub fn field_of_fits(path: &Path, focal_mm: f64, pixel_um: f64) -> Option<(f64, 
     let diag_deg = (h.width as f64).hypot(h.height as f64) * scale_deg;
     let radius = (diag_deg * 0.75 + 0.5).clamp(0.5, 15.0);
     Some((ra, dec, radius))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(ra: f64, dec: f64) -> Vec<u8> {
+        let mut r = vec![0u8; RECORD_SIZE];
+        r[0..4].copy_from_slice(&((ra / COORD_SCALE).round() as i32).to_le_bytes());
+        r[4..8].copy_from_slice(&((dec / COORD_SCALE).round() as i32).to_le_bytes());
+        r
+    }
+
+    fn header(chunk: usize) -> Vec<u8> {
+        let mut h = vec![0u8; HEADER_SIZE];
+        h[49] = LEVEL as u8;
+        h[50] = CAT_TYPE_XP_SAMPLED;
+        h[51] = 1;
+        h[52] = CHUNK_LEVEL as u8;
+        h[53..57].copy_from_slice(&(chunk as u32).to_le_bytes());
+        h
+    }
+
+    #[test]
+    fn records_must_lie_in_their_pixel() {
+        let (ra, dec) = (148.99, 69.11);
+        let pix = ang2pix(ra, dec);
+        check_records(&record(ra, dec), pix).unwrap();
+        assert!(check_records(&record(ra + 10.0, dec), pix).is_err(), "far star accepted");
+        assert!(check_records(&record(ra, dec)[..RECORD_SIZE - 1], pix).is_err(), "partial record accepted");
+    }
+
+    #[test]
+    fn index_must_be_cumulative() {
+        let mut idx = vec![0u8; INDEX_SIZE];
+        idx[4..8].copy_from_slice(&5u32.to_le_bytes());
+        assert!(parse_index(&idx).is_err());
+        for i in 1..PIX_PER_CHUNK {
+            idx[i * 4..i * 4 + 4].copy_from_slice(&5u32.to_le_bytes());
+        }
+        assert_eq!(parse_index(&idx).unwrap()[PIX_PER_CHUNK - 1], 5);
+    }
+
+    #[test]
+    fn damaged_or_replaced_chunk_drops_its_coverage() {
+        let dir = std::env::temp_dir().join(format!("darkroom-gaia-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let store = Store::new(Some(dir.clone()));
+        let (ra, dec) = (148.99, 69.11);
+        let pix = ang2pix(ra, dec);
+        let chunk = chunk_of(pix);
+        let local = pix - chunk * PIX_PER_CHUNK;
+        let mut idx = vec![0u32; PIX_PER_CHUNK];
+        for v in idx.iter_mut().skip(local) {
+            *v = 1;
+        }
+        let mut file = header(chunk);
+        for v in &idx {
+            file.extend_from_slice(&v.to_le_bytes());
+        }
+        file.extend_from_slice(&record(ra, dec));
+        fs::write(store.chunk_path(chunk), &file).unwrap();
+        store.save_coverage(&BTreeSet::from([pix])).unwrap();
+        assert!(store.covered_pixels().contains(&pix));
+        assert_eq!(store.query_disc(ra, dec, 0.1).unwrap().len(), 1);
+
+        // truncated: no longer covered, and a query refuses the file
+        fs::write(store.chunk_path(chunk), &file[..file.len() - 10]).unwrap();
+        assert!(store.covered_pixels().is_empty());
+        assert!(store.query_disc(ra, dec, 0.1).is_err());
+
+        // whole but a different file than the one recorded: no longer covered
+        let mut other = file.clone();
+        other.extend_from_slice(&record(ra, dec));
+        let n = other.len();
+        let last = HEADER_SIZE + (PIX_PER_CHUNK - 1) * 4;
+        other[last..last + 4].copy_from_slice(&2u32.to_le_bytes());
+        for i in local..PIX_PER_CHUNK {
+            let o = HEADER_SIZE + i * 4;
+            other[o..o + 4].copy_from_slice(&2u32.to_le_bytes());
+        }
+        assert_eq!(n, HEADER_SIZE + INDEX_SIZE + 2 * RECORD_SIZE);
+        fs::write(store.chunk_path(chunk), &other).unwrap();
+        assert!(store.covered_pixels().is_empty());
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

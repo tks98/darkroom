@@ -36,7 +36,7 @@ darkroom fetch-models --deconv   # also the deconvolution model
 
 This downloads GraXpert's ONNX models and Siril's SPCC database of sensor and filter curves directly. It checks the size and SHA-256 of each file. `--bge` is accepted and does nothing, because the background model is always included. The models are GraXpert's, under CC BY-NC-SA 4.0. darkroom does not include them.
 
-If you already use GraXpert or Siril, darkroom also finds the models and the SPCC database in their usual folders.
+If you already use GraXpert or Siril, darkroom also finds the models and the SPCC database in their usual folders. The SPCC database that darkroom downloads is pinned to one commit of Siril's repository (304efb2). darkroom checks a digest of its contents and installs nothing if the download differs. A copy that Siril installed is used as Siril keeps it and is not checked against the pin.
 
 ## The star catalogue
 

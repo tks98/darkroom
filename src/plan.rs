@@ -556,7 +556,7 @@ pub fn run_plan_qr(file: &Path, out: &Path, yes: bool) -> Result<()> {
     if qr.is_empty() {
         return Err(StageError::new("ZWO's plan-sharing service returned no QR code"));
     }
-    let b64 = qr.split(',').last().unwrap_or(qr);
+    let b64 = qr.split(',').next_back().unwrap_or(qr);
     let png = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(|e| StageError::new(format!("invalid QR base64: {e}")))?;
