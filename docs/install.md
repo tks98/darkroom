@@ -1,6 +1,6 @@
 # Installing darkroom
 
-darkroom is one native program. You build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
+darkroom is one native program. You can download a release or build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
 
 | System | Stacking | AI models | Status |
 |---|---|---|---|
@@ -10,7 +10,26 @@ darkroom is one native program. You build it from source with Rust. It uses the 
 
 [Benchmarks](benchmarks.md) has the times for each.
 
-## Install
+## Download a release
+
+The [releases page](https://github.com/tks98/darkroom/releases) has a program for each system:
+
+| File | System | GPU stacking | AI models |
+|---|---|---|---|
+| `darkroom-<version>-aarch64-apple-darwin.tar.gz` | macOS on Apple Silicon | Metal | CoreML |
+| `darkroom-<version>-x86_64-pc-windows-msvc.zip` | Windows x64 | DirectX 12 or Vulkan | DirectML |
+| `darkroom-<version>-x86_64-unknown-linux-gnu.tar.gz` | Linux x64 with glibc 2.39 or newer (Ubuntu 24.04 and later) | Vulkan | CPU |
+
+For CUDA, or for another system, build from source (below).
+
+1. Check the download against `SHA256SUMS.txt` on the same page: `shasum -a 256 <file>` on macOS, `sha256sum <file>` on Linux, `certutil -hashfile <file> SHA256` on Windows.
+2. Unpack it. On Windows, keep the DLLs in the same folder as `darkroom.exe`: they are the DirectML library that the AI models use.
+3. On macOS, the program is not signed, so macOS blocks it the first time. Either open System Settings > Privacy & Security and choose Open Anyway after the first attempt, or remove the quarantine flag yourself with `xattr -d com.apple.quarantine darkroom`. Only do this for a file whose checksum matches.
+4. Run `darkroom fetch-models`, then `darkroom doctor`.
+
+Put the folder on your `PATH`, or run the program from it as `./darkroom`.
+
+## Install from source
 
 You need [rustup](https://rustup.rs). The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build. Newer cargo releases lay out `target/` differently, and the ONNX Runtime crate darkroom uses then fails to build on Windows.
 
