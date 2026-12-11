@@ -6,7 +6,7 @@ This page takes you from a new machine to a first finished image. The example is
 
 ## What you need
 
-- A Mac, Windows or Linux machine with rustup (the repository picks Rust 1.86). darkroom has been run on Apple Silicon and on Windows with an NVIDIA GPU; see the [install guide](install.md) for each system. On Linux or Windows without a GPU, the [Docker image](docker.md) is an option, but it runs on the CPU.
+- A Mac, Windows or Linux machine, with a [release](install.md#download-a-release) of darkroom or rustup to build it (the repository picks Rust 1.86). darkroom has been run on Apple Silicon and on Windows with an NVIDIA GPU; see the [install guide](install.md) for each system. On Linux or Windows without a GPU, the [Docker image](docker.md) is an option, but it runs on the CPU.
 - A folder of subs of one target, as FITS files. Use the same exposure, gain and filter for all of them.
 - A master dark that matches the exposure and gain of the subs. The Seestar keeps its own master darks. A cooled camera usually has folders of raw darks, bias frames and flats instead (see [calibration frames](usage.md#calibration-frames)).
 - RAM for the stack. darkroom keeps the calibrated frames in RAM, up to 16 GB. Beyond that it reads the subs a second time while it stacks, and writes no temporary file.

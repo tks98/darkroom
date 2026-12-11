@@ -32,7 +32,7 @@ An optional `deconv` stage sharpens the linear image with GraXpert's deconvoluti
 
 ## Quick start
 
-You need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
+The [releases page](https://github.com/tks98/darkroom/releases) has ready-built programs for macOS on Apple Silicon, Windows and Linux (see [install](docs/install.md#download-a-release)). To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
 
 ```sh
 git clone https://github.com/tks98/darkroom.git
