@@ -18,7 +18,7 @@ The [releases page](https://github.com/tks98/darkroom/releases) has a program fo
 |---|---|---|---|
 | `darkroom-<version>-aarch64-apple-darwin.tar.gz` | macOS on Apple Silicon | Metal | CoreML |
 | `darkroom-<version>-x86_64-pc-windows-msvc.zip` | Windows x64 | DirectX 12 or Vulkan | DirectML |
-| `darkroom-<version>-x86_64-unknown-linux-gnu.tar.gz` | Linux x64 with glibc 2.39 or newer (Ubuntu 24.04 and later) | Vulkan | CPU |
+| `darkroom-<version>-x86_64-unknown-linux-gnu.tar.gz` | Linux x64 with glibc 2.35 or newer (Ubuntu 22.04 and later) | Vulkan | CPU |
 
 For CUDA, or for another system, build from source (below).
 

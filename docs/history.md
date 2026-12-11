@@ -298,3 +298,11 @@ On the Windows PC, `stack` took 16 s for M42 and 42 s for M31, against 13 s and 
 Pass 1 now decodes, calibrates, measures and packs each sub 32 rows at a time, so the data stays in the CPU cache. Rereading the subs during stacking works the same way. On x86, packing to f16 uses the F16C instructions when the CPU has them. Rereading the subs is now faster than the temporary file on the Mac too, so it is the default everywhere and `stack` writes nothing but its output.
 
 The output is the same, bit for bit, on M81, M42 and M31. M31's `stack` went from 42 s to 23 s on the PC and from 29 s to about 18 s on the Mac. [Performance](performance.md) describes this and the earlier speed work on both machines.
+
+## Preparing the 2.0.0 release
+
+Before tagging 2.0.0 I built the release archives with the release workflow and ran them. Three problems came up:
+
+- The Windows zip held only `darkroom.exe`, so Windows loaded its own, possibly older, `DirectML.dll`. The zip now includes the DirectML library from the build, and on the test PC the program loads that copy.
+- GitHub's `ubuntu-latest` is now Ubuntu 26.04, so the Linux binary needed glibc 2.43 and would not start on older distributions. The Linux build now runs on Ubuntu 22.04 and needs glibc 2.35.
+- A new end-to-end test runs `init` and `run --to stack` on synthetic subs. On Windows, `init` in a debug build overflowed the 1 MB stack that Windows gives the main thread. The program now runs on a thread with an 8 MB stack, as it has on macOS and Linux. The release build was not affected.
