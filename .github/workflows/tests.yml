@@ -32,9 +32,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.86.0  # pinned: ort-sys 2.0.0-rc.10 breaks under newer cargo build-dir layout
+        uses: dtolnay/rust-toolchain@feae096c835e72fd70e52051fb89a117c412dbc6  # 1.86.0 branch; pinned: ort-sys 2.0.0-rc.10 breaks under newer cargo build-dir layout
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
       - name: Test
         run: cargo test --locked
       - name: Build release binary

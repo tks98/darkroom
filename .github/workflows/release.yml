@@ -41,9 +41,9 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@1.86.0  # pinned: ort-sys 2.0.0-rc.10 breaks under newer cargo build-dir layout
+        uses: dtolnay/rust-toolchain@feae096c835e72fd70e52051fb89a117c412dbc6  # 1.86.0 branch; pinned: ort-sys 2.0.0-rc.10 breaks under newer cargo build-dir layout
       - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
       - name: Test
         run: cargo test --locked
       - name: Build release binary
@@ -60,6 +60,13 @@ jobs:
           PKG="darkroom-${TAG}-${TARGET}"
           mkdir -p "dist/${PKG}"
           cp "target/release/${BIN}" "dist/${PKG}/"
+          # ONNX Runtime's copy-dylibs puts runtime libraries (DirectML.dll on Windows) next to
+          # the binary, often as symlinks into its download cache. Copy the files themselves.
+          shopt -s nullglob
+          for lib in target/release/*.dll target/release/*.dylib target/release/*.so target/release/*.so.*; do
+            cp -L "${lib}" "dist/${PKG}/"
+          done
+          ls -l "dist/${PKG}"
           cp README.md "dist/${PKG}/"
           if [ -f LICENSE ]; then cp LICENSE "dist/${PKG}/"; fi
           mkdir -p artifacts
@@ -69,7 +76,7 @@ jobs:
             (cd dist && 7z a -tzip "../artifacts/${PKG}.zip" "${PKG}")
           fi
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4.6.2
         with:
           name: darkroom-${{ matrix.target }}
           path: artifacts/*
@@ -83,8 +90,13 @@ jobs:
     permissions:
       contents: write
     steps:
+      - name: Check out the release notes
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4.4.0
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
       - name: Download all artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
           path: release-assets
           merge-multiple: true
@@ -96,13 +108,16 @@ jobs:
       - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}  # this job has no checkout, so gh needs the repo named
+          GH_REPO: ${{ github.repository }}  # name the repo explicitly; the checkout above is only for the notes
           TAG: ${{ github.ref_name }}
         run: |
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" release-assets/* --clobber
           else
-            gh release create "${TAG}" release-assets/* \
-              --title "darkroom ${TAG}" \
-              --generate-notes
+            NOTES="docs/releases/${TAG}.md"
+            if [ -f "${NOTES}" ]; then
+              gh release create "${TAG}" release-assets/* --title "darkroom ${TAG}" --notes-file "${NOTES}"
+            else
+              gh release create "${TAG}" release-assets/* --title "darkroom ${TAG}" --generate-notes
+            fi
           fi
