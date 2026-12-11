@@ -686,6 +686,7 @@ fn test_calibrate_cfa_rows_and_fits_direct_match_full_frame() {
         ram_store.put(f_idx, pack_cfa_f16(&full)).unwrap();
     }
 
+    let first_path = sources[0].path.clone();
     let mut direct = FrameStore::new_fits_direct(sources, w, h, Arc::clone(&calib));
     // Force small read-ahead budget (8 rows/frame) so refills happen in both directions
     direct.set_read_budget((2 * w * 2 * 8) as u64);
@@ -696,6 +697,14 @@ fn test_calibrate_cfa_rows_and_fits_direct_match_full_frame() {
             let got = direct.read_rows(fi, y0, rows).unwrap();
             assert_eq!(got, expected, "FitsDirect mismatch frame={fi} rows={y0}+{rows}");
         }
+    }
+
+    // Mix a cached slot with a streamed slot and change their stacking order.
+    direct.put(0, ram_store.read_rows(0, 0, h).unwrap()).unwrap();
+    direct.keep(&[1, 0]);
+    std::fs::remove_file(first_path).unwrap();
+    for (i, slot) in [1, 0].into_iter().enumerate() {
+        assert_eq!(direct.read_rows(i, 11, 9).unwrap(), ram_store.read_rows(slot, 11, 9).unwrap());
     }
 
     let _ = std::fs::remove_dir_all(&dir);

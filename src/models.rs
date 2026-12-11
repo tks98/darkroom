@@ -283,6 +283,45 @@ pub fn fetch_deconv_model<F: FnMut(&str)>(log: F) -> Result<PathBuf> {
     ensure_model(&deconv_model_path(), &SPEC_DECONV, log)
 }
 
+/// The input comes from `fetch_deconv_model`. Pin the derived bytes as well so a
+/// corrupted or substituted cache entry cannot reach ONNX Runtime.
+#[cfg(all(target_os = "macos", not(feature = "cuda")))]
+pub(crate) fn cache_deconv_upsampling(upstream: &Path) -> Result<(PathBuf, bool)> {
+    const DERIVED_SHA256: &str =
+        "1df0c9804dca8b358d41691a95e59648075fe77d953d3d0d5f5ee2963f512e9b";
+    let dir = crate::paths::models_dir()
+        .join("deconvolution-object-ai-models")
+        .join(DECONV_VERSION);
+    let path = dir.join(format!("upsampling-{DERIVED_SHA256}.onnx"));
+    if sha256_file(&path).is_ok_and(|hash| hash == DERIVED_SHA256) {
+        return Ok((path, false));
+    }
+
+    fs::create_dir_all(&dir)?;
+    let tmp = temp_beside(&path);
+    let result = (|| -> Result<()> {
+        let input = fs::read(upstream)?;
+        if hex::encode(Sha256::digest(&input)) != DECONV_SHA256 {
+            return Err(StageError::new("the upstream deconvolution model changed while deriving its cache"));
+        }
+        let mut writer = std::io::BufWriter::new(File::create(&tmp)?);
+        crate::deconv_model::rewrite(&input, &mut writer)?;
+        writer.flush()?;
+        drop(writer);
+
+        if sha256_file(&tmp)? != DERIVED_SHA256 {
+            return Err(StageError::new("derived deconvolution model SHA-256 mismatch"));
+        }
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result?;
+    Ok((path, true))
+}
+
 /// Ensure Siril's open SPCC JSON database (`osc_sensors.json`, `osc_filters.json`, `wb_refs.json`)
 /// is available locally, downloading the tarball from GitLab if needed.
 pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {

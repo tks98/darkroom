@@ -581,7 +581,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(v) = stride { ov.insert(("denoise".into(), "stride".into()), Val::Int(v)); }
             if cpu { ov.insert(("denoise".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
-            run_single_stage(&work, "denoise", &s, None, true, || run_stage_denoise(&work, &s))
+            run_single_stage(&work, "denoise", &s, None, true, || run_stage_denoise(&work, &s, true))
         }
         Cmd::Deconv { work, config, strength, psf, sky_strength, cpu } => {
             let mut ov = HashMap::new();

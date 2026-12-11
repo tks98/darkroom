@@ -145,9 +145,13 @@ A larger `stride` makes fewer tiles. On M42, `stride = 192` took 7.2 s against 1
 
 `sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
+Darkroom keeps one reusable denoise prediction beside the outputs in `.denoise-prediction.bin`. Changing only a denoise strength reuses the prediction and rewrites the output FITS files. The cache takes 12 bytes per image pixel and can be deleted at any time. `darkroom run --force` recomputes the prediction when it runs `denoise`.
+
 ## [deconv]
 
 This stage is an optional deconvolution with GraXpert's object deconvolution model, between `denoise` and `stretch`. It is off by default. It needs GraXpert's model (1.0.1, 279 MB). The first time, `darkroom deconv` downloads it. You can also download it ahead with `darkroom fetch-models --deconv`. If the file is somewhere else, set `DARKROOM_DECONV_MODEL`.
+
+With CoreML, darkroom derives a faster graph locally from the verified upstream model. The derived file uses about 279 MB in the model cache. Darkroom verifies its SHA-256 before using it and rebuilds it if it is missing or damaged. If it cannot prepare or run the faster graph, it uses the upstream model. CPU, DirectML and CUDA use the upstream graph. Existing deconvolution results on macOS rerun once after the upgrade.
 
 | Key | Default | Meaning |
 |---|---|---|

@@ -306,3 +306,8 @@ Before tagging 2.0.0 I built the release archives with the release workflow and 
 - The Windows zip held only `darkroom.exe`, so Windows loaded its own, possibly older, `DirectML.dll`. The zip now includes the DirectML library from the build, and on the test PC the program loads that copy.
 - GitHub's `ubuntu-latest` is now Ubuntu 26.04, so the Linux binary needed glibc 2.43 and would not start on older distributions. The Linux build now runs on Ubuntu 22.04 and needs glibc 2.35.
 - A new end-to-end test runs `init` and `run --to stack` on synthetic subs. On Windows, `init` in a debug build overflowed the 1 MB stack that Windows gives the main thread. The program now runs on a thread with an 8 MB stack, as it has on macOS and Linux. The release build was not affected.
+
+
+## Faster CoreML deconvolution
+
+Darkroom derives and caches a faster CoreML graph from the SHA-256-verified GraXpert object model. The five transposed convolutions use smaller convolutions and a pixel shuffle with the same learned weights. Warm M31 deconvolution took 12.16 s with the release build against about 16 s with the upstream graph. The M31 and M42 target and sky FITS files matched byte for byte. The macOS stage algorithm version advances because a different graph can change floating-point rounding. [Performance](performance.md#coreml-deconvolution-upsampling)

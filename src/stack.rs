@@ -641,6 +641,14 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     let per_frame_bytes = w * h * 2;
     let total_cfa_bytes = per_frame_bytes.saturating_mul(cfg.subs.len());
     let cache_in_ram = total_cfa_bytes <= cfg.ram_budget_bytes;
+    // Leave room for row read-ahead and GPU staging when the full session cannot fit.
+    let ram_slots = if cache_in_ram {
+        cfg.subs.len()
+    } else if cfg.overflow == Overflow::ReadSubs {
+        (cfg.ram_budget_bytes / 2) / per_frame_bytes
+    } else {
+        0
+    };
     let cache_dir = cfg
         .out
         .parent()
@@ -745,10 +753,11 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         } else {
             cfg.subs
                 .par_iter()
+                .enumerate()
                 .map_init(
                     || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
-                    |(raw_buf, data_buf, lum_buf), path| {
-                        process_sub(path, raw_buf, data_buf, lum_buf, cache_in_ram)
+                    |(raw_buf, data_buf, lum_buf), (slot, path)| {
+                        process_sub(path, raw_buf, data_buf, lum_buf, slot < ram_slots)
                     },
                 )
                 .collect()
@@ -773,12 +782,20 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         st
     } else {
         let mut sources = Vec::with_capacity(cfg.subs.len());
-        for res in pass1 {
-            let (m, _c, src) = res?;
+        let mut packed = Vec::with_capacity(ram_slots);
+        for (slot, res) in pass1.into_iter().enumerate() {
+            let (m, frame, src) = res?;
             metrics.push(m);
             sources.push(src);
+            if let Some(frame) = frame {
+                packed.push((slot, frame));
+            }
         }
-        FrameStore::new_fits_direct_multi(sources, w, h, calibs.clone())
+        let mut st = FrameStore::new_fits_direct_multi(sources, w, h, calibs.clone());
+        for (slot, frame) in packed {
+            st.put(slot, frame)?;
+        }
+        st
     };
     compute_wfwhm(&mut metrics);
     let pass1_secs = t_p1.elapsed().as_secs_f64();
@@ -796,7 +813,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             )
         } else {
             format!(
-                "{:.2} GB f16 CFA over the {:.0} GB RAM budget: stacking reads the subs again, no temporary file",
+                "{:.2} GB f16 CFA over the {:.0} GB RAM budget: cached {ram_slots} subs, rereading uncached subs without a temporary file",
                 total_cfa_bytes as f64 / 1e9,
                 cfg.ram_budget_bytes as f64 / 1e9,
             )
@@ -1088,6 +1105,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 cfg.sigma_low,
                 cfg.sigma_high,
                 feather_px,
+                &mut log,
             )?
         };
         (label, r, g, b)
@@ -1508,7 +1526,7 @@ mod tests {
             let (gr, gg, gb) = gpu
                 .stack_all_strips(
                     &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs, &scales,
-                    &offsets, &weights, 3.0, 3.0, 0.0,
+                    &offsets, &weights, 3.0, 3.0, 0.0, &mut |_| {},
                 )
                 .unwrap();
             let g = [gr, gg, gb].concat();
@@ -1523,6 +1541,51 @@ mod tests {
             assert!(mean_diff < 1e-5, "wgpu vs CPU mean diff = {mean_diff}");
             assert!(g.iter().any(|&v| v > 0.2), "GPU stack lost the stars");
         }
+    }
+
+    #[test]
+    fn shared_cfa_rotates_across_groups_and_retries_with_staging() {
+        let Ok(mut gpu) = GpuStacker::try_new() else {
+            return;
+        };
+        if !gpu.supports_shared_cfa() {
+            return;
+        }
+
+        let (w, h, n) = (128, 540, 5);
+        let frames = synthetic_frames(n, w, h);
+        let homs = turned(n, w, h);
+        let canvas = Canvas { ox: 4, oy: 6, width: w - 12, height: 512 };
+        let store = store_of(&frames, w, h, true, &std::env::temp_dir());
+        let scales = vec![[1.0; 3]; n];
+        let offsets = vec![[0.0; 3]; n];
+        let weights = vec![1.0; n];
+        // Five groups per strip make the next strip start on the other slot.
+        gpu.test_cfa_group_cap = Some(40_000);
+        let run = |gpu: &GpuStacker, request_shared| {
+            let mut messages = Vec::new();
+            let (r, g, b) = gpu.stack_with_upload(
+                &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas,
+                &homs, &scales, &offsets, &weights, 3.0, 3.0, 0.0, request_shared,
+                &mut |message| messages.push(message.to_owned()),
+            ).unwrap();
+            let pixels = r.into_iter().chain(g).chain(b).map(f32::to_bits).collect::<Vec<_>>();
+            (pixels, messages)
+        };
+
+        let (staged, messages) = run(&gpu, false);
+        assert!(messages.iter().any(|m| m.contains("staged CFA uploads (10 groups across 2 strips)")), "{messages:?}");
+        let (shared, messages) = run(&gpu, true);
+        assert!(messages.iter().any(|m| m.contains("shared CFA uploads (10 groups across 2 strips)")), "{messages:?}");
+        assert!(!messages.iter().any(|m| m.contains("retrying")), "{messages:?}");
+        assert!(shared == staged, "shared and staged pixels differ");
+
+        gpu.test_fail_shared_upload = Some(7);
+        let (retried, messages) = run(&gpu, true);
+        assert!(messages.iter().any(|m| m.contains("injected shared upload failure") && m.contains("retrying")), "{messages:?}");
+        assert!(messages.iter().any(|m| m.contains("staged CFA uploads (10 groups across 2 strips)")), "{messages:?}");
+        assert!(retried == staged, "staged retry pixels differ");
+        println!("verified 10 shared groups across 2 strips and staged retry after the seventh upload failed");
     }
 
     #[test]

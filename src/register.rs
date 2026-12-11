@@ -323,29 +323,76 @@ pub fn fit_homography(pairs: &[(f64, f64, f64, f64)]) -> Option<Homography> {
     Some(Homography { m })
 }
 
-fn match_inliers(h: &Homography, ref_stars: &[Star], src_stars: &[Star], tol: f64) -> Vec<(f64, f64, f64, f64)> {
-    let tol2 = tol * tol;
-    let mut matches = Vec::new();
-    for rs in ref_stars {
-        let Some((px, py)) = h.apply(rs.x, rs.y) else {
-            continue;
-        };
-        let mut best_d2 = tol2;
-        let mut best = None;
-        for ss in src_stars {
-            let dx = ss.x - px;
-            let dy = ss.y - py;
-            let d2 = dx * dx + dy * dy;
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best = Some((ss.x, ss.y));
+struct StarGrid<'a> {
+    stars: &'a [Star],
+    cells: HashMap<(i32, i32), usize>,
+    previous: Vec<usize>,
+}
+
+impl<'a> StarGrid<'a> {
+    const CELL_SIZE: f64 = 10.0; // largest search radius
+
+    fn cell(x: f64, y: f64) -> (i32, i32) {
+        ((x / Self::CELL_SIZE).floor() as i32, (y / Self::CELL_SIZE).floor() as i32)
+    }
+
+    fn new(stars: &'a [Star]) -> Self {
+        let mut cells = HashMap::with_capacity(stars.len());
+        let mut previous = Vec::with_capacity(stars.len());
+        for (idx, star) in stars.iter().enumerate() {
+            let old_head = cells.insert(Self::cell(star.x, star.y), idx);
+            previous.push(old_head.unwrap_or(stars.len()));
+        }
+        Self { stars, cells, previous }
+    }
+
+    fn match_inliers(
+        &self,
+        h: &Homography,
+        ref_stars: &[Star],
+        src_limit: usize,
+        tol: f64,
+    ) -> Vec<(f64, f64, f64, f64)> {
+        let tol2 = tol * tol;
+        let mut matches = Vec::new();
+        for rs in ref_stars {
+            let Some((px, py)) = h.apply(rs.x, rs.y) else {
+                continue;
+            };
+            let (x0, y0) = Self::cell(px - tol, py - tol);
+            let (x1, y1) = Self::cell(px + tol, py + tol);
+            let mut best_d2 = tol2;
+            let mut best_idx = src_limit;
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    let Some(&head) = self.cells.get(&(x, y)) else {
+                        continue;
+                    };
+                    let mut idx = head;
+                    while idx < self.stars.len() && idx >= src_limit {
+                        idx = self.previous[idx];
+                    }
+                    while idx < src_limit {
+                        let ss = &self.stars[idx];
+                        let dx = ss.x - px;
+                        let dy = ss.y - py;
+                        let d2 = dx * dx + dy * dy;
+                        // Earlier source stars win ties, as in the original linear scan.
+                        if d2 < best_d2 || (d2 == best_d2 && d2 < tol2 && idx < best_idx) {
+                            best_d2 = d2;
+                            best_idx = idx;
+                        }
+                        idx = self.previous[idx];
+                    }
+                }
+            }
+            if best_idx < src_limit {
+                let ss = &self.stars[best_idx];
+                matches.push((rs.x, rs.y, ss.x, ss.y));
             }
         }
-        if let Some((sx, sy)) = best {
-            matches.push((rs.x, rs.y, sx, sy));
-        }
+        matches
     }
-    matches
 }
 
 pub fn register_frame(ref_idx: &RefIndex, src_stars: &[Star]) -> Option<Registration> {
@@ -364,17 +411,18 @@ pub fn register_frame_with_seed(
     }
 
     let ref_top = &ref_idx.stars[..ref_idx.stars.len().min(80)];
-    let src_top = &src_stars[..src_stars.len().min(80)];
+    let src_top = src_stars.len().min(80);
+    let src_grid = StarGrid::new(src_stars);
 
     // Fast path: try the temporal seed (or identity) first. If enough stars match directly,
     // skip building 11,480 triangles and go straight to the exact 3-pass homography refinement.
     let mut fast_h: Option<Homography> = None;
     let mut fast_count = 0usize;
     let try_seed = |h0: &Homography, best_c: &mut usize, best_h: &mut Option<Homography>| {
-        let inl = match_inliers(h0, ref_top, src_top, 10.0);
+        let inl = src_grid.match_inliers(h0, ref_top, src_top, 10.0);
         if inl.len() >= 18 && inl.len() > *best_c {
             if let Some(hf) = fit_affine(&inl) {
-                let inl2 = match_inliers(&hf, ref_top, src_top, 4.0);
+                let inl2 = src_grid.match_inliers(&hf, ref_top, src_top, 4.0);
                 if inl2.len() >= 16 && inl2.len() > *best_c {
                     *best_c = inl2.len();
                     *best_h = Some(hf);
@@ -440,7 +488,7 @@ pub fn register_frame_with_seed(
                 let Some(h) = fit_similarity(&[p0, p1]) else {
                     continue;
                 };
-                let inl = match_inliers(&h, ref_top, src_top, 3.0);
+                let inl = src_grid.match_inliers(&h, ref_top, src_top, 3.0);
                 if inl.len() > best_count {
                     best_count = inl.len();
                     best_h = Some(h);
@@ -448,7 +496,7 @@ pub fn register_frame_with_seed(
             }
         }
 
-        let id_inl = match_inliers(&Homography::identity(), ref_top, src_top, 5.0);
+        let id_inl = src_grid.match_inliers(&Homography::identity(), ref_top, src_top, 5.0);
         if id_inl.len() > best_count {
             best_count = id_inl.len();
             best_h = Some(Homography::identity());
@@ -461,7 +509,7 @@ pub fn register_frame_with_seed(
     }
 
     for &(tol, use_homog) in &[(3.5, false), (2.2, true), (1.5, true)] {
-        let pairs = match_inliers(&h, &ref_idx.stars, src_stars, tol);
+        let pairs = src_grid.match_inliers(&h, &ref_idx.stars, src_stars.len(), tol);
         if pairs.len() < 6 {
             return None;
         }
@@ -475,7 +523,7 @@ pub fn register_frame_with_seed(
         }
     }
 
-    let final_pairs = match_inliers(&h, &ref_idx.stars, src_stars, 1.8);
+    let final_pairs = src_grid.match_inliers(&h, &ref_idx.stars, src_stars.len(), 1.8);
     if final_pairs.len() < 6 {
         return None;
     }
@@ -681,8 +729,23 @@ pub fn filter_frames(
 }
 
 #[cfg(test)]
-mod framing_tests {
+mod tests {
     use super::*;
+
+    #[test]
+    fn star_grid_preserves_radius_and_source_order() {
+        let star = |x, y| Star { x, y, flux: 1.0, fwhm: 2.0, roundness: 1.0 };
+        let src = [star(11.0, 0.0), star(9.0, 0.0), star(10.0, 0.0), star(-1.0, -1.0)];
+        let refs = [star(10.0, 0.0), star(-2.0, -2.0), star(19.0, 0.0)];
+        let grid = StarGrid::new(&src);
+        let identity = Homography::identity();
+        assert_eq!(grid.match_inliers(&identity, &refs, 2, 2.0), vec![(10.0, 0.0, 11.0, 0.0)]);
+        assert_eq!(
+            grid.match_inliers(&identity, &refs, src.len(), 2.0),
+            vec![(10.0, 0.0, 10.0, 0.0), (-2.0, -2.0, -1.0, -1.0)]
+        );
+        assert!(grid.match_inliers(&identity, &refs, 2, 1.0).is_empty());
+    }
 
     fn shifted(dx: f64, dy: f64) -> Registration {
         let h = Homography { m: [1.0, 0.0, dx, 0.0, 1.0, dy, 0.0, 0.0, 1.0] };

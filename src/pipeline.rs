@@ -47,6 +47,9 @@ pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
         // 3: with sky_strength, the sky version is stretched with the target's curve.
         "stretch" => 3,
+        // The locally derived CoreML graph can change floating-point rounding.
+        #[cfg(all(target_os = "macos", not(feature = "cuda")))]
+        "deconv" => 3,
         _ => 2, // v2 pure-Rust native pipeline
     }
 }
@@ -426,7 +429,7 @@ pub fn run_stage_color(work: &Path, s: &Settings) -> Result<()> {
     check_outputs(&[dst], &slog.path)
 }
 
-pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
+pub fn run_stage_denoise(work: &Path, s: &Settings, reuse_prediction: bool) -> Result<()> {
     let work = resolve_path(work);
     let src = require_file(
         &work.join(SPCC_FILE),
@@ -448,6 +451,7 @@ pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
         s.get_i64("denoise", "stride") as usize,
         s.get_bool("denoise", "cpu"),
         sky,
+        reuse_prediction,
         |m| slog.log(m),
     )?;
     let mut outs = vec![dst];
@@ -957,7 +961,7 @@ pub fn run_pipeline(
             "stack" => run_stage_stack(&work, table.as_ref().unwrap(), "stack")?,
             "bge" => run_stage_bge(&work, s)?,
             "color" => run_stage_color(&work, s)?,
-            "denoise" => run_stage_denoise(&work, s)?,
+            "denoise" => run_stage_denoise(&work, s, !force)?,
             "deconv" => run_stage_deconv(&work, s)?,
             "stretch" => run_stage_stretch(&work, s)?,
             "starnet" => run_stage_starnet(&work, s)?,
@@ -1155,8 +1159,7 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
 }
 
 
-/// RAM for caching calibrated frames before the stack spills them to a scratch file next to
-/// the output: 16 GB, or DARKROOM_STACK_RAM_GB.
+/// Budget for retaining calibrated frames in RAM, 16 GB unless DARKROOM_STACK_RAM_GB is set.
 fn stack_ram_budget() -> usize {
     std::env::var("DARKROOM_STACK_RAM_GB")
         .ok()
