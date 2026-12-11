@@ -1,0 +1,12 @@
+flowchart TD
+    subs[("subs and masters")] --> stack
+    stack -- "stack.fit" --> bge
+    bge -- "bge.fits" --> color
+    color -- "spcc.fit" --> denoise
+    denoise -- "denoised.fits" --> stretch
+    denoise -. "optional" .-> deconv
+    deconv -. "deconvolved.fits" .-> stretch
+    stretch -- "stretched.tif" --> starnet
+    stretch -- "stretched.tif" --> finish
+    starnet -- "starless.tif" --> finish
+    finish --> F["final.tif, final.jpg"]

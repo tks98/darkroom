@@ -1,0 +1,5 @@
+flowchart TD
+    r1["u16 sub, 17 MB"] --> d1["decode"] --> m1[("f32 frame, 33 MB, in RAM")]
+    m1 <--> c1["calibrate"]
+    m1 --> s1["statistics and luminance"]
+    m1 --> p1["pack to f16"] --> o1["f16 frame, 16 MB"]

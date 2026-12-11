@@ -1,0 +1,5 @@
+flowchart TD
+    r2["u16 sub, 17 MB"] --> b2["next 32 rows, plus 2-row margins<br/>about 0.6 MB, stays in the CPU cache"]
+    b2 --> d2["decode, calibrate, sample statistics,<br/>bin luminance, pack to f16"]
+    d2 -- "more rows" --> b2
+    d2 --> o2["f16 frame, 16 MB"]
