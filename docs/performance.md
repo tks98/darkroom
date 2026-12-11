@@ -33,6 +33,24 @@ The PC has only the first session of M81, so its M81 column has fewer subs. The 
 2. **Registration (CPU).** It matches the stars of each sub to a reference sub and rejects the worst subs. This takes 0.2 to 2.4 s.
 3. **The stack phase (GPU).** The output image is split into horizontal strips. For each strip, the GPU debayers and warps a window of every kept sub, then runs a winsorized sigma-clipped mean over all of them.
 
+```mermaid
+flowchart LR
+    subgraph P1["1. Pass 1 (CPU, all threads)"]
+        R["read sub"] --> K["32-row blocks:<br/>decode, calibrate,<br/>sample stats, bin, pack f16"]
+        K --> ST["find stars on<br/>binned luminance"]
+    end
+    subgraph RG["2. Registration (CPU)"]
+        M["match stars,<br/>reject worst subs"]
+    end
+    subgraph GP["3. Stack phase (GPU, strip by strip)"]
+        U["upload rows of<br/>every kept frame"] --> DB["debayer + warp<br/>8 frames per dispatch"] --> SC["sigma-clipped mean"] --> RB["read back strip"]
+    end
+    K -- "f16 frames, up to 16 GB" --> RAM[("RAM")]
+    P1 --> RG --> GP
+    RAM --> U
+    SUBS[("subs on disk")] -. "over the budget:<br/>reread and calibrate" .-> U
+```
+
 The RAM budget holds 16 GB of f16 frames, about 650 Seestar subs. Beyond that, the stack phase reads the kept subs again and calibrates the rows it needs. M31's frames are 24 GB, so M31 always takes this path.
 
 ## Changes that help both machines
@@ -53,6 +71,22 @@ darkroom has one GPU code path: the WGSL shaders in `shaders/stack.wgsl`, which 
 | Double-buffered readback | Two sets of readback buffers take turns. The CPU copies strip *n − 1* to the output while the GPU stacks strip *n*. The stack bind group and its parameter buffer are made once per stack. | tks98/darkroom#45 |
 | Direct upload | Rayon threads write the raw rows of each frame straight into wgpu's upload buffer (`Queue::write_buffer_with`), so there is no extra copy on one thread. There are two raw-row buffers, one per strip in turn. | tks98/darkroom#46 |
 
+The GPU loop overlaps the CPU and the GPU. While the GPU works on strip *n*, the CPU threads fill the upload buffer for strip *n + 1* and copy strip *n − 1* to the output image:
+
+```mermaid
+sequenceDiagram
+    participant CPU as CPU threads
+    participant GPU
+    CPU->>GPU: submit strip n (raw rows in buffer A)
+    par GPU works on strip n
+        GPU->>GPU: debayer, warp, sigma-clip strip n
+    and CPU works meanwhile
+        CPU->>CPU: fill buffer B with rows for strip n+1
+        CPU->>CPU: copy strip n-1 from readback set B to the image
+    end
+    CPU->>GPU: submit strip n+1 (buffer B), readback into set A
+```
+
 The stack kernel is not where the time goes now. On M42 the whole stack phase takes about 3.5 s on the PC and 5 s on the Mac. The CPU waits less than 1 s of that for the GPU.
 
 ### Pass 1 and rereading the subs
@@ -69,6 +103,24 @@ The stack kernel is not where the time goes now. On M42 the whole stack phase ta
 
 Pass 1 used to work on each sub in whole-frame steps: decode the 16-bit FITS data to f32, calibrate, measure, then pack to f16. Each step read the whole 33 MB f32 frame from RAM and most wrote it back. With the master dark, that is about 250 MB of memory traffic per sub.
 
+```mermaid
+flowchart TB
+    subgraph before["Before: four whole-frame passes"]
+        direction LR
+        r1["u16 sub<br/>(17 MB)"] --> d1["decode"] --> m1[("f32 frame<br/>33 MB in RAM")]
+        m1 --> c1["calibrate"] --> m1
+        m1 --> s1["stats + luminance"]
+        m1 --> p1["pack f16"] --> o1["16 MB out"]
+    end
+    subgraph after["After: one pass in 32-row blocks"]
+        direction LR
+        r2["u16 sub"] --> b2["32 rows + 2-row margins<br/>(about 0.6 MB, stays in cache)"]
+        b2 --> d2["decode → calibrate → sample stats → bin luminance → pack f16"]
+        d2 --> o2["16 MB out"]
+        d2 -. "next block" .-> b2
+    end
+```
+
 Now pass 1 decodes, calibrates, samples the statistics, bins the luminance and packs 32 rows at a time. 32 rows with their margins are about 0.6 MB, which stays in the CPU cache, so each pixel goes through RAM about once. Only star detection still works on the whole frame, and it uses the 2 × 2 binned luminance, a quarter of the size. Bad-pixel repair reads 2 rows above and below, so each block also calibrates a 2-row margin (`calibrate_cfa_rows`). This gives the same result as calibrating the whole frame.
 
 The stack phase reads the subs again in the same way. It reads a window of about 440 rows of each sub from the file in one piece. Then it decodes, calibrates and packs the window 32 rows at a time.
@@ -83,6 +135,15 @@ The output is bit-for-bit the same as the whole-frame steps. A unit test compare
 | M42 pass 1, Mac | 6.6 s | 3.3 s |
 
 #### Frames over the RAM budget
+
+```mermaid
+flowchart TD
+    Q{"f16 frames fit<br/>DARKROOM_STACK_RAM_GB?"}
+    Q -- yes --> A["keep all in RAM,<br/>GPU reads them per strip"]
+    Q -- no --> O{"DARKROOM_STACK_OVERFLOW"}
+    O -- "subs (default)" --> S["keep what fits in RAM,<br/>reread the rest from the subs<br/>in 32-row blocks per window"]
+    O -- tempfile --> T["write the rest to a temporary f16 file,<br/>read it back per window"]
+```
 
 When the frames do not fit the RAM budget, there are two choices. Pass 1 can write them to a temporary file next to the output, or the stack phase can read the subs again. On the PC, writing M31's 24 GB took 89 thread-seconds and made pass 1 91 s long, so the PC always read the subs again. On the Mac, APFS wrote the file at SSD speed, and the temporary file was faster.
 
@@ -143,6 +204,14 @@ The GPU was not the limit: the CPU waited 0.9 s for it on M42 and 1.7 s on M31. 
 - **Threads.** Pass 1 on M42 took 12.3 s with 4 threads, 11.0 s with 8 and 11.9 s with 16. More cores did not help, so the work was not limited by computation.
 - **CPU-specific build.** A build with `-C target-cpu=native` (AVX2, FMA, F16C) took 12.5 s against 12.8 s. Only packing got faster.
 - **Disk.** One thread read all 816 M42 subs (12.6 GB) in 2.4 s, at 5 GB/s from Windows' file cache. Windows Defender's real-time scan was on and did not slow the reads.
+
+```mermaid
+flowchart LR
+    T["pass 1 slow on the PC"] --> A{"faster with<br/>more threads?"}
+    A -- "no: 4 threads = 16" --> B{"faster with<br/>a CPU-tuned build?"}
+    B -- "no: 12.5 s vs 12.8 s" --> C{"disk or Defender<br/>slowing reads?"}
+    C -- "no: 5 GB/s from cache" --> D["limited by<br/>memory bandwidth"]
+```
 
 So pass 1 on the PC was limited by memory bandwidth. Dual-channel DDR4-3200 gives at most 51 GB/s, and about 200 GB went through it for M42. The block-wise pass 1 fixed this (see above).
 
