@@ -66,6 +66,7 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 - [How it works](docs/pipeline.md): each stage, and what to check after it
 - [Planning a night](docs/planning.md): Seestar plans as files, and the QR code the app imports
 - [Benchmarks](docs/benchmarks.md): times on a Mac and a Windows PC, against the Python version
+- [Performance](docs/performance.md): what makes it fast on a Mac and on a Windows PC, and how to profile it
 - [Troubleshooting](docs/troubleshooting.md)
 - [Glossary](docs/glossary.md)
 - [Gallery](docs/gallery.md): M31, M42, M81/M82 (in progress) and M13

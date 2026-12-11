@@ -290,3 +290,11 @@ I reran M31, M42 and M81/M82 with the current `main` and the gallery settings, o
 
 The M31 and M42 images in the gallery are from the earlier runs at 128. The reruns look the same, so I left them. The M81/M82 image is new. It uses both sessions, 1 h 46 min, and the settings from [one curve for the sky blend](#one-curve-for-the-sky-blend-and-a-soft-black-point). See the [gallery](gallery.md#m81-and-m82-work-in-progress).
 
+
+## Pass 1 in blocks of rows, and no temporary file
+
+On the Windows PC, `stack` took 16 s for M42 and 42 s for M31, against 13 s and 29 s on the Mac. Profiling (`DARKROOM_PROFILE=1`) showed that the GPU was not the cause: the CPU waited only 1 to 2 s for it. Pass 1 was limited by memory bandwidth. It made four whole-frame passes over each 33 MB sub, and 4 threads were as fast as 16.
+
+Pass 1 now decodes, calibrates, measures and packs each sub 32 rows at a time, so the data stays in the CPU cache. Rereading the subs during stacking works the same way. On x86, packing to f16 uses the F16C instructions when the CPU has them. Rereading the subs is now faster than the temporary file on the Mac too, so it is the default everywhere and `stack` writes nothing but its output.
+
+The output is the same, bit for bit, on M81, M42 and M31. M31's `stack` went from 42 s to 23 s on the PC and from 29 s to about 18 s on the Mac. [Performance](performance.md) describes this and the earlier speed work on both machines.

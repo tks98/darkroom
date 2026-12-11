@@ -659,19 +659,58 @@ unsafe fn pack_cfa_f16_neon(src: &[f32], dst: &mut [u16]) {
     }
 }
 
-pub fn pack_cfa_f16(cfa: &[f32]) -> Vec<u16> {
+/// x86 version of `f32_to_f16` for whole slices, with the F16C instruction (8 values at a time).
+/// Clamps to the f16 range first, as `f32_to_f16` does, and rounds to nearest even.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx,f16c")]
+unsafe fn pack_cfa_f16_f16c(src: &[f32], dst: &mut [u16]) {
+    use std::arch::x86_64::*;
+    let n = src.len().min(dst.len());
+    let chunks = n / 8;
+    let lo = _mm256_set1_ps(-65504.0);
+    let hi = _mm256_set1_ps(65504.0);
+    for i in 0..chunks {
+        let v = _mm256_loadu_ps(src.as_ptr().add(i * 8));
+        // max/min return their second operand when one is NaN, so a NaN stays NaN.
+        let c = _mm256_min_ps(hi, _mm256_max_ps(lo, v));
+        let h = _mm256_cvtps_ph::<{ _MM_FROUND_TO_NEAREST_INT }>(c);
+        _mm_storeu_si128(dst.as_mut_ptr().add(i * 8) as *mut __m128i, h);
+    }
+    for i in chunks * 8..n {
+        dst[i] = f32_to_f16(src[i]);
+    }
+}
+
+/// `f32_to_f16` on every value of `src` into `dst` (same length), with the CPU's
+/// conversion instruction when it has one.
+pub fn pack_cfa_f16_into(src: &[f32], dst: &mut [u16]) {
+    debug_assert_eq!(src.len(), dst.len());
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("fp16") {
-            let mut out = vec![0u16; cfa.len()];
-            // SAFETY: fp16 feature checked above; out.len() == cfa.len().
-            unsafe {
-                pack_cfa_f16_neon(cfa, &mut out);
-            }
-            return out;
+            // SAFETY: fp16 checked above; the NEON loop writes src.len() values and
+            // dst.len() == src.len().
+            unsafe { pack_cfa_f16_neon(src, dst) };
+            return;
         }
     }
-    cfa.iter().map(|&v| f32_to_f16(v)).collect()
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("avx") && std::arch::is_x86_feature_detected!("f16c") {
+            // SAFETY: avx and f16c checked above.
+            unsafe { pack_cfa_f16_f16c(src, dst) };
+            return;
+        }
+    }
+    for (d, &v) in dst.iter_mut().zip(src) {
+        *d = f32_to_f16(v);
+    }
+}
+
+pub fn pack_cfa_f16(cfa: &[f32]) -> Vec<u16> {
+    let mut out = vec![0u16; cfa.len()];
+    pack_cfa_f16_into(cfa, &mut out);
+    out
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1076,7 +1115,7 @@ impl CalibrationContext {
 pub fn cfa_channel_stats(cfa: &[f32], w: usize, h: usize, bayer: BayerPattern) -> ([f32; 3], [f32; 3]) {
     // Subsample large frames on a 16-pixel grid (~32k–65k samples per channel: standard
     // error of the median < 0.005 sigma) while keeping a 4-pixel grid on small test frames.
-    let step = if w * h >= 2_000_000 { 16 } else { 4 };
+    let step = cfa_stats_step(w, h);
     let est = (w / step + 1) * (h / step + 1);
     let mut chans = [
         Vec::with_capacity(est),
@@ -1108,6 +1147,17 @@ pub fn cfa_channel_stats(cfa: &[f32], w: usize, h: usize, bayer: BayerPattern) -
             }
         }
     }
+    channel_stats_from_samples(&mut chans)
+}
+
+/// The step between the pixels that `cfa_channel_stats` samples, in both directions.
+pub fn cfa_stats_step(w: usize, h: usize) -> usize {
+    if w * h >= 2_000_000 { 16 } else { 4 }
+}
+
+/// Median and MAD of each colour from the samples of `cfa_channel_stats`. The samples are
+/// overwritten. The result does not depend on the order of the samples.
+pub fn channel_stats_from_samples(chans: &mut [Vec<f32>; 3]) -> ([f32; 3], [f32; 3]) {
     let mut meds = [0.0f32; 3];
     let mut mads = [1e-5f32; 3];
     for c in 0..3 {

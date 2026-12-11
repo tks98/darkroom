@@ -24,7 +24,7 @@ The ONNX Runtime crate darkroom uses (`ort-sys` 2.0.0-rc.10) copies its librarie
 
 `stack` first reads, calibrates and measures every sub, at the speed of the drive that holds them. On the Windows PC in the [benchmarks](benchmarks.md), with the subs on a hard disk, that first pass took 32 s for M81's 191 subs and 127 s for M42's 816, against 3.4 s and 15 s from an SSD.
 
-A session too large for the RAM budget (16 GB of calibrated frames, about 650 Seestar subs) also writes those frames to a temporary file next to the output and reads them back while stacking. For M31's 1,467 subs on that hard disk, the stack took 521 s, against 108 s with the work folder on an NVMe SSD. (Before the stacking speed-up of 10 December 2026, the same stack on the hard disk had not finished after 40 minutes.) Put the work folder on an SSD, or set `DARKROOM_STACK_RAM_GB` higher if the machine has the RAM.
+The RAM budget holds 16 GB of calibrated frames, about 650 Seestar subs. For a larger session, `stack` reads the kept subs a second time while stacking, so the speed of the drive counts twice. An earlier version wrote those frames to a temporary file next to the output instead. With it, M31's 1,467 subs took 521 s to stack on that hard disk, against 108 s on an NVMe SSD. Put the subs on an SSD, or set `DARKROOM_STACK_RAM_GB` higher if the machine has the RAM.
 
 ## The models or the SPCC database are missing
 
@@ -96,7 +96,7 @@ A restack takes a long time, so decide before you add subs. [Re-running](usage.m
 
 ## The stack needs more disk space than expected
 
-`stack` keeps up to 16 GB of calibrated frames in RAM. When the frames are more than that, on macOS it writes a temporary file next to the output, and deletes it when the stack ends. (On Windows and Linux it reads the subs again instead, and `DARKROOM_STACK_OVERFLOW=subs` does the same on a Mac.) On a drive that is nearly full, set `DARKROOM_STACK_RAM_GB` higher (if you have the RAM), or make room next to the output. A stack that is killed may leave the temporary file behind. You can delete it.
+`stack` writes no calibrated frames to disk. It keeps up to 16 GB of them in RAM and reads the subs again for the rest. With `DARKROOM_STACK_OVERFLOW=tempfile` it writes the frames over the budget to a temporary file next to the output instead, and deletes the file when the stack ends. That file can be tens of GB. A stack that is killed may leave it behind. You can delete it.
 
 ## An unexpected error with a one-line message
 

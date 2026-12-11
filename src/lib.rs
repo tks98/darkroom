@@ -31,6 +31,7 @@ pub mod onnx;
 pub mod paths;
 pub mod pipeline;
 pub mod plan;
+pub mod profile;
 pub mod register;
 pub mod stack;
 pub mod star_reduce;
