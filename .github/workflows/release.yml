@@ -28,7 +28,9 @@ jobs:
             target: aarch64-apple-darwin
             ext: tar.gz
             bin: darkroom
-          - os: ubuntu-latest
+          # The oldest supported runner, so the binary needs only glibc 2.35. ubuntu-latest is 26.04
+          # (glibc 2.43), and a binary built there does not start on older distributions.
+          - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             ext: tar.gz
             bin: darkroom
