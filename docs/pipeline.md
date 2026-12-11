@@ -14,18 +14,18 @@ darkroom is one Rust program. It runs seven stages, plus an optional deconvoluti
 | `finish` | native: enhance, shrink stars, recombine, crop | `stretched.tif`, `starless.tif` | `final.tif`, `final.jpg` |
 
 ```mermaid
-flowchart LR
-    subs[("subs + masters")] --> stack --> S["stack.fit"]
-    S --> bge --> B["bge.fits"]
-    B --> color --> C["spcc.fit"]
-    C --> denoise --> D["denoised.fits"]
-    D -. optional .-> deconv --> V["deconvolved.fits"]
-    D --> stretch
-    V -.-> stretch
-    stretch --> T["stretched.tif"]
-    T --> starnet --> L["starless.tif"]
-    T --> finish
-    L --> finish --> F["final.tif, final.jpg"]
+flowchart TD
+    subs[("subs and masters")] --> stack
+    stack -- "stack.fit" --> bge
+    bge -- "bge.fits" --> color
+    color -- "spcc.fit" --> denoise
+    denoise -- "denoised.fits" --> stretch
+    denoise -. "optional" .-> deconv
+    deconv -. "deconvolved.fits" .-> stretch
+    stretch -- "stretched.tif" --> starnet
+    stretch -- "stretched.tif" --> finish
+    starnet -- "starless.tif" --> finish
+    finish --> F["final.tif, final.jpg"]
 ```
 
 No stage needs Python, Siril or the GraXpert program. The AI models and the SPCC database are downloaded once with `darkroom fetch-models`. StarNet is the only external program, and `darkroom get-starnet` installs it after you accept its licence.

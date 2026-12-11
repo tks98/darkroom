@@ -34,21 +34,22 @@ The PC has only the first session of M81, so its M81 column has fewer subs. The 
 3. **The stack phase (GPU).** The output image is split into horizontal strips. For each strip, the GPU debayers and warps a window of every kept sub, then runs a winsorized sigma-clipped mean over all of them.
 
 ```mermaid
-flowchart LR
-    subgraph P1["1. Pass 1 (CPU, all threads)"]
-        R["read sub"] --> K["32-row blocks:<br/>decode, calibrate,<br/>sample stats, bin, pack f16"]
-        K --> ST["find stars on<br/>binned luminance"]
+flowchart TD
+    SUBS[("subs on disk")] --> P1
+    subgraph P1["1. Pass 1: CPU, all threads"]
+        direction LR
+        K["each sub in 32-row blocks:<br/>decode, calibrate, sample stats,<br/>bin luminance, pack f16"] --> ST["find stars on the<br/>binned luminance"]
     end
-    subgraph RG["2. Registration (CPU)"]
-        M["match stars,<br/>reject worst subs"]
+    P1 -- "f16 frames, up to 16 GB" --> RAM[("RAM")]
+    P1 --> RG["2. Registration: CPU<br/>match stars, reject the worst subs"]
+    RG --> GP
+    subgraph GP["3. Stack phase: GPU, one strip at a time"]
+        direction LR
+        U["upload the rows of<br/>every kept frame"] --> DB["debayer and warp,<br/>8 frames per dispatch"] --> SC["sigma-clipped<br/>mean"]
     end
-    subgraph GP["3. Stack phase (GPU, strip by strip)"]
-        U["upload rows of<br/>every kept frame"] --> DB["debayer + warp<br/>8 frames per dispatch"] --> SC["sigma-clipped mean"] --> RB["read back strip"]
-    end
-    K -- "f16 frames, up to 16 GB" --> RAM[("RAM")]
-    P1 --> RG --> GP
     RAM --> U
-    SUBS[("subs on disk")] -. "over the budget:<br/>reread and calibrate" .-> U
+    SUBS -. "frames over the budget:<br/>reread and calibrate" .-> U
+    SC --> OUT["stack.fit"]
 ```
 
 The RAM budget holds 16 GB of f16 frames, about 650 Seestar subs. Beyond that, the stack phase reads the kept subs again and calibrates the rows it needs. M31's frames are 24 GB, so M31 always takes this path.
@@ -103,22 +104,24 @@ The stack kernel is not where the time goes now. On M42 the whole stack phase ta
 
 Pass 1 used to work on each sub in whole-frame steps: decode the 16-bit FITS data to f32, calibrate, measure, then pack to f16. Each step read the whole 33 MB f32 frame from RAM and most wrote it back. With the master dark, that is about 250 MB of memory traffic per sub.
 
+Before, with four whole-frame steps:
+
 ```mermaid
-flowchart TB
-    subgraph before["Before: four whole-frame passes"]
-        direction LR
-        r1["u16 sub<br/>(17 MB)"] --> d1["decode"] --> m1[("f32 frame<br/>33 MB in RAM")]
-        m1 --> c1["calibrate"] --> m1
-        m1 --> s1["stats + luminance"]
-        m1 --> p1["pack f16"] --> o1["16 MB out"]
-    end
-    subgraph after["After: one pass in 32-row blocks"]
-        direction LR
-        r2["u16 sub"] --> b2["32 rows + 2-row margins<br/>(about 0.6 MB, stays in cache)"]
-        b2 --> d2["decode → calibrate → sample stats → bin luminance → pack f16"]
-        d2 --> o2["16 MB out"]
-        d2 -. "next block" .-> b2
-    end
+flowchart TD
+    r1["u16 sub, 17 MB"] --> d1["decode"] --> m1[("f32 frame, 33 MB, in RAM")]
+    m1 <--> c1["calibrate"]
+    m1 --> s1["statistics and luminance"]
+    m1 --> p1["pack to f16"] --> o1["f16 frame, 16 MB"]
+```
+
+After, in blocks of 32 rows:
+
+```mermaid
+flowchart TD
+    r2["u16 sub, 17 MB"] --> b2["next 32 rows, plus 2-row margins<br/>about 0.6 MB, stays in the CPU cache"]
+    b2 --> d2["decode, calibrate, sample statistics,<br/>bin luminance, pack to f16"]
+    d2 -- "more rows" --> b2
+    d2 --> o2["f16 frame, 16 MB"]
 ```
 
 Now pass 1 decodes, calibrates, samples the statistics, bins the luminance and packs 32 rows at a time. 32 rows with their margins are about 0.6 MB, which stays in the CPU cache, so each pixel goes through RAM about once. Only star detection still works on the whole frame, and it uses the 2 × 2 binned luminance, a quarter of the size. Bad-pixel repair reads 2 rows above and below, so each block also calibrates a 2-row margin (`calibrate_cfa_rows`). This gives the same result as calibrating the whole frame.
@@ -206,11 +209,11 @@ The GPU was not the limit: the CPU waited 0.9 s for it on M42 and 1.7 s on M31. 
 - **Disk.** One thread read all 816 M42 subs (12.6 GB) in 2.4 s, at 5 GB/s from Windows' file cache. Windows Defender's real-time scan was on and did not slow the reads.
 
 ```mermaid
-flowchart LR
-    T["pass 1 slow on the PC"] --> A{"faster with<br/>more threads?"}
-    A -- "no: 4 threads = 16" --> B{"faster with<br/>a CPU-tuned build?"}
-    B -- "no: 12.5 s vs 12.8 s" --> C{"disk or Defender<br/>slowing reads?"}
-    C -- "no: 5 GB/s from cache" --> D["limited by<br/>memory bandwidth"]
+flowchart TD
+    T["pass 1 is slow on the PC"] --> A{"faster with more threads?"}
+    A -- "no: 4 threads as fast as 16" --> B{"faster with a build for this CPU?"}
+    B -- "no: 12.5 s against 12.8 s" --> C{"disk or Defender slowing the reads?"}
+    C -- "no: 5 GB/s from the file cache" --> D["limited by memory bandwidth"]
 ```
 
 So pass 1 on the PC was limited by memory bandwidth. Dual-channel DDR4-3200 gives at most 51 GB/s, and about 200 GB went through it for M42. The block-wise pass 1 fixed this (see above).
