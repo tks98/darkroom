@@ -228,6 +228,16 @@ pub fn read_fits_into(
     raw: &mut Vec<u8>,
     data: &mut Vec<f32>,
 ) -> Result<FitsHeader> {
+    let header = read_fits_raw(path, raw)?;
+    let npix = header.width * header.height * header.channels;
+    data.resize(npix, 0.0);
+    decode_pixels(raw, header.bitpix, header.bscale, header.bzero, data, path)?;
+    Ok(header)
+}
+
+/// Reads the header and the raw big-endian pixel bytes of a FITS file into `raw`, without
+/// decoding them (see `decode_pixels`).
+pub fn read_fits_raw(path: &Path, raw: &mut Vec<u8>) -> Result<FitsHeader> {
     let f = File::open(path)
         .map_err(|e| StageError::new(format!("cannot open {}: {e}", path.display())))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
@@ -262,9 +272,6 @@ pub fn read_fits_into(
     reader
         .read_exact(raw)
         .map_err(|e| StageError::new(format!("read pixels {}: {e}", path.display())))?;
-
-    data.resize(npix, 0.0);
-    decode_pixels(raw, header.bitpix, header.bscale, header.bzero, data, path)?;
 
     Ok(header)
 }
@@ -383,12 +390,27 @@ pub fn read_fits_rows(
     raw_scratch: &mut Vec<u8>,
     out: &mut [f32],
 ) -> Result<()> {
+    if out.len() != rows * width {
+        return Err(StageError::new("read_fits_rows: output slice size mismatch"));
+    }
+    read_fits_rows_raw(path, data_offset, bitpix, width, y0, rows, raw_scratch)?;
+    decode_pixels(raw_scratch, bitpix, bscale, bzero, out, path)
+}
+
+/// Reads the raw big-endian bytes of rows `[y0, y0 + rows)` into `raw_scratch`, without
+/// decoding them (see `decode_pixels`).
+pub fn read_fits_rows_raw(
+    path: &Path,
+    data_offset: u64,
+    bitpix: i32,
+    width: usize,
+    y0: usize,
+    rows: usize,
+    raw_scratch: &mut Vec<u8>,
+) -> Result<()> {
     use std::io::{Seek, SeekFrom};
     let elem_bytes = (bitpix.unsigned_abs() / 8) as usize;
     let npix = rows * width;
-    if out.len() != npix {
-        return Err(StageError::new("read_fits_rows: output slice size mismatch"));
-    }
     let nbytes = npix * elem_bytes;
     let byte_off = data_offset + (y0 as u64) * (width as u64) * (elem_bytes as u64);
     raw_scratch.resize(nbytes, 0);
@@ -398,7 +420,7 @@ pub fn read_fits_rows(
         .map_err(|e| StageError::new(format!("seek {}: {e}", path.display())))?;
     f.read_exact(raw_scratch)
         .map_err(|e| StageError::new(format!("read rows {}: {e}", path.display())))?;
-    decode_pixels(raw_scratch, bitpix, bscale, bzero, out, path)
+    Ok(())
 }
 
 fn push_card(buf: &mut Vec<u8>, card: &str) {

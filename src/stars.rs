@@ -41,7 +41,6 @@ pub fn analyze_cfa_with_buf(
     lum: &mut Vec<f32>,
 ) -> FrameMetrics {
     let (rgb_median, rgb_mad) = cfa_channel_stats(cfa, w, h, bayer);
-    let bkg = ((rgb_median[0] + rgb_median[1] + rgb_median[2]) / 3.0) as f64;
 
     let hw = w / 2;
     let hh = h / 2;
@@ -57,6 +56,20 @@ pub fn analyze_cfa_with_buf(
         }
     }
 
+    analyze_lum(lum, hw, hh, rgb_median, rgb_mad, max_stars)
+}
+
+/// Star detection and quality metrics from the 2x2-binned luminance of a calibrated CFA
+/// frame and the per-colour median and MAD of the frame (`cfa_channel_stats`).
+pub fn analyze_lum(
+    lum: &[f32],
+    hw: usize,
+    hh: usize,
+    rgb_median: [f32; 3],
+    rgb_mad: [f32; 3],
+    max_stars: usize,
+) -> FrameMetrics {
+    let bkg = ((rgb_median[0] + rgb_median[1] + rgb_median[2]) / 3.0) as f64;
     let step = if hw * hh >= 500_000 { 8 } else { 4 };
     let mut sample = Vec::with_capacity((hw / step + 1) * (hh / step + 1));
     for by in (0..hh).step_by(step) {

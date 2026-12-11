@@ -50,6 +50,7 @@ They apply to any editing tool. Where darkroom has a setting for a fix, they nam
 - The skip logic records the settings of each stage in `<work>/logs/<stage>.params.json`. Record a new setting only when it differs from its default so existing work directories stay up to date.
 - Each stage has an algorithm version in `pipeline::algorithm_version`. Changes that alter the output of a stage for the same inputs and settings must bump the algorithm version of that stage.
 - CoreML runs only models with fixed input shapes. When a model has a symbolic dimension (such as a batch size), give it a dimension override in `build_session`. If you do not, ONNX Runtime runs the whole model on the CPU and the log still says CoreML. After you change an ONNX session, compare the time for each tile in the stage log with the time before the change.
+- To find slow steps in `stack`, set `DARKROOM_PROFILE=1`. The log then shows the time of each step of pass 1 and of the GPU loop, summed over all threads. `DARKROOM_PASS1=whole` runs pass 1 over whole frames, which gives the same numbers as the default block-wise pass. [docs/performance.md](docs/performance.md) describes the speed work so far and what did not help. Add to it when you change the speed of a stage.
 - Changes to the image maths should keep the M31 and M42 results consistent, unless the change is a deliberate fix. For a fix, state how much it moves the output in the commit and in [docs/history.md](docs/history.md).
 
 ## Privacy

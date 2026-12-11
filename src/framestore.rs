@@ -20,9 +20,9 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use crate::calib::{f32_to_f16, CalibrationContext};
+use crate::calib::{pack_cfa_f16_into, CalibrationContext};
 use crate::error::{Result, StageError};
-use crate::fits::read_fits_rows;
+use crate::fits::{decode_pixels, read_fits_rows_raw};
 
 /// Metadata needed to read a row range directly from an original uncompressed FITS sub.
 #[derive(Debug, Clone)]
@@ -66,6 +66,9 @@ const DEFAULT_READ_BUDGET: u64 = 2_000_000_000;
 /// Extra rows above/below a `FitsDirect` read-ahead window so bad-pixel replacement (±2 rows)
 /// sees the exact same calibrated neighbors as full-frame calibration.
 const CALIB_MARGIN: usize = 2;
+/// Rows that a window read decodes, calibrates and packs at a time (about 0.6 MB of f32 for a
+/// 3840-pixel frame, with the margins), so that the work stays in the CPU cache.
+const FITS_BLOCK_ROWS: usize = 32;
 
 pub struct FrameStore {
     backing: Backing,
@@ -295,29 +298,43 @@ impl FrameStore {
                         f32_scratch,
                         ..
                     } = &mut *win;
-                    f32_scratch.resize(src_rows * self.width, 0.0);
-                    read_fits_rows(
-                        &src.path,
-                        src.data_offset,
-                        src.bitpix,
-                        src.bscale,
-                        src.bzero,
-                        self.width,
-                        src_y0,
-                        src_rows,
-                        raw_scratch,
-                        f32_scratch,
-                    )?;
+                    // Read the raw rows once, then decode, calibrate and pack them in blocks
+                    // that stay in the CPU cache. Each block calibrates a 2-row margin, so
+                    // the result is the same as calibrating the whole window.
+                    let w = self.width;
+                    let eb = (src.bitpix.unsigned_abs() / 8) as usize;
+                    crate::profile::time(&crate::profile::RS_READ, || {
+                        read_fits_rows_raw(&src.path, src.data_offset, src.bitpix, w, src_y0, src_rows, raw_scratch)
+                    })?;
                     let calib = &calibs[src.calib_idx.min(calibs.len().saturating_sub(1))];
-                    calib.calibrate_cfa_rows(f32_scratch, src_y0, src_rows, start, n);
-
-                    data.resize(n * self.width, 0);
-                    let valid_off = (start - src_y0) * self.width;
-                    for (d, &v) in data
-                        .iter_mut()
-                        .zip(&f32_scratch[valid_off..valid_off + n * self.width])
-                    {
-                        *d = f32_to_f16(v);
+                    data.resize(n * w, 0);
+                    let mut b0 = start;
+                    while b0 < start + n {
+                        let rows_b = FITS_BLOCK_ROWS.min(start + n - b0);
+                        let bs0 = b0.saturating_sub(CALIB_MARGIN).max(src_y0);
+                        let bs1 = (b0 + rows_b + CALIB_MARGIN).min(src_y1);
+                        let bsrc = bs1 - bs0;
+                        f32_scratch.resize(bsrc * w, 0.0);
+                        crate::profile::time(&crate::profile::RS_CALIB, || -> Result<()> {
+                            decode_pixels(
+                                &raw_scratch[(bs0 - src_y0) * w * eb..(bs1 - src_y0) * w * eb],
+                                src.bitpix,
+                                src.bscale,
+                                src.bzero,
+                                f32_scratch,
+                                &src.path,
+                            )?;
+                            calib.calibrate_cfa_rows(f32_scratch, bs0, bsrc, b0, rows_b);
+                            Ok(())
+                        })?;
+                        let voff = (b0 - bs0) * w;
+                        crate::profile::time(&crate::profile::RS_PACK, || {
+                            pack_cfa_f16_into(
+                                &f32_scratch[voff..voff + rows_b * w],
+                                &mut data[(b0 - start) * w..(b0 - start + rows_b) * w],
+                            )
+                        });
+                        b0 += rows_b;
                     }
                     win.y0 = start;
                     win.rows = n;

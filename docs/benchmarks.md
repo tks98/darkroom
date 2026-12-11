@@ -1,6 +1,6 @@
 # Benchmarks
 
-This page gives how long darkroom takes on three real sessions, on a Mac and on a Windows PC. It also compares the Rust version with the earlier Python version (Siril and GraXpert). [The current version](#the-current-version-on-the-mac) has the latest numbers. The sections after it compare the machines and the two versions. I measured them on 9 and 10 December 2026, for `main` after the stacking speed-up (tks98/darkroom#35), with StarNet2 2.6.2.
+This page gives how long darkroom takes on three real sessions, on a Mac and on a Windows PC. It also compares the Rust version with the earlier Python version (Siril and GraXpert). [The current version](#the-current-version-on-the-mac) has the latest numbers, and [performance](performance.md) explains the changes that made each machine faster. The sections after it compare the machines and the two versions. I measured them on 9 and 10 December 2026, for `main` after the stacking speed-up (tks98/darkroom#35), with StarNet2 2.6.2.
 
 ## The data
 

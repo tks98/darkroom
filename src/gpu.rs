@@ -718,7 +718,7 @@ impl GpuStacker {
 
         if let Some(first_plan) = plans.first() {
             if let Some(first_group) = first_plan.groups.first() {
-                upload_group_direct(first_group, &first_plan.windows, &cfa_bufs[0])?;
+                crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(first_group, &first_plan.windows, &cfa_bufs[0]))?;
             }
         }
 
@@ -796,7 +796,7 @@ impl GpuStacker {
             let cfa_slot = s_idx & 1;
             for (g_idx, group) in plan.groups.iter().enumerate() {
                 if g_idx > 0 {
-                    upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot])?;
+                    crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot]))?;
                 }
                 let d_bg = &debayer_bgs[cfa_slot];
 
@@ -934,10 +934,10 @@ impl GpuStacker {
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
                 if let Some(next_group) = next_plan.groups.first() {
-                    upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1])?;
+                    crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1]))?;
                 }
             }
-            finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false)?;
+            crate::profile::time(&crate::profile::ST_WAIT, || finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false))?;
 
             let (tx_r, rx_r) = std::sync::mpsc::channel();
             let (tx_g, rx_g) = std::sync::mpsc::channel();
@@ -953,7 +953,7 @@ impl GpuStacker {
             });
             pending = Some((slot, strip_y0, n_pixels, copy_bytes, rx_r, rx_g, rx_b));
         }
-        finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true)?;
+        crate::profile::time(&crate::profile::ST_WAIT, || finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true))?;
 
         Ok((out_r, out_g, out_b))
     }
@@ -1276,7 +1276,7 @@ impl GpuStacker {
 
         if let Some(first_plan) = plans.first() {
             if let Some(first_group) = first_plan.groups.first() {
-                upload_group_direct(first_group, &first_plan.windows, &cfa_bufs[0])?;
+                crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(first_group, &first_plan.windows, &cfa_bufs[0]))?;
             }
         }
 
@@ -1354,7 +1354,7 @@ impl GpuStacker {
             let cfa_slot = s_idx & 1;
             for (g_idx, group) in plan.groups.iter().enumerate() {
                 if g_idx > 0 {
-                    upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot])?;
+                    crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot]))?;
                 }
                 let dz_bg = &drizzle_bgs[cfa_slot];
 
@@ -1468,10 +1468,10 @@ impl GpuStacker {
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
                 if let Some(next_group) = next_plan.groups.first() {
-                    upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1])?;
+                    crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1]))?;
                 }
             }
-            finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false)?;
+            crate::profile::time(&crate::profile::ST_WAIT, || finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false))?;
 
             let (tx_r, rx_r) = std::sync::mpsc::channel();
             let (tx_g, rx_g) = std::sync::mpsc::channel();
@@ -1481,7 +1481,7 @@ impl GpuStacker {
             stage_b[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_b.send(res); });
             pending = Some((slot, strip_y0, n_pixels, copy_bytes, rx_r, rx_g, rx_b));
         }
-        finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true)?;
+        crate::profile::time(&crate::profile::ST_WAIT, || finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true))?;
 
         Ok((out_r, out_g, out_b))
     }

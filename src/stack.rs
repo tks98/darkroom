@@ -11,13 +11,13 @@ use rayon::prelude::*;
 use crate::calib::{debayer_rcd_rows_f16, f16_to_f32, pack_cfa_f16, BayerPattern, CalibrationContext};
 use crate::framestore::{FitsFrameSource, FrameStore};
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, read_fits_into, write_rgb_f32_fits, FitsHeader};
+use crate::fits::{decode_pixels, read_fits, read_fits_raw, write_rgb_f32_fits, FitsHeader};
 use crate::gpu::GpuStacker;
 use crate::register::{
     choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame,
     register_frame_with_seed, Canvas, Framing, Homography, RefIndex, Registration,
 };
-use crate::stars::{analyze_cfa_with_buf, FrameMetrics};
+use crate::stars::{analyze_cfa_with_buf, analyze_lum, FrameMetrics};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp {
@@ -59,24 +59,19 @@ pub struct StackConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Overflow {
     /// Pass 1 writes them to a temporary f16 file next to the output, and stacking reads it
-    /// back. Fastest on a Mac: APFS writes the file at SSD speed, and the stacking pass then
-    /// only copies rows.
+    /// back. Only used when DARKROOM_STACK_OVERFLOW=tempfile.
     TempFile,
     /// No temporary file: stacking reads row windows of the kept subs again and calibrates them
-    /// on the fly. Fastest on the Windows PC (and on a hard disk), where writing 24 GB doubled
-    /// the first pass.
+    /// on the fly, a block of rows at a time.
     ReadSubs,
 }
 
 impl Overflow {
-    /// The faster choice for this platform, measured on M31 (1,467 subs, 24 GB of frames):
-    /// 41 s against 65 s on an M1 Max, 54 s against 81 s on a Windows PC.
+    /// The faster choice, measured on M31 (1,467 subs, 24 GB of frames) on 10 December 2026:
+    /// reading the subs again took 17 to 21 s against 26 s with the temporary file on an
+    /// M1 Max, and 23 s against 108 s on a Windows PC. It also writes nothing to disk.
     pub fn for_platform() -> Self {
-        if cfg!(target_os = "macos") {
-            Overflow::TempFile
-        } else {
-            Overflow::ReadSubs
-        }
+        Overflow::ReadSubs
     }
 }
 
@@ -658,6 +653,54 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     };
     let disk_ref = disk_store.as_ref();
 
+    // Pass 1 for one sub. By default it decodes, calibrates, measures and packs the frame in
+    // blocks of rows (`pass1_blocks`), which keeps the data in the CPU cache. DARKROOM_PASS1=whole
+    // runs the same steps over the whole frame in turn, which gives the same numbers.
+    let whole_frame = std::env::var("DARKROOM_PASS1").is_ok_and(|v| v.trim() == "whole");
+    let process_sub = |path: &PathBuf,
+                       raw_buf: &mut Vec<u8>,
+                       data_buf: &mut Vec<f32>,
+                       lum_buf: &mut Vec<f32>,
+                       want_packed: bool|
+     -> Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)> {
+        let hdr = crate::profile::time(&crate::profile::P1_READ, || read_fits_raw(path, raw_buf))?;
+        if hdr.width != w || hdr.height != h || hdr.channels != 1 {
+            return Err(StageError::new(format!(
+                "{}: frame size {}x{}x{} does not match {}x{}x1",
+                path.display(),
+                hdr.width,
+                hdr.height,
+                hdr.channels,
+                w,
+                h
+            )));
+        }
+        let c_idx = pick_calib_idx(&hdr);
+        let src = FitsFrameSource {
+            path: path.clone(),
+            data_offset: hdr.data_offset,
+            bitpix: hdr.bitpix,
+            bscale: hdr.bscale,
+            bzero: hdr.bzero,
+            calib_idx: c_idx,
+        };
+        let calib = &calibs[c_idx];
+        if whole_frame {
+            data_buf.resize(w * h, 0.0);
+            crate::profile::time(&crate::profile::P1_DECODE, || decode_pixels(raw_buf, hdr.bitpix, hdr.bscale, hdr.bzero, data_buf, path))?;
+            crate::profile::time(&crate::profile::P1_CALIB, || calib.calibrate_cfa(data_buf));
+            let m = crate::profile::time(&crate::profile::P1_STARS, || analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf));
+            let packed = if want_packed { Some(crate::profile::time(&crate::profile::P1_PACK, || pack_cfa_f16(data_buf))) } else { None };
+            return Ok((m, packed, src));
+        }
+        let mut packed = if want_packed { Some(vec![0u16; w * h]) } else { None };
+        let (med, mad) = crate::profile::time(&crate::profile::P1_BLOCKS, || {
+            pass1_blocks(raw_buf, &hdr, path, calib, bayer, data_buf, lum_buf, packed.as_deref_mut())
+        })?;
+        let m = crate::profile::time(&crate::profile::P1_STARS, || analyze_lum(lum_buf, w / 2, h / 2, med, mad, 200));
+        Ok((m, packed, src))
+    };
+
     // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM).
     // Each Rayon worker reuses its own (raw_u8, cfa_f32, lum_f32) scratch buffers across
     // frames to avoid tens of GB of per-frame mmap/page-fault churn.
@@ -670,7 +713,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             std::thread::scope(|scope| {
                 let writer = scope.spawn(move || -> Result<()> {
                     while let Ok((slot, packed)) = rx.recv() {
-                        st.put_shared(slot, &packed)?;
+                        crate::profile::time(&crate::profile::P1_SPILL, || st.put_shared(slot, &packed))?;
                     }
                     Ok(())
                 });
@@ -681,30 +724,8 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     .map_init(
                         || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
                         |(raw_buf, data_buf, lum_buf), (slot, path)| {
-                            let hdr = read_fits_into(path, raw_buf, data_buf)?;
-                            if hdr.width != w || hdr.height != h || hdr.channels != 1 {
-                                return Err(StageError::new(format!(
-                                    "{}: frame size {}x{}x{} does not match {}x{}x1",
-                                    path.display(),
-                                    hdr.width,
-                                    hdr.height,
-                                    hdr.channels,
-                                    w,
-                                    h
-                                )));
-                            }
-                            let c_idx = pick_calib_idx(&hdr);
-                            let src = FitsFrameSource {
-                                path: path.clone(),
-                                data_offset: hdr.data_offset,
-                                bitpix: hdr.bitpix,
-                                bscale: hdr.bscale,
-                                bzero: hdr.bzero,
-                                calib_idx: c_idx,
-                            };
-                            calibs[c_idx].calibrate_cfa(data_buf);
-                            let m = analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf);
-                            let packed = pack_cfa_f16(data_buf);
+                            let (m, packed, src) = process_sub(path, raw_buf, data_buf, lum_buf, true)?;
+                            let packed = packed.expect("process_sub packs when asked");
                             tx.send((slot, packed)).map_err(|_| {
                                 StageError::new("stack cache writer thread terminated unexpectedly")
                             })?;
@@ -727,35 +748,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 .map_init(
                     || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
                     |(raw_buf, data_buf, lum_buf), path| {
-                        let hdr = read_fits_into(path, raw_buf, data_buf)?;
-                        if hdr.width != w || hdr.height != h || hdr.channels != 1 {
-                            return Err(StageError::new(format!(
-                                "{}: frame size {}x{}x{} does not match {}x{}x1",
-                                path.display(),
-                                hdr.width,
-                                hdr.height,
-                                hdr.channels,
-                                w,
-                                h
-                            )));
-                        }
-                        let c_idx = pick_calib_idx(&hdr);
-                        let src = FitsFrameSource {
-                            path: path.clone(),
-                            data_offset: hdr.data_offset,
-                            bitpix: hdr.bitpix,
-                            bscale: hdr.bscale,
-                            bzero: hdr.bzero,
-                            calib_idx: c_idx,
-                        };
-                        calibs[c_idx].calibrate_cfa(data_buf);
-                        let m = analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf);
-                        let cached = if cache_in_ram {
-                            Some(pack_cfa_f16(data_buf))
-                        } else {
-                            None
-                        };
-                        Ok((m, cached, src))
+                        process_sub(path, raw_buf, data_buf, lum_buf, cache_in_ram)
                     },
                 )
                 .collect()
@@ -1214,6 +1207,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
 
     let stack_secs = t_stack.elapsed().as_secs_f64();
     log(&format!("stack phase done in {:.2}s", stack_secs));
+    crate::profile::report(|m| log(m));
 
     let mut out_hdr = ref_header.clone();
     if drizzle > 1 {
@@ -1279,6 +1273,103 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         stack_secs,
         total_secs,
     })
+}
+
+/// Rows of a sub that `pass1_blocks` handles at a time: 32 rows of a 3840-pixel frame, with
+/// the margins, are about 0.6 MB of f32, which stays in the CPU cache.
+const PASS1_BLOCK_ROWS: usize = 32;
+
+/// Pass 1 work on one sub whose pixel bytes are in `raw`, one block of rows at a time: decode,
+/// calibrate, sample the colour statistics, bin the 2x2 luminance into `lum` and pack to f16
+/// into `packed`. Doing all of it while a block is in the CPU cache moves far less data through
+/// memory than whole-frame passes, which limit pass 1 on a PC with DDR4. The numbers are the
+/// same as `decode_pixels`, `calibrate_cfa`, `cfa_channel_stats` and `pack_cfa_f16` on the
+/// whole frame. Returns the per-colour median and MAD.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn pass1_blocks(
+    raw: &[u8],
+    hdr: &crate::fits::FitsHeader,
+    path: &std::path::Path,
+    calib: &crate::calib::CalibrationContext,
+    bayer: BayerPattern,
+    block: &mut Vec<f32>,
+    lum: &mut Vec<f32>,
+    mut packed: Option<&mut [u16]>,
+) -> Result<([f32; 3], [f32; 3])> {
+    use crate::calib::{cfa_stats_step, channel_stats_from_samples, pack_cfa_f16_into};
+    let (w, h) = (hdr.width, hdr.height);
+    let eb = (hdr.bitpix.unsigned_abs() / 8) as usize;
+    let (hw, hh) = (w / 2, h / 2);
+    lum.resize(hw * hh, 0.0);
+    let step = cfa_stats_step(w, h);
+    let est = (w / step + 1) * (h / step + 1);
+    let mut chans = [Vec::with_capacity(est), Vec::with_capacity(est * 2), Vec::with_capacity(est)];
+    let mut y0 = 0;
+    while y0 < h {
+        let rows = PASS1_BLOCK_ROWS.min(h - y0);
+        // Bad-pixel repair reads 2 rows above and below, so calibrate a margin too.
+        let src_y0 = y0.saturating_sub(2);
+        let src_y1 = (y0 + rows + 2).min(h);
+        let src_rows = src_y1 - src_y0;
+        block.resize(src_rows * w, 0.0);
+        crate::fits::decode_pixels(
+            &raw[src_y0 * w * eb..src_y1 * w * eb],
+            hdr.bitpix,
+            hdr.bscale,
+            hdr.bzero,
+            block,
+            path,
+        )?;
+        calib.calibrate_cfa_rows(block, src_y0, src_rows, y0, rows);
+        let v0 = (y0 - src_y0) * w;
+        let valid = &block[v0..v0 + rows * w];
+
+        // The pixels that `cfa_channel_stats` samples: rows k*step and k*step + 1, columns
+        // j*step and j*step + 1.
+        for r in 0..rows {
+            let y = y0 + r;
+            if y % step > 1 {
+                continue;
+            }
+            let row = &valid[r * w..(r + 1) * w];
+            let c0 = bayer.color(0, y) as usize;
+            let c1 = bayer.color(1, y) as usize;
+            for x in (0..w).step_by(step) {
+                let v = row[x];
+                if v.is_finite() {
+                    chans[c0].push(v);
+                }
+                if x + 1 < w {
+                    let v = row[x + 1];
+                    if v.is_finite() {
+                        chans[c1].push(v);
+                    }
+                }
+            }
+        }
+
+        // 2x2 luminance for the row pairs that lie in this block (blocks start on even rows).
+        let mut by = y0 / 2;
+        while by < hh && 2 * by + 1 < y0 + rows {
+            let r = 2 * by - y0;
+            let row0 = &valid[r * w..(r + 1) * w];
+            let row1 = &valid[(r + 1) * w..(r + 2) * w];
+            let out = &mut lum[by * hw..(by + 1) * hw];
+            for bx in 0..hw {
+                let x = bx * 2;
+                out[bx] = 0.25 * (row0[x] + row0[x + 1] + row1[x] + row1[x + 1]);
+            }
+            by += 1;
+        }
+
+        if let Some(p) = packed.as_deref_mut() {
+            crate::profile::time(&crate::profile::P1_PACK, || {
+                pack_cfa_f16_into(valid, &mut p[y0 * w..(y0 + rows) * w])
+            });
+        }
+        y0 += rows;
+    }
+    Ok(channel_stats_from_samples(&mut chans))
 }
 
 #[cfg(test)]

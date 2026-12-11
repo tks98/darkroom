@@ -938,3 +938,78 @@ fn test_pack_cfa_f16_matches_scalar_bit_exact() {
         assert_eq!(got, want, "mismatch at idx {idx} for val {v}: got {got:#06x} want {want:#06x}");
     }
 }
+
+#[test]
+fn test_pass1_blocks_and_fits_direct_blocks_match_whole_frame() {
+    use std::sync::Arc;
+    use crate::calib::{cfa_channel_stats, pack_cfa_f16, CalibrationContext};
+    use crate::fits::read_fits_raw;
+    use crate::framestore::{FitsFrameSource, FrameStore};
+    use crate::stars::analyze_cfa_with_buf;
+
+    // Taller than several 32-row blocks, with an odd height so the last block is short.
+    let dir = tmp_dir("pass1_blocks");
+    let (w, h) = (40usize, 101usize);
+    let npix = w * h;
+    let mut dark = vec![0.02f32; npix];
+    for (i, d) in dark.iter_mut().enumerate() {
+        *d += (i % 13) as f32 * 0.0004;
+    }
+    // Hot pixels next to block edges (rows 31, 32, 33, 64) and at the frame edges.
+    for &(y, x) in &[(1usize, 3usize), (31, 7), (32, 20), (33, 9), (64, 30), (99, 12)] {
+        dark[y * w + x] = 0.9;
+    }
+    let calib = Arc::new(
+        CalibrationContext::new(w, h, BayerPattern::Rggb, Some(dark), None, None, 3.0).unwrap(),
+    );
+    assert!(calib.bad_pixels.len() >= 6, "expected the hot pixels flagged");
+
+    let mut raw_data = vec![0.0f32; npix];
+    for y in 0..h {
+        for x in 0..w {
+            raw_data[y * w + x] = 0.05 + ((x * 3 + y * 7) % 89) as f32 * 0.003;
+        }
+    }
+    raw_data[50 * w + 20] = 0.8; // a "star"
+    let p = dir.join("sub.fit");
+    write_mono_f32_fits(&p, w, h, &raw_data, None, None, &[]).unwrap();
+
+    // Whole frame, step by step.
+    let img = read_fits(&p).unwrap();
+    let mut full = img.data.clone();
+    calib.calibrate_cfa(&mut full);
+    let (med_w, mad_w) = cfa_channel_stats(&full, w, h, BayerPattern::Rggb);
+    let mut lum_w = Vec::new();
+    let _ = analyze_cfa_with_buf(&full, w, h, BayerPattern::Rggb, 200, &mut lum_w);
+    let packed_w = pack_cfa_f16(&full);
+
+    // Block-wise.
+    let mut raw = Vec::new();
+    let hdr = read_fits_raw(&p, &mut raw).unwrap();
+    let (mut block, mut lum_b) = (Vec::new(), Vec::new());
+    let mut packed_b = vec![0u16; npix];
+    let (med_b, mad_b) = crate::stack::pass1_blocks(
+        &raw, &hdr, &p, &calib, BayerPattern::Rggb, &mut block, &mut lum_b, Some(&mut packed_b),
+    )
+    .unwrap();
+    assert_eq!(packed_b, packed_w, "packed frames differ");
+    assert_eq!(lum_b, lum_w, "luminance differs");
+    assert_eq!((med_b, mad_b), (med_w, mad_w), "colour statistics differ");
+
+    // Re-reading the sub during stacking, with windows of about 70 rows (several blocks).
+    let src = FitsFrameSource {
+        path: p.clone(),
+        data_offset: img.header.data_offset,
+        bitpix: img.header.bitpix,
+        bscale: img.header.bscale,
+        bzero: img.header.bzero,
+        calib_idx: 0,
+    };
+    let mut direct = FrameStore::new_fits_direct(vec![src], w, h, Arc::clone(&calib));
+    direct.set_read_budget((w * 2 * 70) as u64);
+    for &(y0, rows) in &[(0usize, 10usize), (30, 40), (60, 41), (0, h)] {
+        let got = direct.read_rows(0, y0, rows).unwrap();
+        assert_eq!(got, packed_w[y0 * w..(y0 + rows) * w].to_vec(), "rows {y0}+{rows} differ");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
