@@ -1,0 +1,5 @@
+flowchart TD
+    T["pass 1 is slow on the PC"] --> A{"faster with more threads?"}
+    A -- "no: 4 threads as fast as 16" --> B{"faster with a build for this CPU?"}
+    B -- "no: 12.5 s against 12.8 s" --> C{"disk or Defender slowing the reads?"}
+    C -- "no: 5 GB/s from the file cache" --> D["limited by memory bandwidth"]

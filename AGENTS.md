@@ -59,6 +59,7 @@ FITS and TIFF headers from these cameras contain the latitude and longitude of t
 
 - Never commit FITS, TIFF, logs or work-directory configs. `.gitignore` blocks them.
 - Images for the docs must be JPG or PNG rebuilt from pixel data. They must have no EXIF, XMP or ICC metadata.
+- The diagrams in `docs/images/diagrams/` are drawn from the Mermaid sources in `docs/diagrams/`. The GitHub mobile app does not draw Mermaid, so the docs embed PNGs. After you change a source, render it with `mmdc` (`@mermaid-js/mermaid-cli`, `-b white -s 2 -w 900`) and rebuild the PNG from pixels.
 - When you replace a doc image, give the new file a new name (the date of the change, for example `m31_final_2026-12-10.jpg`) and update every link to it. GitHub and its apps cache images by path, so a file with the old name can show the old image for a long time.
 - The README images are built from the gallery's final images. When a gallery image changes, rebuild the README images from it in the same change.
 - Do not put home-directory paths, usernames or coordinates in any committed file.
