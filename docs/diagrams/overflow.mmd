@@ -1,0 +1,6 @@
+flowchart TD
+    Q{"f16 frames fit<br/>DARKROOM_STACK_RAM_GB?"}
+    Q -- yes --> A["keep all in RAM,<br/>GPU reads them per strip"]
+    Q -- no --> O{"DARKROOM_STACK_OVERFLOW"}
+    O -- "subs (default)" --> S["keep what fits in RAM,<br/>reread the rest from the subs<br/>in 32-row blocks per window"]
+    O -- tempfile --> T["write the rest to a temporary f16 file,<br/>read it back per window"]

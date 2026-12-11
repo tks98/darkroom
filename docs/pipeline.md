@@ -13,20 +13,7 @@ darkroom is one Rust program. It runs seven stages, plus an optional deconvoluti
 | `starnet` | StarNet2, an external program that you install | `stretched.tif` | `starless.tif` |
 | `finish` | native: enhance, shrink stars, recombine, crop | `stretched.tif`, `starless.tif` | `final.tif`, `final.jpg` |
 
-```mermaid
-flowchart TD
-    subs[("subs and masters")] --> stack
-    stack -- "stack.fit" --> bge
-    bge -- "bge.fits" --> color
-    color -- "spcc.fit" --> denoise
-    denoise -- "denoised.fits" --> stretch
-    denoise -. "optional" .-> deconv
-    deconv -. "deconvolved.fits" .-> stretch
-    stretch -- "stretched.tif" --> starnet
-    stretch -- "stretched.tif" --> finish
-    starnet -- "starless.tif" --> finish
-    finish --> F["final.tif, final.jpg"]
-```
+![The stages in order, with the file each one passes to the next](images/diagrams/pipeline_stages.png)
 
 No stage needs Python, Siril or the GraXpert program. The AI models and the SPCC database are downloaded once with `darkroom fetch-models`. StarNet is the only external program, and `darkroom get-starnet` installs it after you accept its licence.
 
@@ -42,16 +29,7 @@ Each section ends with what to check before you run the next stage. The images i
 
 It then registers the frames against the best reference frame, with a triangle match of the star patterns and a refinement of the fit. `keep_fwhm` and `keep_round` (90% by default) keep the sharpest and roundest frames. It warps each kept frame with a bicubic filter, normalises each channel to the reference, and stacks with winsorized sigma rejection (3 sigma). It weights each frame by its sharpness. The result is a 32-bit file.
 
-```mermaid
-flowchart TD
-    A["each sub: read, dark, flat, bad pixels"] --> B["measure stars and background"]
-    B --> C["register against the reference frame"]
-    C --> D{"FWHM and roundness<br/>within keep_fwhm, keep_round?"}
-    D -- no --> X["dropped"]
-    D -- yes --> E["debayer and warp<br/>(GPU, in strips)"]
-    E --> F["winsorized sigma-clipped mean"]
-    F --> G["stack.fit"]
-```
+![The steps of stack, from calibration to the sigma-clipped mean](images/diagrams/stack_steps.png)
 
 darkroom does not write the calibrated frames to the work folder. It keeps up to 16 GB of them in RAM (change this with `DARKROOM_STACK_RAM_GB`). Above that, it writes no file: the stacking pass reads the kept subs again and calibrates them as it goes. Both passes work on 32 rows of a sub at a time, so the data stays in the CPU cache. `DARKROOM_STACK_OVERFLOW=tempfile` instead writes the frames over the budget to a temporary file next to the output. That was faster on a Mac until 10 December 2026, and is now slower on both machines (see [performance](performance.md#frames-over-the-ram-budget)). The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
 

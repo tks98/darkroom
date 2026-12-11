@@ -1,0 +1,11 @@
+sequenceDiagram
+    participant CPU as CPU threads
+    participant GPU
+    CPU->>GPU: submit strip n (raw rows in buffer A)
+    par GPU works on strip n
+        GPU->>GPU: debayer, warp, sigma-clip strip n
+    and CPU works meanwhile
+        CPU->>CPU: fill buffer B with rows for strip n+1
+        CPU->>CPU: copy strip n-1 from readback set B to the image
+    end
+    CPU->>GPU: submit strip n+1 (buffer B), readback into set A

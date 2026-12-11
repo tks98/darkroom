@@ -1,0 +1,8 @@
+flowchart TD
+    A["each sub: read, dark, flat, bad pixels"] --> B["measure stars and background"]
+    B --> C["register against the reference frame"]
+    C --> D{"FWHM and roundness<br/>within keep_fwhm, keep_round?"}
+    D -- no --> X["dropped"]
+    D -- yes --> E["debayer and warp<br/>(GPU, in strips)"]
+    E --> F["winsorized sigma-clipped mean"]
+    F --> G["stack.fit"]

@@ -1,0 +1,16 @@
+flowchart TD
+    SUBS[("subs on disk")] --> P1
+    subgraph P1["1. Pass 1: CPU, all threads"]
+        direction LR
+        K["each sub in 32-row blocks:<br/>decode, calibrate, sample stats,<br/>bin luminance, pack f16"] --> ST["find stars on the<br/>binned luminance"]
+    end
+    P1 -- "f16 frames, up to 16 GB" --> RAM[("RAM")]
+    P1 --> RG["2. Registration: CPU<br/>match stars, reject the worst subs"]
+    RG --> GP
+    subgraph GP["3. Stack phase: GPU, one strip at a time"]
+        direction LR
+        U["upload the rows of<br/>every kept frame"] --> DB["debayer and warp,<br/>8 frames per dispatch"] --> SC["sigma-clipped<br/>mean"]
+    end
+    RAM --> U
+    SUBS -. "frames over the budget:<br/>reread and calibrate" .-> U
+    SC --> OUT["stack.fit"]
