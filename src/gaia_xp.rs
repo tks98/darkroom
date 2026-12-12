@@ -1,8 +1,8 @@
 //! Local copy of the Gaia DR3 XP sampled spectra (Siril's 48 HEALPix level-1 chunks,
 //! indexed at NESTED level 8, 701-byte binary records with IEEE 754 f16 flux[343]).
 //!
-//! Fetches only the level-8 pixels a field needs via HTTP Range requests from Siril's public
-//! mirrors (Zenodo, OVH, HuggingFace) and stores them in `<cache>/gaia-xpsampled/`.
+//! Fetches only the level-8 pixels a field needs via HTTPS Range requests from Siril's public
+//! mirrors (Zenodo and Hugging Face) and stores them in `<cache>/gaia-xpsampled/`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
@@ -33,12 +33,6 @@ pub const COVERAGE_FILE: &str = "coverage.json";
 pub const DEFAULT_MIRRORS: &[&str] = &[
     "https://zenodo.org/records/17988559/files",
     "https://huggingface.co/datasets/siril-spcc/gaia/resolve/main",
-    "http://siril-spcc-public-lz-hel.s3-website.eu-north-lz-hel-a.cloud.ovh.net",
-    "http://siril-spcc-public-lz-man.s3-website.eu-west-lz-mnc-a.cloud.ovh.net",
-    "http://siril-spcc-public-az-sydney.s3-website.ap-southeast-syd.io.cloud.ovh.net",
-    "http://siril-spcc-public-az-mumbai.s3-website.ap-south-mum.io.cloud.ovh.net",
-    "http://siril-spcc-public-lz-santiago.s3-website.sa-west-lz-scl-a.cloud.ovh.net",
-    "http://gaia.wheep.co.uk",
 ];
 
 pub fn chunk_name(chunk: usize) -> String {
@@ -267,6 +261,19 @@ fn fingerprint(path: &Path, chunk: usize) -> Option<serde_json::Value> {
     Some(serde_json::json!({ "size": size, "index": &d[..16] }))
 }
 
+// Older caches have only the size and index. Keep them usable offline.
+// Once a chunk is saved with its digest, a changed spectrum invalidates it.
+fn recorded_chunk_matches(path: &Path, chunk: usize, record: &serde_json::Value) -> bool {
+    let Some(fp) = fingerprint(path, chunk) else { return false };
+    if fp["size"] != record["size"] || fp["index"] != record["index"] {
+        return false;
+    }
+    match record.get("sha256") {
+        None => true,
+        Some(hash) => crate::models::sha256_file(path).is_ok_and(|d| hash == &d),
+    }
+}
+
 // ---------------------------------------------------------------- Store
 
 pub struct Store {
@@ -321,8 +328,7 @@ impl Store {
         out.retain(|&p| {
             let c = chunk_of(p);
             *ok_chunk.entry(c).or_insert_with(|| {
-                let fp = fingerprint(&self.chunk_path(c), c);
-                fp.is_some() && files.get(c.to_string()) == fp.as_ref()
+                recorded_chunk_matches(&self.chunk_path(c), c, &files[c.to_string()])
             })
         });
         out
@@ -341,7 +347,8 @@ impl Store {
         }
         let mut chunks = serde_json::Map::new();
         for c in pixels.iter().map(|&p| chunk_of(p)).collect::<BTreeSet<_>>() {
-            if let Some(fp) = fingerprint(&self.chunk_path(c), c) {
+            if let Some(mut fp) = fingerprint(&self.chunk_path(c), c) {
+                fp["sha256"] = crate::models::sha256_file(&self.chunk_path(c))?.into();
                 chunks.insert(c.to_string(), fp);
             }
         }
@@ -566,13 +573,21 @@ impl Store {
             by_chunk.entry(chunk_of(p)).or_default().push(p);
         }
 
+        let coverage: serde_json::Value = fs::read(self.coverage_path()).ok()
+            .and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut stars = Vec::new();
         for (chunk, pix_list) in by_chunk {
             let path = self.chunk_path(chunk);
             if !path.is_file() {
                 continue;
             }
-            if fingerprint(&path, chunk).is_none() {
+            let recorded = &coverage["chunks"][chunk.to_string()];
+            let valid = if recorded.is_null() {
+                fingerprint(&path, chunk).is_some()
+            } else {
+                recorded_chunk_matches(&path, chunk, recorded)
+            };
+            if !valid {
                 return Err(StageError::new(format!(
                     "the local Gaia XP file {} is damaged; run `darkroom catalog fetch` for this field again",
                     path.display()
@@ -709,6 +724,12 @@ mod tests {
         store.save_coverage(&BTreeSet::from([pix])).unwrap();
         assert!(store.covered_pixels().contains(&pix));
         assert_eq!(store.query_disc(ra, dec, 0.1).unwrap().len(), 1);
+
+        let mut changed = file.clone();
+        *changed.last_mut().unwrap() ^= 1;
+        fs::write(store.chunk_path(chunk), changed).unwrap();
+        assert!(store.covered_pixels().is_empty());
+        assert!(store.query_disc(ra, dec, 0.1).is_err());
 
         // truncated: no longer covered, and a query refuses the file
         fs::write(store.chunk_path(chunk), &file[..file.len() - 10]).unwrap();
