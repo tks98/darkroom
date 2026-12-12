@@ -53,7 +53,9 @@ cargo build --release
 
 On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill, downloads models, and runs `darkroom doctor`. To install `darkroom` onto your `PATH`, run `cargo install --path .`. On Linux or Windows you can also use the [Docker image](docs/docker.md).
 
-`init` reads the FITS headers, picks a master dark and writes a `darkroom.toml` you can edit. The first time, go one stage at a time with `--to STAGE` and look at each result.
+Keep the work directory outside the folders that hold your raw images and calibration frames. `init` reads the FITS headers, picks a master dark and writes a `darkroom.toml` you can edit. The first time, go one stage at a time with `--to STAGE` and look at each result.
+
+**Upgrading an existing work directory?** This source version uses stack algorithm 4. Reconnect your input drives before the first `darkroom run` so it can rebuild an older stack once. See [re-running a project](docs/usage.md#re-running) for offline use and skip rules.
 
 ## Documentation
 
@@ -74,6 +76,8 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 - [History](docs/history.md) and [design notes](docs/design-notes.md): how darkroom was built and checked
 
 ## Speed
+
+The stacker budgets a quarter of physical memory for calibrated frames, capped at 16 GB. In [two M1 Max comparisons](docs/performance.md#sizing-the-frame-cache-to-the-machine), peak process memory fell by 36% on M31 and 40% on M42. Both stacked FITS files matched the previous build byte for byte.
 
 On an M1 Max, the whole pipeline takes about 30 seconds for two sessions of M81/M82 (261 subs), StarNet2 included. Three nights of M31 (1,467 subs) take about 75 seconds. The earlier Python version, which stacked with Siril, took 3 to 9 minutes on the same data. I have also run it up to `stretch` on a Windows PC with an RTX 3080 Ti, with CUDA and DirectML. [Benchmarks](docs/benchmarks.md) has every stage on both machines.
 

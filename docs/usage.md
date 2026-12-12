@@ -120,6 +120,8 @@ Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dar
 
 ## Re-running
 
+**Upgrading from stack algorithm 3 or earlier** requires one restack. Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 
 - its outputs exist
@@ -142,7 +144,7 @@ Each record also holds the version of the stage's algorithm in darkroom. When a 
 
 The stages are `stack`, `bge`, `color`, `denoise`, the optional `deconv`, `stretch`, `starnet` and `finish`. [How it works](pipeline.md) describes each one.
 
-`run` keeps an existing stack when its subs folder, dark library or calibration frames are not available, for example on an unplugged drive. This applies only when the settings are the ones the stack was made with. If darkroom cannot apply a changed calibration setting (a mistyped path, frames of another size), the run fails.
+If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
 
 ## Running one stage
 

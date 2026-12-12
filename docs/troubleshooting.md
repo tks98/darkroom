@@ -20,6 +20,16 @@ To find this, read the time for each tile in the stage log. On an M1 Max, one 51
 
 The ONNX Runtime crate darkroom uses (`ort-sys` 2.0.0-rc.10) copies its libraries next to the program, to a folder it works out from cargo's build layout. Newer cargo releases changed that layout (cargo 1.100 does), and on Windows the copy then fails. The repository pins Rust 1.86 in `rust-toolchain.toml` for this reason, and rustup uses it by itself. If you see the error, check that `cargo --version` in the repository says 1.86, and that `RUSTUP_TOOLCHAIN` or `rustup override` does not pick another version.
 
+## Darkroom refuses an output name or a generated master
+
+Use a plain stem such as `--out trial_2`. Darkroom supplies the extension and writes inside the work directory. A path such as `./stack` or a name belonging to another stage can overwrite a file while leaving its old settings in place. Darkroom rejects those names. Keep your work directory separate from the raw frames.
+
+If darkroom says a file under `masters/` is untracked or changed, preserve it outside that directory before rebuilding. If it is your own master dark, supply its new path with `--dark`. To regenerate a master from raw darks, connect the folder and run the stack again.
+
+## A light has a different Bayer pattern or nonfinite pixels
+
+Check the file named in the error. A crop or flip can change the Bayer pattern even when dimensions match. Group lights by sensor layout and stack each group separately. For a nonfinite pixel error, re-export the affected file from the original capture or point darkroom at a separate folder of known-good copies. Keep the original subs intact.
+
 ## `stack` is slow on a hard disk
 
 `stack` first reads, calibrates and measures every sub, at the speed of the drive that holds them. On the Windows PC in the [benchmarks](benchmarks.md), with the subs on a hard disk, that first pass took 32 s for M81's 191 subs and 127 s for M42's 816, against 3.4 s and 15 s from an SSD.
