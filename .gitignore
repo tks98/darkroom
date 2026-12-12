@@ -30,6 +30,7 @@ dist/
 # Work directories
 process/
 logs/
+.denoise-prediction.bin
 work/
 work-*/
 runs/

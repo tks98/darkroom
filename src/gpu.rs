@@ -109,6 +109,31 @@ struct DrizzleParams {
     offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
 }
 
+fn force_staged_cfa() -> bool {
+    std::env::var("DARKROOM_STACK_UPLOAD").as_deref() == Ok("staged")
+}
+
+// Retrying the strip loop is expensive. Only an explicit upload/device failure
+// can benefit from changing buffers. In particular, never retry a frame read.
+enum StripError {
+    RetryStaged(StageError),
+    Fatal(StageError),
+}
+
+impl StripError {
+    fn retry(message: impl Into<String>) -> Self {
+        Self::RetryStaged(StageError::new(message))
+    }
+}
+
+impl From<StageError> for StripError {
+    fn from(error: StageError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+type StripResult<T> = std::result::Result<T, StripError>;
+
 pub struct GpuStacker {
     pub adapter_name: String,
     pub backend_name: String,
@@ -116,6 +141,10 @@ pub struct GpuStacker {
     offset_align: u64,
     uniform_align: u64,
     max_buffer: u64,
+    #[cfg(test)]
+    pub(crate) test_cfa_group_cap: Option<u64>,
+    #[cfg(test)]
+    pub(crate) test_fail_shared_upload: Option<usize>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     debayer_bgl: wgpu::BindGroupLayout,
@@ -146,40 +175,68 @@ pub fn probe_gpu() -> Option<(String, String)> {
 impl GpuStacker {
     pub fn try_new() -> Result<Self> {
         let instance = wgpu::Instance::default();
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: None,
-            force_fallback_adapter: false,
-        }))
-        .ok_or_else(|| StageError::new("no hardware GPU adapter found via wgpu"))?;
-
+        let request_adapter = || {
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    compatible_surface: None,
+                    force_fallback_adapter: false,
+                }))
+                .ok_or_else(|| StageError::new("no hardware GPU adapter found via wgpu"))?;
+            let info = adapter.get_info();
+            // Software adapters are slower than the Rayon stacker. WARP also
+            // crashed in the stack shaders on Windows CI.
+            if info.device_type == wgpu::DeviceType::Cpu {
+                return Err(StageError::new(format!(
+                    "wgpu found only a software adapter ({}), not a GPU",
+                    info.name
+                )));
+            }
+            Ok(adapter)
+        };
+        let adapter = request_adapter()?;
         let info = adapter.get_info();
-        // A software adapter (WARP on Windows, llvmpipe or SwiftShader elsewhere) emulates the
-        // GPU on the CPU. It is slower than the Rayon CPU stacker, and WARP crashed with an
-        // access violation in the stack shaders on GitHub's Windows runners, so use the CPU path.
-        if info.device_type == wgpu::DeviceType::Cpu {
-            return Err(StageError::new(format!(
-                "wgpu found only a software adapter ({}), not a GPU",
-                info.name
-            )));
-        }
-        let adapter_limits = adapter.limits();
-        let req_limits = wgpu::Limits {
-            max_storage_buffer_binding_size: adapter_limits.max_storage_buffer_binding_size,
-            max_buffer_size: adapter_limits.max_buffer_size,
-            ..wgpu::Limits::default()
+        let storage_mapping = wgpu::Features::MAPPABLE_PRIMARY_BUFFERS;
+        let features = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+            && info.backend == wgpu::Backend::Metal
+            && !force_staged_cfa()
+            && adapter.features().contains(storage_mapping)
+        {
+            storage_mapping
+        } else {
+            wgpu::Features::empty()
         };
 
-        let (device, queue) = pollster::block_on(adapter.request_device(
-            &wgpu::DeviceDescriptor {
-                label: Some("darkroom-wgpu"),
-                required_features: wgpu::Features::empty(),
-                required_limits: req_limits,
-                memory_hints: wgpu::MemoryHints::Performance,
-            },
-            None,
-        ))
-        .map_err(|e| StageError::new(format!("wgpu request_device failed: {e}")))?;
+        let request_device = |adapter: &wgpu::Adapter, required_features| {
+            let limits = adapter.limits();
+            pollster::block_on(adapter.request_device(
+                &wgpu::DeviceDescriptor {
+                    label: Some("darkroom-wgpu"),
+                    required_features,
+                    required_limits: wgpu::Limits {
+                        max_storage_buffer_binding_size: limits.max_storage_buffer_binding_size,
+                        max_buffer_size: limits.max_buffer_size,
+                        ..wgpu::Limits::default()
+                    },
+                    memory_hints: wgpu::MemoryHints::Performance,
+                },
+                None,
+            ))
+        };
+        let (adapter, device, queue) = match request_device(&adapter, features) {
+            Ok((device, queue)) => (adapter, device, queue),
+            Err(e) if features.is_empty() => {
+                return Err(StageError::new(format!("wgpu request_device failed: {e}")));
+            }
+            Err(_) => {
+                let retry_adapter = request_adapter()?;
+                let (device, queue) = request_device(&retry_adapter, wgpu::Features::empty())
+                    .map_err(|e| StageError::new(format!("wgpu staged device unavailable: {e}")))?;
+                (retry_adapter, device, queue)
+            }
+        };
+        let info = adapter.get_info();
+        let adapter_limits = adapter.limits();
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("stack.wgsl"),
@@ -313,6 +370,10 @@ impl GpuStacker {
             offset_align: lim.min_storage_buffer_offset_alignment as u64,
             uniform_align: lim.min_uniform_buffer_offset_alignment as u64,
             max_buffer: adapter_limits.max_buffer_size,
+            #[cfg(test)]
+            test_cfa_group_cap: None,
+            #[cfg(test)]
+            test_fail_shared_upload: None,
             device,
             queue,
             debayer_bgl,
@@ -328,6 +389,10 @@ impl GpuStacker {
 
     pub fn label(&self) -> String {
         format!("wgpu {} ({})", self.backend_name, self.adapter_name)
+    }
+
+    pub(crate) fn supports_shared_cfa(&self) -> bool {
+        self.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
     }
 
     /// Stack the kept frames in horizontal output strips on the GPU. For each strip only the
@@ -349,24 +414,69 @@ impl GpuStacker {
         sigma_low: f32,
         sigma_high: f32,
         feather_px: f32,
+        log: &mut impl FnMut(&str),
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
-        // Any allocation or validation failure must stop the stack: on Apple silicon an
-        // allocation that does not fit fails without a panic and leaves buffers reading zeros.
-        self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-        self.device.push_error_scope(wgpu::ErrorFilter::Validation);
-        let result = self.stack_strips_inner(
-            frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets, weights,
-            sigma_low, sigma_high, feather_px,
-        );
-        let validation = pollster::block_on(self.device.pop_error_scope());
-        let oom = pollster::block_on(self.device.pop_error_scope());
-        if let Some(e) = oom {
-            return Err(StageError::new(format!("GPU out of memory while stacking: {e}")));
+        self.stack_with_upload(
+            frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets,
+            weights, sigma_low, sigma_high, feather_px, !force_staged_cfa(), log,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stack_with_upload(
+        &self,
+        frames: &crate::framestore::FrameStore,
+        src_w: usize,
+        src_h: usize,
+        bayer: BayerPattern,
+        interp: Interp,
+        canvas: Canvas,
+        homographies: &[Homography],
+        scales: &[[f32; 3]],
+        offsets: &[[f32; 3]],
+        weights: &[f32],
+        sigma_low: f32,
+        sigma_high: f32,
+        feather_px: f32,
+        request_shared: bool,
+        log: &mut impl FnMut(&str),
+    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        let run = |shared, log: &mut _| {
+            // Capture validation/allocation errors before returning any output.
+            self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+            self.device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let result = self.stack_strips_inner(
+                frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets,
+                weights, sigma_low, sigma_high, feather_px, shared, log,
+            );
+            let validation = pollster::block_on(self.device.pop_error_scope());
+            let oom = pollster::block_on(self.device.pop_error_scope());
+            if matches!(result, Err(StripError::Fatal(_))) {
+                return result;
+            }
+            if let Some(e) = oom {
+                return Err(StripError::retry(format!("GPU out of memory while stacking: {e}")));
+            }
+            if let Some(e) = validation {
+                return Err(StripError::retry(format!("GPU error while stacking: {e}")));
+            }
+            result
+        };
+        if request_shared && self.supports_shared_cfa() {
+            match run(true, log) {
+                Ok(output) => return Ok(output),
+                Err(StripError::Fatal(e)) => return Err(e),
+                Err(StripError::RetryStaged(e)) => {
+                    // Finish submitted work and release resources from the first attempt
+                    // before allocating the staged buffers and restarting the strips.
+                    self.device.poll(wgpu::Maintain::Wait);
+                    log(&format!("stack: shared CFA upload failed ({e}); retrying with staged uploads"));
+                }
+            }
         }
-        if let Some(e) = validation {
-            return Err(StageError::new(format!("GPU error while stacking: {e}")));
-        }
-        result
+        run(false, log).map_err(|e| match e {
+            StripError::Fatal(error) | StripError::RetryStaged(error) => error,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -385,7 +495,9 @@ impl GpuStacker {
         sigma_low: f32,
         sigma_high: f32,
         feather_px: f32,
-    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        shared_cfa: bool,
+        log: &mut impl FnMut(&str),
+    ) -> StripResult<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let n_frames = frames.len();
         let out_w = canvas.width;
         let out_h = canvas.height;
@@ -410,6 +522,8 @@ impl GpuStacker {
         });
 
         let cfa_cap: u64 = (1024u64 << 20).min(self.max_buffer).min(self.max_storage_binding);
+        #[cfg(test)]
+        let cfa_cap = cfa_cap.min(self.test_cfa_group_cap.unwrap_or(cfa_cap));
 
         let weights_buf = self
             .device
@@ -627,24 +741,10 @@ impl GpuStacker {
             ],
         });
 
-        // Fill `dst[0..group.used]` directly in parallel via disjoint mutable slices.
-        // Writes straight into wgpu's mapped staging buffer (via `write_buffer_with`),
-        // eliminating both the intermediate `Vec<u8>` and `write_buffer`'s single-threaded memcpy.
-        let upload_group_direct = |group: &StripGroup,
-                                   windows: &[(usize, usize)],
-                                   cfa_dst: &wgpu::Buffer|
-         -> Result<()> {
-            let Some(sz) = std::num::NonZeroU64::new(group.used) else {
-                return Ok(());
-            };
-            let mut view = self
-                .queue
-                .write_buffer_with(cfa_dst, 0, sz)
-                .ok_or_else(|| StageError::new("wgpu write_buffer_with failed"))?;
-            let need = group.used as usize;
+        let fill_cfa = |group: &StripGroup, windows: &[(usize, usize)], bytes: &mut [u8]| -> Result<()> {
             let mut slices: Vec<(usize, usize, usize, &mut [u8])> =
                 Vec::with_capacity(group.frames.len());
-            let mut rest = &mut view[..need];
+            let mut rest = bytes;
             let mut cursor = 0usize;
             for &(fi, start, nb) in &group.frames {
                 let s = start as usize;
@@ -665,6 +765,59 @@ impl GpuStacker {
                 })
         };
 
+        let group_count: usize = plans.iter().map(|plan| plan.groups.len()).sum();
+        let upload = if shared_cfa { "shared" } else { "staged" };
+        log(&format!("stack: {upload} CFA uploads ({group_count} groups across {} strips)", plans.len()));
+        #[cfg(test)]
+        let upload_count = std::cell::Cell::new(0usize);
+        let upload_group_direct = |group: &StripGroup,
+                                   windows: &[(usize, usize)],
+                                   cfa_dst: &wgpu::Buffer|
+         -> StripResult<()> {
+            let Some(size) = std::num::NonZeroU64::new(group.used) else {
+                return Ok(());
+            };
+            if !shared_cfa {
+                let mut view = self.queue.write_buffer_with(cfa_dst, 0, size)
+                    .ok_or_else(|| StageError::new("wgpu write_buffer_with failed"))?;
+                return fill_cfa(group, windows, &mut view).map_err(StripError::Fatal);
+            }
+
+            #[cfg(test)]
+            {
+                upload_count.set(upload_count.get() + 1);
+                if self.test_fail_shared_upload == Some(upload_count.get()) {
+                    return Err(StripError::retry("injected shared upload failure"));
+                }
+            }
+            // Mapping waits for the last submission that read this slot. Poll
+            // without waiting for newer submissions so the other slot can stay busy.
+            let slice = cfa_dst.slice(..size.get());
+            let (tx, rx) = std::sync::mpsc::channel();
+            slice.map_async(wgpu::MapMode::Write, move |result| {
+                let _ = tx.send(result);
+            });
+            loop {
+                self.device.poll(wgpu::Maintain::Poll);
+                match rx.try_recv() {
+                    Ok(result) => {
+                        result.map_err(|e| StripError::retry(format!("shared CFA map failed: {e}")))?;
+                        break;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Empty) => std::thread::yield_now(),
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                        return Err(StripError::retry("shared CFA map callback disconnected"));
+                    }
+                }
+            }
+            let result = {
+                let mut view = slice.get_mapped_range_mut();
+                fill_cfa(group, windows, &mut view)
+            };
+            cfa_dst.unmap();
+            result.map_err(StripError::Fatal)
+        };
+
         let max_cfa_used = plans
             .iter()
             .flat_map(|p| p.groups.iter())
@@ -672,17 +825,22 @@ impl GpuStacker {
             .max()
             .unwrap_or(4)
             .max(4);
+        let cfa_usage = wgpu::BufferUsages::STORAGE | if shared_cfa {
+            wgpu::BufferUsages::MAP_WRITE
+        } else {
+            wgpu::BufferUsages::COPY_DST
+        };
         let cfa_bufs = [
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cfa_windows_0"),
                 size: max_cfa_used,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: cfa_usage,
                 mapped_at_creation: false,
             }),
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("cfa_windows_1"),
                 size: max_cfa_used,
-                usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                usage: cfa_usage,
                 mapped_at_creation: false,
             }),
         ];
@@ -787,14 +945,17 @@ impl GpuStacker {
             Ok(())
         };
 
+        // Shared buffers rotate per group. A strip can contain more than one
+        // group, so the first slot of the next strip depends on that count.
+        let mut shared_slot = 0;
         for s_idx in 0..plans.len() {
             let plan = &plans[s_idx];
             let strip_y0 = plan.y0;
             let strip_h = plan.strip_h;
             let n_pixels = strip_h * out_w;
 
-            let cfa_slot = s_idx & 1;
             for (g_idx, group) in plan.groups.iter().enumerate() {
+                let cfa_slot = if shared_cfa { shared_slot } else { s_idx & 1 };
                 if g_idx > 0 {
                     crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(group, &plan.windows, &cfa_bufs[cfa_slot]))?;
                 }
@@ -892,6 +1053,7 @@ impl GpuStacker {
                     }
                 }
                 self.queue.submit(Some(encoder.finish()));
+                shared_slot ^= 1;
             }
 
             let sp = StackParams {
@@ -934,7 +1096,8 @@ impl GpuStacker {
             self.device.poll(wgpu::Maintain::Poll);
             if let Some(next_plan) = plans.get(s_idx + 1) {
                 if let Some(next_group) = next_plan.groups.first() {
-                    crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[(s_idx + 1) & 1]))?;
+                    let cfa_slot = if shared_cfa { shared_slot } else { (s_idx + 1) & 1 };
+                    crate::profile::time(&crate::profile::ST_FILL, || upload_group_direct(next_group, &next_plan.windows, &cfa_bufs[cfa_slot]))?;
                 }
             }
             crate::profile::time(&crate::profile::ST_WAIT, || finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, false))?;

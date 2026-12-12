@@ -15,6 +15,8 @@ pub mod cli;
 pub mod color;
 pub mod config;
 pub mod darks;
+#[cfg(any(all(target_os = "macos", not(feature = "cuda")), test))]
+mod deconv_model;
 pub mod doctor;
 pub mod error;
 pub mod framestore;

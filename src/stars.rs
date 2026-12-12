@@ -4,6 +4,9 @@
 use crate::calib::{cfa_channel_stats, BayerPattern};
 use crate::image_io::median_f32;
 
+pub const REGISTRATION_STAR_LIMIT: usize = 200;
+pub const QUALITY_STAR_LIMIT: usize = 2000;
+
 #[derive(Debug, Clone, Copy)]
 pub struct Star {
     pub x: f64,
@@ -17,6 +20,8 @@ pub struct Star {
 pub struct FrameMetrics {
     pub stars: Vec<Star>,
     pub nbstars: usize,
+    /// Accepted stars counted for inspection or star-count rejection.
+    pub quality_star_count: usize,
     pub fwhm: f64,
     pub wfwhm: f64,
     pub roundness: f64,
@@ -40,6 +45,19 @@ pub fn analyze_cfa_with_buf(
     max_stars: usize,
     lum: &mut Vec<f32>,
 ) -> FrameMetrics {
+    analyze_cfa_with_count(cfa, w, h, bayer, max_stars, max_stars, lum)
+}
+
+/// Measure stars and optionally count more, reusing the luminance scratch buffer.
+pub(crate) fn analyze_cfa_with_count(
+    cfa: &[f32],
+    w: usize,
+    h: usize,
+    bayer: BayerPattern,
+    max_stars: usize,
+    count_limit: usize,
+    lum: &mut Vec<f32>,
+) -> FrameMetrics {
     let (rgb_median, rgb_mad) = cfa_channel_stats(cfa, w, h, bayer);
 
     let hw = w / 2;
@@ -56,7 +74,7 @@ pub fn analyze_cfa_with_buf(
         }
     }
 
-    analyze_lum(lum, hw, hh, rgb_median, rgb_mad, max_stars)
+    analyze_lum_with_count(lum, hw, hh, rgb_median, rgb_mad, max_stars, count_limit)
 }
 
 /// Star detection and quality metrics from the 2x2-binned luminance of a calibrated CFA
@@ -68,6 +86,19 @@ pub fn analyze_lum(
     rgb_median: [f32; 3],
     rgb_mad: [f32; 3],
     max_stars: usize,
+) -> FrameMetrics {
+    analyze_lum_with_count(lum, hw, hh, rgb_median, rgb_mad, max_stars, max_stars)
+}
+
+/// Measure stars within the original candidate limit, with a separate cap for the count.
+pub(crate) fn analyze_lum_with_count(
+    lum: &[f32],
+    hw: usize,
+    hh: usize,
+    rgb_median: [f32; 3],
+    rgb_mad: [f32; 3],
+    max_stars: usize,
+    count_limit: usize,
 ) -> FrameMetrics {
     let bkg = ((rgb_median[0] + rgb_median[1] + rgb_median[2]) / 3.0) as f64;
     let step = if hw * hh >= 500_000 { 8 } else { 4 };
@@ -117,11 +148,14 @@ pub fn analyze_lum(
         }
     }
     candidates.sort_by(|a, b| b.0.total_cmp(&a.0));
-    candidates.truncate(max_stars * 2);
+    let count_limit = count_limit.max(max_stars);
+    candidates.truncate(count_limit * 2);
 
     let r = 4isize;
+    let measurement_candidates = max_stars * 2;
     let mut stars = Vec::with_capacity(candidates.len().min(max_stars));
-    for &(_peak, bx, by) in &candidates {
+    let mut quality_star_count = 0;
+    for (candidate_index, &(_peak, bx, by)) in candidates.iter().enumerate() {
         let mut ring = Vec::with_capacity(32);
         for d in -r..=r {
             ring.push(lum[((by as isize - r) as usize) * hw + (bx as isize + d) as usize]);
@@ -180,14 +214,17 @@ pub fn analyze_lum(
         if !(1.0..=25.0).contains(&fwhm) || roundness < 0.25 {
             continue;
         }
-        stars.push(Star {
-            x: cx * 2.0 + 0.5,
-            y: cy * 2.0 + 0.5,
-            flux: sum_w,
-            fwhm,
-            roundness,
-        });
-        if stars.len() >= max_stars {
+        if candidate_index < measurement_candidates && stars.len() < max_stars {
+            stars.push(Star {
+                x: cx * 2.0 + 0.5,
+                y: cy * 2.0 + 0.5,
+                flux: sum_w,
+                fwhm,
+                roundness,
+            });
+        }
+        quality_star_count += 1;
+        if quality_star_count >= count_limit {
             break;
         }
     }
@@ -201,11 +238,63 @@ pub fn analyze_lum(
     FrameMetrics {
         stars,
         nbstars,
+        quality_star_count,
         fwhm,
         wfwhm: fwhm,
         roundness,
         bkg,
         rgb_median,
         rgb_mad,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn synthetic_luminance(stars: usize, hot_pixels: usize) -> (Vec<f32>, usize, usize) {
+        let columns = 45;
+        let w = (columns + 1) * 8;
+        let h = ((stars + hot_pixels).div_ceil(columns) + 1) * 8;
+        let mut lum = vec![0.05; w * h];
+        for i in 0..stars + hot_pixels {
+            let center = (i / columns * 8 + 5) * w + (i % columns * 8 + 5);
+            if i < hot_pixels {
+                lum[center] = 0.8;
+            } else {
+                lum[center] = 0.6;
+                for neighbor in [center - 1, center + 1, center - w, center + w] {
+                    lum[neighbor] = 0.17;
+                }
+            }
+        }
+        (lum, w, h)
+    }
+
+    #[test]
+    fn quality_count_preserves_registration_measurements() {
+        for (stars, hot_pixels, measured, counted) in [
+            (11, 0, 11, 11),
+            (640, 0, 200, 640),
+            (240, 399, 1, 240),
+            (2050, 0, 200, 2000),
+        ] {
+            let (lum, w, h) = synthetic_luminance(stars, hot_pixels);
+            let med = [0.05; 3];
+            let mad = [0.0; 3];
+            let original = analyze_lum(&lum, w, h, med, mad, REGISTRATION_STAR_LIMIT);
+            let extended = analyze_lum_with_count(
+                &lum, w, h, med, mad, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT,
+            );
+            assert_eq!(original.nbstars, measured);
+            assert_eq!(original.quality_star_count, measured);
+            assert_eq!(extended.nbstars, measured);
+            assert_eq!(extended.quality_star_count, counted);
+            assert_eq!(extended.fwhm, original.fwhm);
+            assert_eq!(extended.roundness, original.roundness);
+            for (a, b) in extended.stars.iter().zip(&original.stars) {
+                assert_eq!((a.x, a.y, a.flux, a.fwhm, a.roundness), (b.x, b.y, b.flux, b.fwhm, b.roundness));
+            }
+        }
     }
 }

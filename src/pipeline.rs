@@ -45,8 +45,15 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
+        // 3: expanded star-count rejection and unambiguous dark selection.
+        "stack" => 3,
+        // 3: odd-stride tiles can no longer overrun the padded image.
+        "denoise" => 3,
         // 3: with sky_strength, the sky version is stretched with the target's curve.
         "stretch" => 3,
+        // The locally derived CoreML graph can change floating-point rounding.
+        #[cfg(all(target_os = "macos", not(feature = "cuda")))]
+        "deconv" => 3,
         _ => 2, // v2 pure-Rust native pipeline
     }
 }
@@ -62,13 +69,14 @@ pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
 }
 
 pub fn selection_digest(files: &[PathBuf]) -> String {
-    let mut names: Vec<String> = files
-        .iter()
-        .map(|p| p.file_name().unwrap_or_default().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
+    // A multi-night set can have the same camera filenames under different folders.
+    let mut names: Vec<_> = files.iter().map(|p| p.as_os_str().as_encoded_bytes()).collect();
+    names.sort_unstable();
     let mut h = Sha1::new();
-    h.update(names.join("\n").as_bytes());
+    for name in names {
+        h.update((name.len() as u64).to_le_bytes());
+        h.update(name);
+    }
     hex::encode(h.finalize())[..16].to_string()
 }
 
@@ -136,6 +144,7 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
 pub struct StackTable {
     pub subs: PathBuf,
     pub cal: Calibration,
+    pub calibration_digest: Option<String>,
     pub dark_candidates: Vec<(f64, PathBuf)>,
     pub sub_glob: String,
     pub framing: Framing,
@@ -150,6 +159,16 @@ pub struct StackTable {
     pub drizzle: usize,
     pub pixfrac: f32,
     pub cpu: bool,
+}
+
+fn calibration_paths<'a>(
+    cal: &'a Calibration,
+    candidates: &'a [(f64, PathBuf)],
+) -> impl Iterator<Item = &'a PathBuf> {
+    let other_darks = candidates.iter()
+        .map(|(_, path)| path)
+        .filter(move |&path| candidates.len() > 1 && Some(path) != cal.dark.as_ref());
+    cal.dark.iter().chain(other_darks).chain(&cal.bias).chain(&cal.flats)
 }
 
 fn lights_survey(subs: &Path, glob: &str) -> Result<Survey> {
@@ -169,7 +188,7 @@ fn lights_survey(subs: &Path, glob: &str) -> Result<Survey> {
     darks::survey(&files)
 }
 
-pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable> {
+pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool) -> Result<StackTable> {
     let subs_s = s.get_str("target", "subs").ok_or_else(|| {
         StageError::new(
             "the stack stage needs --subs and --dark (or --dark-library / --no-dark), or [target] subs and dark in darkroom.toml",
@@ -237,6 +256,7 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable
             bias_opt.as_deref(),
             flats_opt.as_deref(),
             dark_s == "auto",
+            force_masters,
             |m| println!("{m}"),
         )?
     } else {
@@ -275,9 +295,17 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>) -> Result<StackTable
         Vec::new()
     };
 
+    // A replacement master can carry an older timestamp than the existing stack.
+    let mut master_hash = Sha1::new();
+    let mut has_masters = false;
+    for path in calibration_paths(&cal, &dark_candidates) {
+        calib::hash_frame_identity(&mut master_hash, path, path)?;
+        has_masters = true;
+    }
     Ok(StackTable {
         subs,
         cal,
+        calibration_digest: has_masters.then(|| hex::encode(master_hash.finalize())),
         dark_candidates,
         sub_glob: glob,
         framing,
@@ -426,7 +454,7 @@ pub fn run_stage_color(work: &Path, s: &Settings) -> Result<()> {
     check_outputs(&[dst], &slog.path)
 }
 
-pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
+pub fn run_stage_denoise(work: &Path, s: &Settings, reuse_prediction: bool) -> Result<()> {
     let work = resolve_path(work);
     let src = require_file(
         &work.join(SPCC_FILE),
@@ -448,6 +476,7 @@ pub fn run_stage_denoise(work: &Path, s: &Settings) -> Result<()> {
         s.get_i64("denoise", "stride") as usize,
         s.get_bool("denoise", "cpu"),
         sky,
+        reuse_prediction,
         |m| slog.log(m),
     )?;
     let mut outs = vec![dst];
@@ -581,6 +610,9 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
         "stack" => {
             let t = table.expect("stack table required");
             let mut m = serde_json::Map::new();
+            if t.cpu {
+                m.insert("cpu".into(), serde_json::json!(true));
+            }
             m.insert("subs".into(), serde_json::json!(t.subs.display().to_string()));
             if t.subs.is_dir() {
                 let (files, _) = select_subs(&t.subs, &t.sub_glob);
@@ -601,6 +633,9 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             }
             if let Some(ref f) = t.cal.flats {
                 m.insert("flats".into(), serde_json::json!(f.display().to_string()));
+            }
+            if let Some(digest) = &t.calibration_digest {
+                m.insert("calibration_digest".into(), serde_json::json!(digest));
             }
             m.insert("framing".into(), serde_json::json!(format!("{:?}", t.framing).to_lowercase()));
             m.insert("keep_fwhm".into(), serde_json::json!(t.keep_fwhm));
@@ -635,9 +670,13 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             }
             serde_json::Value::Object(m)
         }
-        "bge" => serde_json::json!({
-            "smoothing": s.get_f64("bge", "smoothing"),
-        }),
+        "bge" => {
+            let mut params = serde_json::json!({"smoothing": s.get_f64("bge", "smoothing")});
+            if s.get_bool("bge", "cpu") {
+                params["cpu"] = serde_json::json!(true);
+            }
+            params
+        }
         "color" => {
             let mut m = serde_json::Map::new();
             for k in ["sensor", "filter", "catalog", "whiteref"] {
@@ -792,9 +831,7 @@ fn stage_inputs(work: &Path, stage: &str, s: &Settings, table: Option<&StackTabl
             } else {
                 vec![]
             };
-            if let Some(ref d) = t.cal.dark { v.push(d.clone()); }
-            if let Some(ref b) = t.cal.bias { v.push(b.clone()); }
-            if let Some(ref f) = t.cal.flats { v.push(f.clone()); }
+            v.extend(calibration_paths(&t.cal, &t.dark_candidates).cloned());
             v
         }
         "bge" => vec![work.join(STACK_FILE)],
@@ -861,6 +898,9 @@ pub fn up_to_date(
     if rec.get("params") != Some(params) {
         return (false, "parameters changed".into());
     }
+    if stage == "stack" && table.is_some_and(|t| t.cal.rebuilt) {
+        return (false, "calibration masters rebuilt".into());
+    }
     let ins = stage_inputs(work, stage, s, table);
     let oldest_out = outs.iter().filter_map(|p| mtime(p)).min();
     for inp in &ins {
@@ -911,7 +951,7 @@ pub fn run_pipeline(
     let todo = &STAGES[i..=j];
     let force_all = force || from_explicit;
     let table = if todo.contains(&"stack") {
-        Some(build_stack_table(s, Some(&work))?)
+        Some(build_stack_table(s, Some(&work), force)?)
     } else {
         None
     };
@@ -957,7 +997,7 @@ pub fn run_pipeline(
             "stack" => run_stage_stack(&work, table.as_ref().unwrap(), "stack")?,
             "bge" => run_stage_bge(&work, s)?,
             "color" => run_stage_color(&work, s)?,
-            "denoise" => run_stage_denoise(&work, s)?,
+            "denoise" => run_stage_denoise(&work, s, !force)?,
             "deconv" => run_stage_deconv(&work, s)?,
             "stretch" => run_stage_stretch(&work, s)?,
             "starnet" => run_stage_starnet(&work, s)?,
@@ -1155,8 +1195,7 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
 }
 
 
-/// RAM for caching calibrated frames before the stack spills them to a scratch file next to
-/// the output: 16 GB, or DARKROOM_STACK_RAM_GB.
+/// Budget for retaining calibrated frames in RAM, 16 GB unless DARKROOM_STACK_RAM_GB is set.
 fn stack_ram_budget() -> usize {
     std::env::var("DARKROOM_STACK_RAM_GB")
         .ok()

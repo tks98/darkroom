@@ -14,9 +14,7 @@ use crate::calib::{BayerPattern, CalibrationContext};
 use crate::darks;
 use crate::error::{Result, StageError};
 use crate::fits::{read_fits, read_fits_into};
-use crate::stars::analyze_cfa_with_buf;
-
-const INSPECT_MAX_STARS: usize = 2000;
+use crate::stars::{analyze_cfa_with_count, QUALITY_STAR_LIMIT, REGISTRATION_STAR_LIMIT};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FrameReport {
@@ -172,12 +170,9 @@ pub fn inspect_subs(
                 if let Some(ref c) = calib {
                     c.calibrate_cfa(cfa_buf);
                 }
-                // FWHM and roundness from the 200 stars that `stack` measures, so they match the
-                // numbers `keep_fwhm` and `keep_round` act on. The star count comes from a second
-                // pass with a cap of 2000, so a sub with thin cloud shows fewer stars instead of
-                // hitting the same cap as a clear one.
-                let m = analyze_cfa_with_buf(cfa_buf, w, h, bayer, 200, lum_buf);
-                let nbstars = analyze_cfa_with_buf(cfa_buf, w, h, bayer, INSPECT_MAX_STARS, lum_buf).nbstars;
+                let m = analyze_cfa_with_count(
+                    cfa_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT, lum_buf,
+                );
                 let temp_c = hdr
                     .get_f64("CCD-TEMP")
                     .or_else(|| hdr.get_f64("SET-TEMP"));
@@ -186,7 +181,7 @@ pub fn inspect_subs(
                     file: rel_name(path),
                     fwhm: m.fwhm,
                     roundness: m.roundness,
-                    stars: nbstars,
+                    stars: m.quality_star_count,
                     bkg: m.bkg,
                     temp_c,
                     date_obs,

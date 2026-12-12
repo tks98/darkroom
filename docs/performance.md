@@ -23,19 +23,19 @@ Seconds from `run --to stretch`, measured on 10 December 2026 after the changes 
 | `stretch` | 0.8 | 1.4 | 0.7 | 1.0 | 0.7 | 1.1 |
 | **total** | **15.8** | **17.3** | **23.4** | **21.2** | **44.7** | **41.1** |
 
-The PC has only the first session of M81, so its M81 column has fewer subs. The `denoise` and `deconv` times include two passes of the model, because each target uses `sky_strength`. The Mac's M42 `stack` took 9.6 s in an earlier run the same day. In this run pass 1 took 4.9 s instead of 3.3 s. Probably part of the subs came from the SSD, not from the file cache. `deconv` is faster on the PC: DirectML on the RTX 3080 Ti against CoreML on the M1 Max.
+The PC has only the first session of M81, so its M81 column has fewer subs. With `sky_strength`, denoise uses one inference pass to write two strengths. Deconvolution runs inference on both images. The Mac's M42 `stack` took 9.6 s in an earlier run the same day. In this run pass 1 took 4.9 s instead of 3.3 s. Probably part of the subs came from the SSD, not from the file cache. `deconv` is faster on the PC: DirectML on the RTX 3080 Ti against CoreML on the M1 Max.
 
 ## How `stack` works
 
 `stack` has three parts:
 
 1. **Pass 1 (CPU).** It reads every sub, calibrates it (master dark, flat, bad pixels), measures its stars and background, and packs it to half-precision floats (f16) in RAM.
-2. **Registration (CPU).** It matches the stars of each sub to a reference sub and rejects the worst subs. This takes 0.2 to 2.4 s.
+2. **Registration (CPU).** It matches the stars of each sub to a reference sub and rejects the worst subs. The nearest-star search uses a spatial grid and preserves source order when distances tie. In the benchmarks above, registration took 0.2 to 2.4 s.
 3. **The stack phase (GPU).** The output image is split into horizontal strips. For each strip, the GPU debayers and warps a window of every kept sub, then runs a winsorized sigma-clipped mean over all of them.
 
 ![How stack is built: pass 1 on the CPU, registration, and the GPU stack phase](images/diagrams/stack_overview.png)
 
-The RAM budget holds 16 GB of f16 frames, about 650 Seestar subs. Beyond that, the stack phase reads the kept subs again and calibrates the rows it needs. M31's frames are 24 GB, so M31 always takes this path.
+The default budget of 16 GB holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
 
 ## Changes that help both machines
 
@@ -60,6 +60,14 @@ The GPU loop overlaps the CPU and the GPU. While the GPU works on strip *n*, the
 ![The CPU fills and copies strips while the GPU stacks the current strip](images/diagrams/gpu_strip_loop.png)
 
 The stack kernel is not where the time goes now. On M42 the whole stack phase takes about 3.5 s on the PC and 5 s on the Mac. The CPU waits less than 1 s of that for the GPU.
+
+A Metal System Trace of the M31 stack on the M1 Max recorded 52 uploads of raw rows and their frame parameters. These blits occupied 1.13 s of GPU time. Only 0.05 s fell outside other darkroom GPU activity, because the upload blits overlapped the previous strip’s stack. The traced stack phase took 16.66 s, with 13.12 s spent preparing uploads on the host. That host timer includes FITS reads, calibration and packing. Instruments also recorded 52 large staging buffer allocations, totalling 30.6 GB over the run and peaking at 1.78 GB live at once. These are Metal allocation sizes. The copy timing makes a shared buffer ring more interesting as a memory experiment than as a stack speed change.
+
+An isolated shared-buffer prototype filled the Metal storage buffers directly through wgpu. On the same M31 data, the staged path peaked at 15.72–15.90 GB of process memory footprint. The two-slot ring peaked at 13.81–13.86 GB and the three-slot ring at 14.40–14.45 GB. Wall times were 20.59–34.34 s staged, 18.20–19.79 s with two slots, and 17.87–29.83 s with three. The wider timing ranges showed up in host preparation. Waiting to map the upload buffers added about 3.6 s with two slots and 0.6–0.7 s with three. All nine FITS files, including the warm-up, matched byte for byte.
+
+The two-slot ring is the default for regular GPU stacking on Apple Silicon. Other platforms and drizzle use staged uploads. Set `DARKROOM_STACK_UPLOAD=staged` to use staged uploads for comparison or troubleshooting. If a shared upload fails to map or the GPU reports a validation or allocation error, darkroom finishes outstanding work and retries with staging. A frame read error stops the stack immediately. The regular M42 stack (816 input frames) and a small M81 stack (24 input frames) matched the previous build byte for byte. A synthetic regression test also verifies two strips with five groups each and a staged retry after a shared upload fails.
+
+The final M31 release-build run on the M1 Max used the default ring for 52 upload groups across 52 strips. Peak process memory footprint was 13.87 GB, saving 1.85–2.03 GB (11.8–12.8%) against the three staged runs above after warm-up. The full stack took 23.32 s wall time, including 14.87 s in the GPU stack phase. All bytes of `stack.fit` matched the staged reference.
 
 ### Pass 1 and rereading the subs
 
@@ -100,11 +108,27 @@ The output is bit-for-bit the same as the whole-frame steps. A unit test compare
 
 ![What stack does when the frames do not fit the RAM budget](images/diagrams/overflow.png)
 
-When the frames do not fit the RAM budget, there are two choices. Pass 1 can write them to a temporary file next to the output, or the stack phase can read the subs again. On the PC, writing M31's 24 GB took 89 thread-seconds and made pass 1 91 s long, so the PC always read the subs again. On the Mac, APFS wrote the file at SSD speed, and the temporary file was faster.
+When the frames do not fit the RAM budget, there are two choices. Pass 1 can write them to a temporary file next to the output, or the stack phase can read the subs again. On the PC, writing M31's 24 GB took 89 thread-seconds and made pass 1 91 s long, so the PC always read the subs again. On the Mac, APFS wrote the file at SSD speed, and the temporary file was faster at the time.
 
-With the block-wise reread, reading the subs again is faster on both machines. M31's `stack` takes 17 to 21 s instead of 26 s on the Mac, and 23 s instead of 108 s on the PC. It is now the default everywhere, and `stack` writes nothing to disk except its output. `DARKROOM_STACK_OVERFLOW=tempfile` still selects the temporary file.
+With the block-wise reread, reading the subs again became faster on both machines. M31's `stack` takes 17 to 21 s instead of 26 s on the Mac, and 23 s instead of 108 s on the PC. Rereading uncached subs is the default everywhere, and `stack` writes nothing to disk except its output. `DARKROOM_STACK_OVERFLOW=tempfile` still selects the temporary file.
+
+#### Partial RAM cache for large stacks
+
+The FITS reader reuses raw and decoded scratch across concurrent readers. Only calibrated read-ahead windows stay attached to individual frames. On an overflow run, retaining some frames from pass 1 also avoids rereading and recalibrating them.
+
+On the M1 Max, a profiled M31 stack with 1,467 inputs and 1,178 kept frames took 21.14 s against 23.59 s before the change. FITS window reads dropped from 6,188 to 3,212. Peak process memory footprint rose from 13.1 to 15.8 GB as the process retained more calibrated frames. The output FITS files were byte-identical.
+
+### Star counts
+
+`inspect` measures star shape and counts stars in the same detection pass. It uses up to 200 stars from the first 400 candidates for shape, then continues counting up to 2,000 accepted stars. Stacking does the extra counting only when `keep_stars` is below 100.
+
+On 24 M81 subs on the M1 Max, the median time reported by `inspect` fell from 61.5 to 49.4 ms over five warm pairs with alternating run order. All JSON fields except elapsed time matched. This measures inspection on a small, warm set.
 
 ### AI models
+
+A strength-only M42 denoise rerun took 1.68 s using the saved prediction and 9.22 s with fresh CoreML inference. The target and sky FITS files were byte-identical.
+
+The prediction cache now verifies its header and pixels with SHA-256. In an M42 release check, changing one finite float in the file caused a fresh prediction. Both output files matched the clean reference byte for byte. Deconvolution checks the sky FITS header and data length before starting the target. A truncated M42 sky file previously caused 32 target calls on each of two graphs. It now fails before either graph runs.
 
 | Change | What it does | When |
 |---|---|---|
@@ -124,18 +148,35 @@ The M1 Max has about 400 GB/s of memory bandwidth, about ten times the PC's. So 
 | f16 packing | `pack_cfa_f16_neon` clamps to the f16 range and converts 8 floats per loop with the `fcvtn` and `fcvtn2` instructions. It rounds to nearest even, as the scalar `half` code does. A unit test checks that the two agree bit for bit. It runs when the CPU reports the `fp16` feature. | tks98/darkroom#45 |
 | FITS decoding | Unsigned 16-bit FITS data is byte-swapped (`vrev16q_u8`), offset and divided by 65535 eight values at a time. The division is IEEE-exact, so the result is the same as the scalar code. | tks98/darkroom#45 |
 
+### Hardware SHA-256
+
+Apple Silicon builds use the Arm SHA-256 instructions through RustCrypto. On the M1 Max, verifying both cached deconvolution model files took about 0.30 s against 1.68 s with the software path. In comparable warm runs, M31 deconvolution took 11.11 to 11.55 s against 12.44 s. The digests and FITS outputs matched byte for byte.
+
 ### CoreML
 
-`bge`, `denoise` and `deconv` run GraXpert's ONNX models with ONNX Runtime's CoreML execution provider, with these settings:
+On macOS, `bge` uses ONNX Runtime's CPU provider for its single 256-pixel tile. `denoise` and `deconv` use ONNX Runtime's CoreML execution provider with these settings:
 
 - `MLProgram` model format, and `CPUAndGPU` compute units. The Neural Engine was no faster for these models.
 - Static input shapes, `FastPrediction` and low-precision accumulation on the GPU. Together with the model cache, they cut the warm load from 1.1 s to 0.3 to 0.4 s (tks98/darkroom#40).
 - A model cache under darkroom's cache folder, so later runs skip CoreML's 2 to 3 s compile (tks98/darkroom#35). The cache is keyed by the model's path, size and date.
-- A fixed batch size of 8 for `denoise`, and a dimension override of 3 for `deconv`'s symbolic batch size.
+- A fixed batch size of 8 for `denoise` and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
 
 The `deconv` override is important. CoreML runs only models with fixed shapes. Without the override, ONNX Runtime ran the whole deconvolution model on the CPU, and the stage took 187 s instead of 15 s. The log still said CoreML (tks98/darkroom#43). After any change to an ONNX session, compare the time per tile in the stage log with the time before.
 
 `denoise` on CoreML is limited by the GPU: the model takes nearly all of the stage's time. Other compute units, batch sizes of 4 and 16 and other CoreML options were not faster (tks98/darkroom#35).
+
+#### CoreML deconvolution upsampling
+
+Darkroom replaces the five stride-two 4 × 4 transposed convolutions in GraXpert object deconvolution 1.0.1 for CoreML. Each replacement uses four 2 × 2 convolutions with different padding, then interleaves the four outputs with ONNX `DepthToSpace`. The rewrite reorders the original weights by output pixel position and reuses the biases.
+
+| Deconvolution on the M1 Max | Original | Four-phase rewrite |
+|---|---:|---:|
+| M31, target and sky | 16.02 s | 11.26 s |
+| M42, target and sky | 14.21 s | 10.31 s |
+
+The tests used warm CoreML model caches, strength 0.5 and a fixed 3.2 px PSF. Both target and sky FITS files matched byte for byte on both inputs. ORT kept the rewritten graph in one CoreML partition. A second rewrite packed the four phases into a single convolution with a crop per phase. It took 11.83 s on M31, with identical output. In a separate warm M31 pair, peak process memory footprint was 2.46 GB for the original and 2.49 GB for the four-phase rewrite. The table uses the prototype build. The release build automatically derives the same graph and verifies the model hashes. On M31, deriving the graph took 1.8 s, the first run with an empty cache took 14.54 s, and a warm run took 12.16 s.
+
+On DirectML the prototype took about 5.5 s against 5.8 s for the upstream graph. The largest pixel difference was 9.54e-7 on a 0–1 scale. DirectML uses the upstream graph.
 
 ### Metal through wgpu
 
@@ -183,6 +224,7 @@ Before these changes, the first PC runs had the subs and the work folder on a SA
 | Idea | Result |
 |---|---|
 | Native Metal backend with its own shaders (tks98/darkroom#47) | About 0.45 s faster on M81's stack, but slower with 2× drizzle (6.0 s against 5.5 s). It also needed a second copy of every stacking shader. Closed. |
+| Deconvolution with two or four tiles per model call | Warm M31 runs on CoreML took 16.1 s with one tile, 16.0 s with two, and 42.4 s with four. Two tiles increased peak memory footprint from 2.5 to 3.9 GB. Four increased it to 9.0 GB. The stage keeps one tile per call and reuses the input buffers. |
 | Skipping the deconvolution of the sky version (tks98/darkroom#47) | Saved about 7 s on M31, but stars outside the galaxy came out softer than stars inside it. Closed. |
 | `-C target-cpu=native` on the PC | No gain once memory bandwidth was the limit. Not used: the release binary must run on any x86-64 CPU. |
 | Faster drizzle | 2× drizzle shows no new detail on Seestar data, where stars are about 3.8 pixels wide at 3.68″ per pixel. Not worth more work. |

@@ -306,3 +306,17 @@ Before tagging 2.0.0 I built the release archives with the release workflow and 
 - The Windows zip held only `darkroom.exe`, so Windows loaded its own, possibly older, `DirectML.dll`. The zip now includes the DirectML library from the build, and on the test PC the program loads that copy.
 - GitHub's `ubuntu-latest` is now Ubuntu 26.04, so the Linux binary needed glibc 2.43 and would not start on older distributions. The Linux build now runs on Ubuntu 22.04 and needs glibc 2.35.
 - A new end-to-end test runs `init` and `run --to stack` on synthetic subs. On Windows, `init` in a debug build overflowed the 1 MB stack that Windows gives the main thread. The program now runs on a thread with an 8 MB stack, as it has on macOS and Linux. The release build was not affected.
+
+
+## Faster CoreML deconvolution
+
+Darkroom derives and caches a faster CoreML graph from the SHA-256-verified GraXpert object model. The five transposed convolutions use smaller convolutions and a pixel shuffle with the same learned weights. Warm M31 deconvolution took 12.16 s with the release build against about 16 s with the upstream graph. The M31 and M42 target and sky FITS files matched byte for byte. The macOS stage algorithm version advances because a different graph can change floating-point rounding. [Performance](performance.md#coreml-deconvolution-upsampling)
+
+## Calibration, frame selection and denoise fixes
+
+`stack` and `denoise` now use algorithm version 3. A normal `run` rebuilds older results once. On the M1 Max, the default M31 and M42 stacks, stride-192 denoise outputs and fixed-PSF deconvolution outputs matched their respective references byte for byte, including both target and sky. The M42 stride-128 denoise outputs also matched.
+
+- Odd denoise strides need one extra pixel of padding on the bottom and right. Previously, tile workers could panic and the stage could still report success. Worker failures now stop the stage before it writes an output or saves a prediction. On M42 at stride 193, the largest absolute change from the old incomplete result was 0.00000901 for the target at strength 0.5 and 0.00001442 for the sky at strength 0.8. The new prediction format rejects old and damaged cache files.
+- With `keep_stars = 50`, the stack now kept four of eight synthetic frames with 370 to 680 stars. It previously kept all eight because the count stopped at 200. With rejection disabled, the stacked pixels matched the old result exactly. Registration still uses up to 200 stars.
+- Same-size replacements of raw calibration frames and changes to a flat's bias now invalidate generated masters. In a synthetic replacement test, the master dark level changed from 0.01 to 0.02 instead of staying at 0.01. The stack tracks secondary temperature-matched darks and distinguishes identical filenames in different folders. A frame without a temperature uses the selected master's full path.
+- Switching CPU mode now invalidates the stack and background extraction records. A failed source read stops GPU stacking or deconvolution without repeating work on another backend.

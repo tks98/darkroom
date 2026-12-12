@@ -1,7 +1,7 @@
-//! Calibrated f16 CFA frames, held in RAM when they fit the budget. Otherwise they come from
-//! a scratch file that Pass 1 writes, or straight from the original FITS files (with
-//! on-demand row-window calibration), whichever is faster on the platform
-//! (see `stack::Overflow`). Both disk backings keep a per-frame read-ahead cache.
+//! Calibrated f16 CFA frames, held in RAM when they fit the budget. An overflow stack
+//! can use a scratch file or retain a subset in RAM and stream the rest from FITS, with
+//! on-demand row-window calibration (see `stack::Overflow`). Both disk backings keep
+//! a per-frame read-ahead cache.
 //!
 //! Stacking walks the output in strips, and with many frames a strip is only a few rows tall,
 //! while each frame's source window for it is tens of rows. Reading straight from disk strip
@@ -11,10 +11,8 @@
 //! large sequential pieces.
 //!
 //! With [`FrameStore::new_fits_direct`], sessions that exceed the RAM budget write no
-//! temporary file at all: Pass 1 only reads and measures the subs, and Pass 2 reads
-//! row windows directly from the kept original FITS files, calibrates them on the fly (with a
-//! ±2-row margin so hot/cold pixel replacement is bit-for-bit identical to full-frame
-//! calibration), and packs them into the read-ahead window.
+//! temporary file. Stacking calibrates uncached row windows with a two-row margin so
+//! hot/cold pixel replacement is bit-for-bit identical to full-frame calibration.
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -46,6 +44,8 @@ enum Backing {
         sources: Vec<FitsFrameSource>,
         calibs: Vec<Arc<CalibrationContext>>,
         windows: Vec<Mutex<Window>>,
+        packed: Vec<Option<Vec<u16>>>,
+        scratch: Mutex<Vec<FitsReadScratch>>,
     },
 }
 
@@ -55,9 +55,13 @@ struct Window {
     y0: usize,
     rows: usize,
     data: Vec<u16>,
-    /// Reusable scratch buffers for `FitsDirect` refills (avoids per-refill heap churn).
-    raw_scratch: Vec<u8>,
-    f32_scratch: Vec<f32>,
+}
+
+/// Checked out only during a refill, so storage scales with concurrent readers.
+#[derive(Default)]
+struct FitsReadScratch {
+    raw: Vec<u8>,
+    decoded: Vec<f32>,
 }
 
 /// Bytes of read-ahead rows held across all kept frames unless set otherwise.
@@ -78,6 +82,7 @@ pub struct FrameStore {
     order: Vec<usize>,
     /// Bytes of read-ahead rows across all kept frames (disk / FitsDirect backings).
     read_budget: u64,
+    streamed_frames: usize,
 }
 
 impl FrameStore {
@@ -115,6 +120,7 @@ impl FrameStore {
             height,
             order: (0..n).collect(),
             read_budget: DEFAULT_READ_BUDGET,
+            streamed_frames: n,
         })
     }
 
@@ -143,11 +149,14 @@ impl FrameStore {
                 sources,
                 calibs,
                 windows: (0..n).map(|_| Mutex::new(Window::default())).collect(),
+                packed: (0..n).map(|_| None).collect(),
+                scratch: Mutex::new(Vec::new()),
             },
             width,
             height,
             order: (0..n).collect(),
             read_budget: DEFAULT_READ_BUDGET,
+            streamed_frames: n,
         }
     }
 
@@ -158,7 +167,7 @@ impl FrameStore {
 
     /// Rows read ahead per frame: the budget shared by the kept frames, at least `need`.
     fn read_ahead_rows(&self, need: usize) -> usize {
-        let per_row = (self.order.len().max(1) as u64) * (self.width as u64) * 2;
+        let per_row = (self.streamed_frames.max(1) as u64) * (self.width as u64) * 2;
         let rows = (self.read_budget / per_row.max(1)) as usize;
         rows.max(need).min(self.height)
     }
@@ -171,21 +180,18 @@ impl FrameStore {
         self.width * self.height
     }
 
-    /// Store slot `slot` (called once per frame, from any thread for the disk backing).
+    /// Store a calibrated frame in its original slot before selecting the kept frames.
     pub fn put(&mut self, slot: usize, data: Vec<u16>) -> Result<()> {
         if data.len() != self.frame_px() {
             return Err(StageError::new("stack cache: frame of the wrong size"));
         }
         match &mut self.backing {
-            Backing::Ram(v) => {
+            Backing::Ram(v) | Backing::FitsDirect { packed: v, .. } => {
                 v[slot] = Some(data);
                 Ok(())
             }
             Backing::Disk { file, .. } => {
                 write_at(file, bytemuck::cast_slice(&data), slot_offset(slot, data.len()))
-            }
-            Backing::FitsDirect { .. } => {
-                Err(StageError::new("stack cache: put on a FitsDirect backing"))
             }
         }
     }
@@ -204,21 +210,27 @@ impl FrameStore {
 
     /// Keep only these slots, in this order; frames are then addressed 0..len().
     pub fn keep(&mut self, slots: &[usize]) {
-        match &mut self.backing {
-            Backing::Disk { windows, .. } | Backing::FitsDirect { windows, .. } => {
-                for w in windows.iter_mut() {
-                    *w.get_mut().unwrap_or_else(|e| e.into_inner()) = Window::default();
-                }
+        self.streamed_frames = slots.len();
+        let packed = match &mut self.backing {
+            Backing::Disk { windows, .. } => {
+                windows.iter_mut().for_each(|w| *w = Mutex::default());
+                None
             }
-            Backing::Ram(v) => {
-                let mut keep = vec![false; v.len()];
-                for &s in slots {
-                    keep[s] = true;
-                }
-                for (i, f) in v.iter_mut().enumerate() {
-                    if !keep[i] {
-                        *f = None; // free RAM held by frames that were not kept
-                    }
+            Backing::FitsDirect { windows, packed, .. } => {
+                windows.iter_mut().for_each(|w| *w = Mutex::default());
+                self.streamed_frames = slots.iter().filter(|&&slot| packed[slot].is_none()).count();
+                Some(packed)
+            }
+            Backing::Ram(packed) => Some(packed),
+        };
+        if let Some(packed) = packed {
+            let mut keep = vec![false; packed.len()];
+            for &slot in slots {
+                keep[slot] = true;
+            }
+            for (frame, keep) in packed.iter_mut().zip(keep) {
+                if !keep {
+                    *frame = None;
                 }
             }
         }
@@ -278,7 +290,13 @@ impl FrameStore {
                 sources,
                 calibs,
                 windows,
+                packed,
+                scratch,
             } => {
+                if let Some(frame) = &packed[slot] {
+                    dst.copy_from_slice(&frame[a..b]);
+                    return Ok(());
+                }
                 let mut win = windows[slot].lock().unwrap_or_else(|e| e.into_inner());
                 if y0 < win.y0 || y0 + rows > win.y0 + win.rows {
                     let n = self.read_ahead_rows(rows);
@@ -292,12 +310,15 @@ impl FrameStore {
                     let src_rows = src_y1 - src_y0;
 
                     let src = &sources[slot];
-                    let Window {
-                        data,
-                        raw_scratch,
-                        f32_scratch,
-                        ..
-                    } = &mut *win;
+                    // A failed refill must not expose a partially replaced old window.
+                    win.rows = 0;
+                    let mut buffers = scratch
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .pop()
+                        .unwrap_or_default();
+                    let data = &mut win.data;
+                    let FitsReadScratch { raw: raw_scratch, decoded: f32_scratch } = &mut buffers;
                     // Read the raw rows once, then decode, calibrate and pack them in blocks
                     // that stay in the CPU cache. Each block calibrates a 2-row margin, so
                     // the result is the same as calibrating the whole window.
@@ -336,6 +357,7 @@ impl FrameStore {
                         });
                         b0 += rows_b;
                     }
+                    scratch.lock().unwrap_or_else(|e| e.into_inner()).push(buffers);
                     win.y0 = start;
                     win.rows = n;
                 }

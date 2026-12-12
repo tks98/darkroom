@@ -14,7 +14,7 @@ use ort::value::TensorRef;
 use rayon::prelude::*;
 
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, write_hwc_f32_fits};
+use crate::fits::{read_fits, read_header, write_hwc_f32_fits, FitsHeader};
 use crate::image_io::{
     bilinear_resize_hwc, check_finite, gaussian_blur_2d, gaussian_blur_hwc3, maximum_filter_box,
     median_f32, median_filter_3x3, BorderMode,
@@ -76,22 +76,7 @@ fn build_session(
 
     #[cfg(target_os = "macos")]
     if !skip_coreml {
-        use ort::execution_providers::coreml::{
-            CoreMLComputeUnits, CoreMLExecutionProvider, CoreMLModelFormat,
-            CoreMLSpecializationStrategy,
-        };
-        // Use CPUAndGPU on macOS: keeps the entire FP16/FP32 U-Net on the Metal GPU
-        // without ANE<->CPU graph-partition thrashing on 1920-channel layers.
-        let mut ep = CoreMLExecutionProvider::default()
-            .with_model_format(CoreMLModelFormat::MLProgram)
-            .with_compute_units(CoreMLComputeUnits::CPUAndGPU)
-            .with_static_input_shapes(true)
-            .with_specialization_strategy(CoreMLSpecializationStrategy::FastPrediction)
-            .with_low_precision_accumulation_on_gpu(true);
-        if let Some(dir) = coreml_cache_dir(model_path, dim_override, "mlprog-gpu-fast-lp1") {
-            ep = ep.with_model_cache_dir(dir.to_string_lossy());
-        }
-        let ep = ep.build();
+        let ep = coreml_provider(model_path, dim_override);
         if let Ok(b) = builder.with_execution_providers([ep]) {
             if let Ok(sess) = b.commit_from_file(model_path) {
                 return Ok((sess, "CoreML"));
@@ -134,6 +119,42 @@ fn build_session(
     Ok((sess, "CPU"))
 }
 
+#[cfg(target_os = "macos")]
+fn coreml_provider(
+    model_path: &Path,
+    dim_override: Option<(&str, i64)>,
+) -> ort::execution_providers::ExecutionProviderDispatch {
+    use ort::execution_providers::coreml::{
+        CoreMLComputeUnits, CoreMLExecutionProvider, CoreMLModelFormat,
+        CoreMLSpecializationStrategy,
+    };
+    // Use CPUAndGPU on macOS: keeps the entire FP16/FP32 U-Net on the Metal GPU
+    // without ANE<->CPU graph-partition thrashing on 1920-channel layers.
+    let mut ep = CoreMLExecutionProvider::default()
+        .with_model_format(CoreMLModelFormat::MLProgram)
+        .with_compute_units(CoreMLComputeUnits::CPUAndGPU)
+        .with_static_input_shapes(true)
+        .with_specialization_strategy(CoreMLSpecializationStrategy::FastPrediction)
+        .with_low_precision_accumulation_on_gpu(true);
+    if let Some(dir) = coreml_cache_dir(model_path, dim_override, "mlprog-gpu-fast-lp1") {
+        ep = ep.with_model_cache_dir(dir.to_string_lossy());
+    }
+    ep.build()
+}
+
+#[cfg(all(target_os = "macos", not(feature = "cuda")))]
+fn build_fast_deconv_session(model: &Path) -> ort::Result<Session> {
+    // Require a complete CoreML partition for the faster graph. The caller can
+    // fall back to the existing upstream-model provider selection if this fails.
+    let dims = ("batch_size", 3);
+    Session::builder()?
+        .with_optimization_level(GraphOptimizationLevel::Level3)?
+        .with_dimension_override(dims.0, dims.1)?
+        .with_config_entry("session.disable_cpu_ep_fallback", "1")?
+        .with_execution_providers([coreml_provider(model, Some(dims)).error_on_failure()])?
+        .commit_from_file(model)
+}
+
 /// Folder for CoreML's compiled copy of `model_path`, so later runs skip the 2-3 s compile.
 /// ONNX Runtime reuses a compiled model when the graph's structure matches, even if the weights
 /// differ, so the folder name carries the model's path, size and modification time (and the
@@ -164,21 +185,47 @@ struct PaddedTiles {
     off: usize,
 }
 
+struct TileAxis {
+    tiles: usize,
+    extended: usize,
+    padded: usize,
+}
+
+fn tile_axis(size: usize, win: usize, stride: usize) -> Option<TileAxis> {
+    let overlap = win.checked_sub(stride)?;
+    let extension = stride.checked_sub(size.checked_rem(stride)?)?;
+    let extended = size.checked_add(extension)?;
+    let trailing = overlap - overlap / 2;
+    if extension > size || trailing > extended {
+        return None;
+    }
+    Some(TileAxis {
+        tiles: extended / stride,
+        extended,
+        padded: extended.checked_add(overlap)?,
+    })
+}
+
 fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> Result<PaddedTiles> {
-    let off = (win - stride) / 2;
-    let ith = h / stride + 1;
-    let itw = w / stride + 1;
-    let dh = ith * stride - h;
-    let dw = itw * stride - w;
-    if dh > h || dw > w || off > h + dh || off > w + dw {
+    let (Some(x_axis), Some(y_axis)) = (tile_axis(w, win, stride), tile_axis(h, win, stride)) else {
         return Err(StageError::new(format!(
             "image {w}x{h} is too small for {win}-pixel tiles"
         )));
+    };
+    let overlap = win - stride;
+    let off = overlap / 2;
+    let trailing = overlap - off;
+    let (w1, h1) = (x_axis.extended, y_axis.extended);
+    let (pad_w, pad_h) = (x_axis.padded, y_axis.padded);
+    let (dw, dh) = (w1 - w, h1 - h);
+    let rgb_len = |width: usize, height: usize| {
+        width.checked_mul(height).and_then(|len| len.checked_mul(3))
+    };
+    if rgb_len(w, h) != Some(img.len()) {
+        return Err(StageError::new("tile input does not match image dimensions"));
     }
-    let h1 = h + dh;
-    let w1 = w + dw;
-    let pad_h = h1 + 2 * off;
-    let pad_w = w1 + 2 * off;
+    let pad_len = rgb_len(pad_w, pad_h)
+        .ok_or_else(|| StageError::new("padded image dimensions overflow"))?;
 
     // Step 1: extend bottom by repeating last dh rows, right by repeating last dw cols
     let mut mid = vec![0.0f32; h1 * w1 * 3];
@@ -191,15 +238,16 @@ fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> 
             dst_row[x * 3..x * 3 + 3].copy_from_slice(&img[src_base + sx * 3..src_base + sx * 3 + 3]);
         }
     });
-    // Step 2: pad by `off` on all 4 sides repeating the first/last `off` rows/cols
-    let mut out = vec![0.0f32; pad_h * pad_w * 3];
+    // Step 2: repeat edge rows and columns. For odd overlap, the extra pixel
+    // belongs at the trailing edge so the final tile fits in the padded image.
+    let mut out = vec![0.0f32; pad_len];
     out.par_chunks_mut(pad_w * 3).enumerate().for_each(|(y, dst_row)| {
         let sy = if y < off {
             y
         } else if y < off + h1 {
             y - off
         } else {
-            h1 - off + (y - off - h1)
+            h1 - trailing + (y - off - h1)
         };
         let src_base = sy * w1 * 3;
         for x in 0..pad_w {
@@ -208,7 +256,7 @@ fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> 
             } else if x < off + w1 {
                 x - off
             } else {
-                w1 - off + (x - off - w1)
+                w1 - trailing + (x - off - w1)
             };
             dst_row[x * 3..x * 3 + 3].copy_from_slice(&mid[src_base + sx * 3..src_base + sx * 3 + 3]);
         }
@@ -216,8 +264,8 @@ fn pad_for_tiles(img: &[f32], w: usize, h: usize, win: usize, stride: usize) -> 
     Ok(PaddedTiles {
         data: out,
         pad_w,
-        ith,
-        itw,
+        ith: y_axis.tiles,
+        itw: x_axis.tiles,
         off,
     })
 }
@@ -411,6 +459,111 @@ const DN_BATCH: usize = 8;
 const DN_WIN: usize = 256;
 const DN_STRIDE: usize = 128;
 const DN_THR: f32 = 10.0;
+const DN_PREDICTION_MAGIC: &[u8; 8] = b"DRDNPC\0\x02";
+const DN_PREDICTION_HEADER_LEN: usize = DN_PREDICTION_MAGIC.len() + 32 + 1;
+const DN_PREDICTION_DIGEST_LEN: usize = 32;
+
+// One disposable cache entry per work directory. The key hashes the actual input pixels
+// so concurrent replacements of the source cannot associate a prediction with another image.
+fn denoise_prediction_key(img: &[f32], w: usize, h: usize, stride: usize, cpu: bool) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(DN_PREDICTION_MAGIC);
+    hash.update(crate::models::DENOISE_SHA256);
+    hash.update(crate::pipeline::algorithm_version("denoise").to_le_bytes());
+    hash.update(std::env::consts::OS);
+    hash.update(std::env::consts::ARCH);
+    hash.update([cpu as u8, cfg!(feature = "cuda") as u8, cfg!(target_endian = "little") as u8]);
+    for value in [w, h, stride, DN_BATCH] {
+        hash.update((value as u64).to_le_bytes());
+    }
+    hash.update(bytemuck::cast_slice::<f32, u8>(img));
+    hash.finalize().into()
+}
+
+fn denoise_prediction_digest(header: &[u8], payload: &[u8]) -> [u8; DN_PREDICTION_DIGEST_LEN] {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(header);
+    hash.update(payload);
+    hash.finalize().into()
+}
+
+fn read_denoise_prediction(
+    path: &Path,
+    key: &[u8; 32],
+    pixels: usize,
+) -> Option<(Vec<f32>, &'static str)> {
+    use std::io::Read;
+    let expected_len = pixels
+        .checked_mul(std::mem::size_of::<f32>())?
+        .checked_add(DN_PREDICTION_HEADER_LEN + DN_PREDICTION_DIGEST_LEN)?;
+    let mut file = std::fs::File::open(path).ok()?;
+    if file.metadata().ok()?.len() != expected_len as u64 {
+        return None;
+    }
+    let mut header = [0; DN_PREDICTION_HEADER_LEN];
+    file.read_exact(&mut header).ok()?;
+    if &header[..DN_PREDICTION_MAGIC.len()] != DN_PREDICTION_MAGIC
+        || &header[DN_PREDICTION_MAGIC.len()..DN_PREDICTION_HEADER_LEN - 1] != key
+    {
+        return None;
+    }
+    let backend = match header[DN_PREDICTION_HEADER_LEN - 1] {
+        0 => "CPU",
+        1 => "CoreML",
+        2 => "DirectML",
+        3 => "CUDA",
+        _ => return None,
+    };
+    let mut prediction = vec![0.0; pixels];
+    let payload = bytemuck::cast_slice_mut(&mut prediction);
+    file.read_exact(payload).ok()?;
+    let mut digest = [0; DN_PREDICTION_DIGEST_LEN];
+    file.read_exact(&mut digest).ok()?;
+    if digest != denoise_prediction_digest(&header, payload) {
+        return None;
+    }
+    check_finite(&prediction, "denoise prediction").ok()?;
+    Some((prediction, backend))
+}
+
+fn write_denoise_prediction(
+    path: &Path,
+    key: &[u8; 32],
+    prediction: &[f32],
+    backend: &str,
+) -> Result<()> {
+    use std::io::Write;
+    let id = match backend {
+        "CPU" => 0,
+        "CoreML" => 1,
+        "DirectML" => 2,
+        "CUDA" => 3,
+        _ => return Ok(()),
+    };
+    check_finite(prediction, "denoise prediction")?;
+    let mut header = [0; DN_PREDICTION_HEADER_LEN];
+    header[..DN_PREDICTION_MAGIC.len()].copy_from_slice(DN_PREDICTION_MAGIC);
+    header[DN_PREDICTION_MAGIC.len()..DN_PREDICTION_HEADER_LEN - 1].copy_from_slice(key);
+    header[DN_PREDICTION_HEADER_LEN - 1] = id;
+    let payload = bytemuck::cast_slice(prediction);
+    let digest = denoise_prediction_digest(&header, payload);
+    let tmp = crate::paths::temp_beside(path);
+    let result = (|| -> std::io::Result<()> {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(&header)?;
+        file.write_all(payload)?;
+        file.write_all(&digest)?;
+        file.flush()?;
+        drop(file);
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result.map_err(Into::into)
+}
 
 pub fn run_denoise<F: FnMut(&str)>(
     src: &Path,
@@ -419,10 +572,10 @@ pub fn run_denoise<F: FnMut(&str)>(
     stride: usize,
     cpu: bool,
     sky: Option<(&Path, f64)>,
+    reuse_prediction: bool,
     mut log: F,
 ) -> Result<()> {
     let dn_stride = stride.clamp(64, 224);
-    let model = fetch_denoise_model(&mut log)?;
     let img_fits = read_fits(src)?;
     let w = img_fits.header.width;
     let h = img_fits.header.height;
@@ -435,9 +588,95 @@ pub fn run_denoise<F: FnMut(&str)>(
         )));
     }
 
+    let model = fetch_denoise_model(&mut log)?;
+    let cache_path = dst.with_file_name(".denoise-prediction.bin");
+    let key = denoise_prediction_key(&img, w, h, dn_stride, cpu);
+    let cache_cpu = cpu || !cfg!(any(target_os = "macos", target_os = "windows", feature = "cuda"));
+    let cached = if reuse_prediction {
+        read_denoise_prediction(&cache_path, &key, img.len())
+            .filter(|(_, backend)| cache_cpu || *backend != "CPU")
+    } else {
+        None
+    };
+    let (blend, backend, save_prediction) = match cached {
+        Some((blend, backend)) => {
+            log(&format!("denoise: reused {backend} prediction (stride {dn_stride})"));
+            (blend, backend, false)
+        }
+        None => {
+            let (blend, backend) = predict_denoise(&img, w, h, &model, dn_stride, cpu, &mut log)?;
+            (blend, backend, cache_cpu || backend != "CPU")
+        }
+    };
+    let write_one = |out_path: &Path, k: f64| -> Result<()> {
+        let kf = k as f32;
+        let inv_k = 1.0 - kf;
+        let mut out = vec![0.0f32; blend.len()];
+        out.par_iter_mut()
+            .zip(blend.par_iter())
+            .zip(img.par_iter())
+            .for_each(|((o, &bv), &iv)| {
+                let v = bv * kf + iv * inv_k;
+                *o = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
+            });
+        check_finite(&out, "denoise")?;
+        write_hwc_f32_fits(
+            out_path,
+            w,
+            h,
+            &out,
+            Some(&img_fits.header),
+            &[format!(
+                "GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}"
+            )],
+        )
+    };
+    if let Some((sp, sk)) = sky {
+        let (r1, r2) = rayon::join(|| write_one(dst, strength), || write_one(sp, sk));
+        r1?;
+        r2?;
+        log(&format!(
+            "wrote {} (strength {strength}) and {} (strength {sk})",
+            dst.file_name().unwrap_or_default().to_string_lossy(),
+            sp.file_name().unwrap_or_default().to_string_lossy()
+        ));
+    } else {
+        write_one(dst, strength)?;
+    }
+    if save_prediction {
+        if let Err(error) = write_denoise_prediction(&cache_path, &key, &blend, backend) {
+            log(&format!("denoise: could not save prediction cache: {error}"));
+        }
+    }
+    Ok(())
+}
+
+fn with_denoise_tile_worker<T>(
+    work: Option<impl FnOnce() + Send>,
+    infer: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    std::thread::scope(|scope| {
+        let worker = work.map(|work| scope.spawn(work));
+        let result = infer();
+        if let Some(worker) = worker {
+            worker.join().map_err(|_| StageError::new("denoise tile worker panicked"))?;
+        }
+        result
+    })
+}
+
+fn predict_denoise(
+    img: &[f32],
+    w: usize,
+    h: usize,
+    model: &Path,
+    dn_stride: usize,
+    cpu: bool,
+    mut log: impl FnMut(&str),
+) -> Result<(Vec<f32>, &'static str)> {
     let t_load = Instant::now();
     let dn_batch = DN_BATCH;
-    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", dn_batch as i64)))?;
+    let (mut sess, backend) = build_session(model, cpu, false, Some(("batch_size", dn_batch as i64)))?;
     log(&format!(
         "denoise backend: {backend}{}  (load {:.1}s, stride {dn_stride})",
         if cpu { " (--cpu)" } else { "" },
@@ -445,10 +684,10 @@ pub fn run_denoise<F: FnMut(&str)>(
     ));
 
     let t0 = Instant::now();
-    let (med, mad) = channel_median_mad(&img, w, h, 4, "denoise", &mut log);
+    let (med, mad) = channel_median_mad(img, w, h, 4, "denoise", &mut log);
     let inv_scale = [0.04 / mad[0], 0.04 / mad[1], 0.04 / mad[2]];
     let out_scale = [mad[0] / 0.04, mad[1] / 0.04, mad[2] / 0.04];
-    let pt = pad_for_tiles(&img, w, h, DN_WIN, dn_stride)?;
+    let pt = pad_for_tiles(img, w, h, DN_WIN, dn_stride)?;
     let mut output_pad = vec![0.0f32; pt.data.len()];
     let use_cosine_blend = dn_stride != DN_STRIDE;
     let mut weight_pad = if use_cosine_blend {
@@ -594,24 +833,21 @@ pub fn run_denoise<F: FnMut(&str)>(
 
         // Overlap BOTH previous batch's cosine-blend writeback AND next batch's CPU packing
         // with GPU/CoreML inference of batch b, keeping CoreML 100% fed with zero CPU gaps.
-        let res_vec: Vec<f32> = std::thread::scope(|scope| -> Result<Vec<f32>> {
-            let cpu_handle = if prev_job.is_some() || next_count > 0 {
-                let nb = &mut next_batch_in;
-                let nr = &mut next_raw_tiles;
-                let op = &mut output_pad;
-                let wp = &mut weight_pad;
-                Some(scope.spawn(move || {
-                    if let Some((pb, pcnt, pres, praw)) = prev_job {
-                        blend_batch(pb, pcnt, &pres, &praw, op, wp);
-                    }
-                    if next_count > 0 {
-                        pack_batch(next_b, next_count, nb, nr);
-                    }
-                }))
-            } else {
-                None
-            };
-
+        let work = (prev_job.is_some() || next_count > 0).then(|| {
+            let nb = &mut next_batch_in;
+            let nr = &mut next_raw_tiles;
+            let op = &mut output_pad;
+            let wp = &mut weight_pad;
+            move || {
+                if let Some((pb, pcnt, pres, praw)) = prev_job {
+                    blend_batch(pb, pcnt, &pres, &praw, op, wp);
+                }
+                if next_count > 0 {
+                    pack_batch(next_b, next_count, nb, nr);
+                }
+            }
+        });
+        let res_vec = with_denoise_tile_worker(work, || {
             let input_tensor = TensorRef::from_array_view((
                 [dn_batch, DN_WIN, DN_WIN, 3],
                 batch_in.as_slice(),
@@ -623,12 +859,9 @@ pub fn run_denoise<F: FnMut(&str)>(
             let (_, res) = outputs[0]
                 .try_extract_tensor::<f32>()
                 .map_err(|e| StageError::new(format!("denoise output extract: {e}")))?;
-            let out_copy = res[..count * tile_len].to_vec();
-
-            if let Some(h) = cpu_handle {
-                let _ = h.join();
-            }
-            Ok(out_copy)
+            let valid_tiles = res.get(..count * tile_len)
+                .ok_or_else(|| StageError::new("denoise output is shorter than the input batch"))?;
+            Ok(valid_tiles.to_vec())
         })?;
 
         if (b / dn_batch) % 50 == 0 {
@@ -688,42 +921,7 @@ pub fn run_denoise<F: FnMut(&str)>(
         });
     log(&format!("denoise done in {:.1}s", t0.elapsed().as_secs_f64()));
 
-    let write_one = |out_path: &Path, k: f64| -> Result<()> {
-        let kf = k as f32;
-        let inv_k = 1.0 - kf;
-        let mut out = vec![0.0f32; blend.len()];
-        out.par_iter_mut()
-            .zip(blend.par_iter())
-            .zip(img.par_iter())
-            .for_each(|((o, &bv), &iv)| {
-                let v = bv * kf + iv * inv_k;
-                *o = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
-            });
-        check_finite(&out, "denoise")?;
-        write_hwc_f32_fits(
-            out_path,
-            w,
-            h,
-            &out,
-            Some(&img_fits.header),
-            &[format!(
-                "GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}"
-            )],
-        )
-    };
-    if let Some((sp, sk)) = sky {
-        let (r1, r2) = rayon::join(|| write_one(dst, strength), || write_one(sp, sk));
-        r1?;
-        r2?;
-        log(&format!(
-            "wrote {} (strength {strength}) and {} (strength {sk})",
-            dst.file_name().unwrap_or_default().to_string_lossy(),
-            sp.file_name().unwrap_or_default().to_string_lossy()
-        ));
-    } else {
-        write_one(dst, strength)?;
-    }
-    Ok(())
+    Ok((blend, backend))
 }
 
 // ---------------------------------------------------------------- DECONV + AUTO PSF
@@ -1082,6 +1280,27 @@ pub fn measure_fwhm<F: FnMut(&str)>(hwc: &[f32], w: usize, h: usize, mut log: F)
     Ok((fwhm, kept))
 }
 
+enum DeconvError {
+    Stage(StageError),
+    Model(StageError),
+}
+
+type DeconvResult<T> = std::result::Result<T, DeconvError>;
+
+impl From<StageError> for DeconvError {
+    fn from(error: StageError) -> Self {
+        Self::Stage(error)
+    }
+}
+
+impl From<DeconvError> for StageError {
+    fn from(error: DeconvError) -> Self {
+        match error {
+            DeconvError::Stage(error) | DeconvError::Model(error) => error,
+        }
+    }
+}
+
 fn deconvolve_hwc<F: FnMut(&str)>(
     img: &[f32],
     w: usize,
@@ -1090,7 +1309,7 @@ fn deconvolve_hwc<F: FnMut(&str)>(
     strength: f64,
     fwhm_px: f64,
     mut log: F,
-) -> Result<Vec<f32>> {
+) -> DeconvResult<Vec<f32>> {
     let cond_p = psf_param(fwhm_px);
     let cond_s = strength as f32 * DC_STRENGTH_SCALE;
     let conds = [cond_p, cond_s, cond_p, cond_s, cond_p, cond_s];
@@ -1104,7 +1323,6 @@ fn deconvolve_hwc<F: FnMut(&str)>(
         mn: [f32; 3],
         mean: f32,
         std: f32,
-        inp: Vec<f32>,
     }
 
     let prep_tile = |idx: usize, tile_log: &mut [f32], inp: &mut [f32]| -> ([f32; 3], f32, f32) {
@@ -1176,7 +1394,7 @@ fn deconvolve_hwc<F: FnMut(&str)>(
         (mn, mean, std)
     };
 
-    let write_back_tile = |p: &PrepTile, pred: &[f32], out_pad: &mut [f32]| {
+    let write_back_tile = |p: &PrepTile, inp: &[f32], pred: &[f32], out_pad: &mut [f32]| {
         let i = p.idx % pt.ith;
         let j = p.idx / pt.ith;
         let oy_start = DC_STRIDE * i + pt.off;
@@ -1191,9 +1409,9 @@ fn deconvolve_hwc<F: FnMut(&str)>(
                 let px0 = base + sx;
                 let px1 = plane + px0;
                 let px2 = 2 * plane + px0;
-                let r0 = p.inp[px0] - pred[px0];
-                let r1 = p.inp[px1] - pred[px1];
-                let r2 = p.inp[px2] - pred[px2];
+                let r0 = inp[px0] - pred[px0];
+                let r1 = inp[px1] - pred[px1];
+                let r2 = inp[px2] - pred[px2];
                 out_pad[out_row + sx * 3] = (r0 * scale + p.mean).exp() + p.mn[0] - 1e-5;
                 out_pad[out_row + sx * 3 + 1] = (r1 * scale + p.mean).exp() + p.mn[1] - 1e-5;
                 out_pad[out_row + sx * 3 + 2] = (r2 * scale + p.mean).exp() + p.mn[2] - 1e-5;
@@ -1204,6 +1422,7 @@ fn deconvolve_hwc<F: FnMut(&str)>(
     let mut tile_log = vec![0.0f32; DC_WIN * DC_WIN * 3];
     let mut curr_inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
     let mut next_inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
+    let mut prev_inp = vec![0.0f32; 3 * DC_WIN * DC_WIN];
 
     let mut curr_meta = if n > 0 {
         Some(prep_tile(0, &mut tile_log, &mut curr_inp))
@@ -1211,6 +1430,8 @@ fn deconvolve_hwc<F: FnMut(&str)>(
         None
     };
     let mut prev_done: Option<(PrepTile, Vec<f32>)> = None;
+    let mut model_time = std::time::Duration::ZERO;
+    let mut calls = 0;
 
     for idx in 0..n {
         let (mn, mean, std) = curr_meta.take().unwrap();
@@ -1218,14 +1439,15 @@ fn deconvolve_hwc<F: FnMut(&str)>(
         let prev_job = prev_done.take();
 
         if std > DC_MIN_STD {
-            let (pred_vec, next_m) = std::thread::scope(|scope| -> Result<(Vec<f32>, Option<([f32; 3], f32, f32)>)> {
+            let (pred_vec, next_m) = std::thread::scope(|scope| {
                 let cpu_handle = if prev_job.is_some() || next_idx.is_some() {
                     let tl = &mut tile_log;
                     let ni = &mut next_inp;
                     let op = &mut output_pad;
+                    let pi = &prev_inp;
                     Some(scope.spawn(move || {
                         if let Some((ptile, ppred)) = prev_job {
-                            write_back_tile(&ptile, &ppred, op);
+                            write_back_tile(&ptile, pi, &ppred, op);
                         }
                         next_idx.map(|ni_idx| prep_tile(ni_idx, tl, ni))
                     }))
@@ -1233,24 +1455,37 @@ fn deconvolve_hwc<F: FnMut(&str)>(
                     None
                 };
 
-                let img_t = TensorRef::from_array_view(([3usize, 1, DC_WIN, DC_WIN], curr_inp.as_slice()))
+                let prediction = (|| -> DeconvResult<Vec<f32>> {
+                    let img_t = TensorRef::from_array_view((
+                        [3usize, 1, DC_WIN, DC_WIN],
+                        curr_inp.as_slice(),
+                    ))
                     .map_err(|e| StageError::new(format!("deconv tensor: {e}")))?;
-                let cond_t = TensorRef::from_array_view(([3usize, 2], conds.as_slice()))
-                    .map_err(|e| StageError::new(format!("deconv cond tensor: {e}")))?;
-                let outputs = sess
-                    .run(ort::inputs!["gen_input_image" => img_t, "params" => cond_t])
-                    .map_err(|e| StageError::new(format!("deconv inference: {e}")))?;
-                let (_, pred) = outputs[0]
-                    .try_extract_tensor::<f32>()
-                    .map_err(|e| StageError::new(format!("deconv output extract: {e}")))?;
-                let pred_copy = pred.to_vec();
+                    let cond_t = TensorRef::from_array_view(([3usize, 2], conds.as_slice()))
+                        .map_err(|e| StageError::new(format!("deconv cond tensor: {e}")))?;
+                    let inference_start = Instant::now();
+                    let outputs = sess
+                        .run(ort::inputs!["gen_input_image" => img_t, "params" => cond_t])
+                        .map_err(|e| DeconvError::Model(StageError::new(format!("deconv inference: {e}"))))?;
+                    model_time += inference_start.elapsed();
+                    calls += 1;
+                    let (_, pred) = outputs[0]
+                        .try_extract_tensor::<f32>()
+                        .map_err(|e| DeconvError::Model(StageError::new(format!("deconv output extract: {e}"))))?;
+                    if pred.len() != curr_inp.len() {
+                        return Err(DeconvError::Model(StageError::new(
+                            "deconv output size does not match the input tensor",
+                        )));
+                    }
+                    Ok(pred.to_vec())
+                })();
 
                 let nm = if let Some(h) = cpu_handle {
-                    h.join().unwrap_or(None)
+                    h.join().map_err(|_| StageError::new("deconv tile worker panicked"))?
                 } else {
                     None
                 };
-                Ok((pred_copy, nm))
+                prediction.map(|pred| (pred, nm))
             })?;
 
             prev_done = Some((
@@ -1259,16 +1494,17 @@ fn deconvolve_hwc<F: FnMut(&str)>(
                     mn,
                     mean,
                     std,
-                    inp: curr_inp.clone(),
                 },
                 pred_vec,
             ));
             curr_meta = next_m;
+            // Keep the previous input intact for writeback while preparing the next tile.
+            std::mem::swap(&mut prev_inp, &mut curr_inp);
             std::mem::swap(&mut curr_inp, &mut next_inp);
         } else {
             flat += 1;
             if let Some((ptile, ppred)) = prev_job {
-                write_back_tile(&ptile, &ppred, &mut output_pad);
+                write_back_tile(&ptile, &prev_inp, &ppred, &mut output_pad);
             }
             if let Some(ni_idx) = next_idx {
                 curr_meta = Some(prep_tile(ni_idx, &mut tile_log, &mut curr_inp));
@@ -1283,8 +1519,9 @@ fn deconvolve_hwc<F: FnMut(&str)>(
         }
     }
     if let Some((ptile, ppred)) = prev_done.take() {
-        write_back_tile(&ptile, &ppred, &mut output_pad);
+        write_back_tile(&ptile, &prev_inp, &ppred, &mut output_pad);
     }
+    log(&format!("  {calls} model calls in {:.2}s", model_time.as_secs_f64()));
     if flat > 0 {
         log(&format!(
             "  {flat} of {n} tiles are of one level and were left as they are"
@@ -1303,6 +1540,51 @@ fn deconvolve_hwc<F: FnMut(&str)>(
     Ok(out)
 }
 
+fn preflight_deconv_sky(path: &Path) -> Result<()> {
+    let header = read_header(path)?;
+    if header.naxis != 3 || header.channels != 3 {
+        return Err(StageError::new(format!("{}: expected a 3-channel RGB FITS", path.display())));
+    }
+    let (w, h) = (header.width, header.height);
+    if tile_axis(w, DC_WIN, DC_STRIDE).is_none() || tile_axis(h, DC_WIN, DC_STRIDE).is_none() {
+        return Err(StageError::new(format!(
+            "{}: image {w}x{h} is too small for {DC_WIN}-pixel tiles",
+            path.display()
+        )));
+    }
+    let bytes_per_sample = match header.bitpix {
+        8 => 1,
+        16 => 2,
+        -32 => 4,
+        -64 => 8,
+        bp => return Err(StageError::new(format!("{}: unsupported BITPIX {bp}", path.display()))),
+    };
+    let data_end = (w as u64)
+        .checked_mul(h as u64)
+        .and_then(|pixels| pixels.checked_mul(3 * bytes_per_sample))
+        .and_then(|bytes| header.data_offset.checked_add(bytes))
+        .ok_or_else(|| StageError::new(format!("{}: byte count overflow", path.display())))?;
+    let file_len = std::fs::metadata(path)
+        .map_err(|e| StageError::new(format!("cannot read metadata for {}: {e}", path.display())))?
+        .len();
+    if file_len < data_end {
+        return Err(StageError::new(format!(
+            "{}: truncated FITS data (need {data_end} bytes including the header, found {file_len})",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+fn read_deconv_input(path: &Path) -> Result<(FitsHeader, Vec<f32>)> {
+    let fits = read_fits(path)?;
+    let img = fits.to_hwc()?;
+    if img.iter().any(|value| !value.is_finite()) {
+        return Err(StageError::new(format!("{}: input contains NaN or infinite pixels", path.display())));
+    }
+    Ok((fits.header, img))
+}
+
 pub fn run_deconv<F: FnMut(&str)>(
     src: &Path,
     dst: &Path,
@@ -1312,11 +1594,13 @@ pub fn run_deconv<F: FnMut(&str)>(
     sky: Option<(&Path, &Path)>,
     mut log: F,
 ) -> Result<()> {
-    let model = fetch_deconv_model(&mut log)?;
-    let img_fits = read_fits(src)?;
-    let w = img_fits.header.width;
-    let h = img_fits.header.height;
-    let img = img_fits.to_hwc()?;
+    // Catch invalid sky files before loading the model or doing any target inference.
+    // Decode the sky later so its input pixels do not occupy memory during the target pass.
+    if let Some((sky_src, _)) = sky {
+        preflight_deconv_sky(sky_src)?;
+    }
+    let (header, img) = read_deconv_input(src)?;
+    let (w, h) = (header.width, header.height);
     if w.min(h) < DC_WIN / 2 {
         return Err(StageError::new(format!(
             "{}: the image is {w}x{h}; deconvolution needs at least {} pixels on each side",
@@ -1343,40 +1627,212 @@ pub fn run_deconv<F: FnMut(&str)>(
         strength as f32 * DC_STRENGTH_SCALE
     ));
 
-    let t_load = Instant::now();
-    // The model's batch dimension is symbolic. CoreML runs only static shapes
-    // (`with_static_input_shapes`), so without this override the whole graph falls back to
-    // the CPU, about 14x slower. Each tile goes in as one batch of 3 (one per channel).
-    let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", 3)))?;
-    log(&format!(
-        "deconvolution backend: {backend}{}  (load {:.1}s)",
-        if cpu { " (--cpu)" } else { "" },
-        t_load.elapsed().as_secs_f64()
-    ));
+    let model = fetch_deconv_model(&mut log)?;
+    let predict_one =
+        |input: &[f32], header: &FitsHeader, sess: &mut Session, log: &mut F| -> DeconvResult<Vec<f32>> {
+            let t0 = Instant::now();
+            let out = deconvolve_hwc(input, header.width, header.height, sess, strength, fwhm, &mut *log)?;
+            log(&format!("deconvolution done in {:.1}s", t0.elapsed().as_secs_f64()));
+            check_finite(&out, "deconv").map_err(DeconvError::Model)?;
+            Ok(out)
+        };
+
+    type Prediction = (Vec<f32>, Option<(FitsHeader, Vec<f32>)>);
+    let predict = |sess: &mut Session, log: &mut F| -> DeconvResult<Prediction> {
+        let out = predict_one(&img, &header, sess, log)?;
+        let sky_out = if let Some((sky_src, _)) = sky {
+            let (sky_header, sky_img) = read_deconv_input(sky_src)?;
+            log(&format!(
+                "deconvolving {} (the sky version) with the same strength and PSF",
+                sky_src.file_name().unwrap_or_default().to_string_lossy()
+            ));
+            let out = predict_one(&sky_img, &sky_header, sess, log)?;
+            Some((sky_header, out))
+        } else {
+            None
+        };
+        Ok((out, sky_out))
+    };
+
+    #[cfg(all(target_os = "macos", not(feature = "cuda")))]
+    let fast_prediction = if cpu {
+        None
+    } else {
+        let attempt = (|| -> DeconvResult<Prediction> {
+            let t0 = Instant::now();
+            let (derived, created) =
+                crate::models::cache_deconv_upsampling(&model).map_err(DeconvError::Model)?;
+            if created {
+                log(&format!("deconvolution: cached verified upsampling model ({:.1}s)", t0.elapsed().as_secs_f64()));
+            }
+            let t_load = Instant::now();
+            let mut sess = build_fast_deconv_session(&derived)
+                .map_err(|e| DeconvError::Model(StageError::new(format!("load upsampling model: {e}"))))?;
+            log(&format!("deconvolution backend: CoreML (upsampling rewrite, load {:.1}s)", t_load.elapsed().as_secs_f64()));
+            predict(&mut sess, &mut log)
+        })();
+        match attempt {
+            Ok(prediction) => Some(prediction),
+            Err(DeconvError::Stage(error)) => return Err(error),
+            Err(DeconvError::Model(error)) => {
+                log(&format!("deconvolution: using upstream model after upsampling rewrite failed: {error}"));
+                None
+            }
+        }
+    };
+    #[cfg(not(all(target_os = "macos", not(feature = "cuda"))))]
+    let fast_prediction = None;
+
+    let ((out, sky_out), backend) = if let Some(prediction) = fast_prediction {
+        (prediction, "CoreML")
+    } else {
+        let t_load = Instant::now();
+        // Each 512×512 tile is a batch of three channels. The fixed dimension
+        // keeps the full graph eligible for CoreML acceleration.
+        let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", 3)))?;
+        log(&format!(
+            "deconvolution backend: {backend}{}  (load {:.1}s)",
+            if cpu { " (--cpu)" } else { "" },
+            t_load.elapsed().as_secs_f64()
+        ));
+        (predict(&mut sess, &mut log)?, backend)
+    };
 
     let history = format!(
         "GraXpert object deconvolution {DECONV_VERSION} strength {strength} psf {fwhm:.2}px via ort {backend}"
     );
-    let t0 = Instant::now();
-    let out = deconvolve_hwc(&img, w, h, &mut sess, strength, fwhm, &mut log)?;
-    log(&format!("deconvolution done in {:.1}s", t0.elapsed().as_secs_f64()));
-    check_finite(&out, "deconv")?;
-    write_hwc_f32_fits(dst, w, h, &out, Some(&img_fits.header), &[history.clone()])?;
-
-    if let Some((sky_src, sky_dst)) = sky {
-        let sf = read_fits(sky_src)?;
-        let sw = sf.header.width;
-        let sh = sf.header.height;
-        let simg = sf.to_hwc()?;
-        log(&format!(
-            "deconvolving {} (the sky version) with the same strength and PSF",
-            sky_src.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        let t1 = Instant::now();
-        let sout = deconvolve_hwc(&simg, sw, sh, &mut sess, strength, fwhm, &mut log)?;
-        log(&format!("deconvolution done in {:.1}s", t1.elapsed().as_secs_f64()));
-        check_finite(&sout, "deconv")?;
-        write_hwc_f32_fits(sky_dst, sw, sh, &sout, Some(&sf.header), &[history])?;
+    write_hwc_f32_fits(dst, w, h, &out, Some(&header), &[history.clone()])?;
+    if let (Some((_, sky_dst)), Some((header, pixels))) = (sky, sky_out) {
+        write_hwc_f32_fits(sky_dst, header.width, header.height, &pixels, Some(&header), &[history])?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn denoise_final_tiles_fit_for_every_supported_stride() {
+        for stride in 64..=224 {
+            for size in [stride + 1, stride * 2, stride * 2 - 1, 1920] {
+                let axis = tile_axis(size, DN_WIN, stride).unwrap();
+                let last_start = (axis.tiles - 1) * stride;
+                let off = (DN_WIN - stride) / 2;
+                assert_eq!(last_start + DN_WIN, axis.padded, "size {size}, stride {stride}");
+                assert!(off + size <= axis.padded);
+            }
+        }
+        assert!(tile_axis(32, DN_WIN, 64).is_none());
+        assert!(tile_axis(0, DN_WIN, 193).is_none());
+    }
+
+    #[test]
+    fn odd_tile_overlap_repeats_the_trailing_edge() {
+        let img: Vec<_> = (0..5 * 4 * 3).map(|i| i as f32).collect();
+        let pt = pad_for_tiles(&img, 5, 4, 8, 5).unwrap();
+        let pixel = |x, y| {
+            let start = (y * pt.pad_w + x) * 3;
+            &pt.data[start..start + 3]
+        };
+        assert_eq!(pt.off, 1);
+        assert_eq!((pt.itw, pt.ith, pt.pad_w), (2, 1, 13));
+        assert_eq!(pt.data.len(), 13 * 8 * 3);
+        assert_eq!(pixel(0, 0), &img[..3]);
+        assert_eq!(pixel(11, 6), &img[54..57]);
+        assert_eq!(pixel(12, 7), &img[57..60]);
+    }
+
+    #[test]
+    fn denoise_rejects_a_failed_tile_worker() {
+        let err = with_denoise_tile_worker(
+            Some(|| panic!("simulated tile worker panic")),
+            || Ok(vec![0.5]),
+        )
+        .unwrap_err();
+        assert_eq!(err.0, "denoise tile worker panicked");
+    }
+
+    #[test]
+    fn denoise_prediction_cache_checks_input_and_settings() {
+        let path = crate::paths::temp_beside(&std::env::temp_dir().join("denoise-prediction"));
+        let input = [0.0, 0.1, 0.2];
+        let prediction = [0.01, 0.1, 0.19];
+        let key = denoise_prediction_key(&input, 1, 1, 192, false);
+        write_denoise_prediction(&path, &key, &prediction, "CoreML").unwrap();
+        assert_eq!(
+            read_denoise_prediction(&path, &key, 3).unwrap(),
+            (prediction.to_vec(), "CoreML")
+        );
+        let other_stride = denoise_prediction_key(&input, 1, 1, 208, false);
+        assert!(read_denoise_prediction(&path, &other_stride, 3).is_none());
+        let other_input = denoise_prediction_key(&prediction, 1, 1, 192, false);
+        assert!(read_denoise_prediction(&path, &other_input, 3).is_none());
+        assert!(read_denoise_prediction(&path, &key, 2).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn denoise_prediction_cache_rejects_corruption_and_legacy_files() {
+        let path = crate::paths::temp_beside(&std::env::temp_dir().join("denoise-prediction"));
+        let prediction = [0.01, 0.1, 0.19];
+        let key = denoise_prediction_key(&prediction, 1, 1, 193, true);
+        write_denoise_prediction(&path, &key, &prediction, "CPU").unwrap();
+        let saved = std::fs::read(&path).unwrap();
+
+        let mut corrupt = saved.clone();
+        corrupt[DN_PREDICTION_HEADER_LEN..DN_PREDICTION_HEADER_LEN + 4]
+            .copy_from_slice(&0.75_f32.to_ne_bytes());
+        std::fs::write(&path, &corrupt).unwrap();
+        assert!(read_denoise_prediction(&path, &key, 3).is_none());
+
+        let mut corrupt = saved.clone();
+        corrupt[DN_PREDICTION_HEADER_LEN - 1] = 1;
+        std::fs::write(&path, &corrupt).unwrap();
+        assert!(read_denoise_prediction(&path, &key, 3).is_none());
+
+        std::fs::write(&path, &saved[..saved.len() - 1]).unwrap();
+        assert!(read_denoise_prediction(&path, &key, 3).is_none());
+
+        let mut old = key.to_vec();
+        old.push(0);
+        old.extend_from_slice(bytemuck::cast_slice(&prediction));
+        std::fs::write(&path, &old).unwrap();
+        assert!(read_denoise_prediction(&path, &key, 3).is_none());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn deconv_rejects_a_truncated_sky_before_inference() {
+        let dir = crate::paths::temp_beside(&std::env::temp_dir().join("deconv-truncated-sky"));
+        std::fs::create_dir(&dir).unwrap();
+        let src = dir.join("target.fits");
+        let sky_src = dir.join("sky.fits");
+        let dst = dir.join("target-out.fits");
+        let sky_dst = dir.join("sky-out.fits");
+        let size = DC_WIN / 2;
+        let img = vec![0.125_f32; size * size * 3];
+        for path in [&src, &sky_src] {
+            write_hwc_f32_fits(path, size, size, &img, None, &[]).unwrap();
+        }
+        preflight_deconv_sky(&sky_src).unwrap();
+        let header = read_header(&sky_src).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&sky_src)
+            .unwrap()
+            .set_len(header.data_offset + (img.len() * 4) as u64 - 1)
+            .unwrap();
+
+        let mut logs = Vec::new();
+        let error = run_deconv(&src, &dst, 0.5, Some(3.2), false, Some((&sky_src, &sky_dst)), |msg| {
+            logs.push(msg.to_owned());
+        })
+        .unwrap_err();
+        assert!(error.0.contains("sky.fits: truncated FITS data"), "{error}");
+        assert!(logs.is_empty(), "{logs:?}");
+        assert!(!dst.exists());
+        assert!(!sky_dst.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }

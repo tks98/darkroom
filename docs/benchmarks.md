@@ -29,7 +29,7 @@ Each run used the target's `darkroom.toml` from the gallery, with the same setti
 
 ## The current version on the Mac
 
-Seconds for each stage, from the `timings:` line of one `run` on the M1 Max, on 10 December 2026. The build is `main` after the GPU stacking change (tks98/darkroom#40), the deconvolution fix (tks98/darkroom#43) and with `[denoise] stride = 192`, the default since then. Each target used its settings from the [gallery](gallery.md). M81/M82 now has two sessions, 261 subs, so its numbers do not compare with the tables below. Both `denoise` columns run the model twice, because each target also uses `sky_strength`.
+Seconds for each stage, from the `timings:` line of one `run` on the M1 Max, on 10 December 2026. The build is `main` after the GPU stacking change (tks98/darkroom#40), the deconvolution fix (tks98/darkroom#43) and with `[denoise] stride = 192`, the default since then. Each target used its settings from the [gallery](gallery.md). M81/M82 now has two sessions, 261 subs, so its numbers do not compare with the tables below. Each target sets `sky_strength`. Denoise writes both strengths from one model pass.
 
 | Stage | M81/M82 | M42 | M31 |
 |---|---|---|---|
