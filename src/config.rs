@@ -13,7 +13,7 @@ use crate::error::{Result, StageError};
 use crate::paths::{expand_str, resolve_path};
 
 pub const CONFIG_NAME: &str = "darkroom.toml";
-pub const FRAMINGS: &[&str] = &["min", "cog", "max"];
+pub const FRAMINGS: &[&str] = &["min", "coverage", "cog", "max"];
 pub const MOSAIC_CROPS: &[&str] = &["rotate", "rect", "none"];
 pub const STRETCH_METHODS: &[&str] = &["asinh", "ghs"];
 pub const BALANCE_RANGE: (f64, f64) = (0.5, 2.0);
@@ -314,7 +314,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "target", key: "camera", typ: Str, default: Val::None, doc: "camera preset name, or the path of a camera .toml" },
         SchemaEntry { section: "target", key: "look", typ: Str, default: Val::None, doc: "look preset name, or the path of a look .toml" },
         // [stack]
-        SchemaEntry { section: "stack", key: "framing", typ: Str, default: Val::Str("min".into()), doc: "min (area common to all frames) | cog (centre of gravity) | max (bounding box)" },
+        SchemaEntry { section: "stack", key: "framing", typ: Str, default: Val::Str("min".into()), doc: "min (area common to all frames) | coverage (at least 95%, single field at 1x) | cog (centre of gravity) | max (bounding box)" },
         SchemaEntry { section: "stack", key: "keep_fwhm", typ: Float, default: Val::Float(90.0), doc: "percent of frames kept by weighted FWHM" },
         SchemaEntry { section: "stack", key: "keep_round", typ: Float, default: Val::Float(90.0), doc: "percent of frames kept by roundness" },
         SchemaEntry { section: "stack", key: "keep_bkg", typ: Float, default: Val::Float(100.0), doc: "percent of frames kept by background level, darkest first (100 = no filter; lower it to drop cloud)" },
@@ -742,6 +742,9 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
         }
     }
     let drizzle = get(values, "stack", "drizzle").as_i64();
+    if framing == "coverage" && (drizzle != 1 || get(values, "stack", "mosaic").as_bool()) {
+        return Err(StageError::new("coverage framing requires a single field at 1x (no mosaic or drizzle)"));
+    }
     if drizzle != 1 && drizzle != 2 {
         return Err(StageError::new(format!(
             "[stack] drizzle should be 1 (off) or 2 (2x Bayer Drizzle), got {drizzle}"

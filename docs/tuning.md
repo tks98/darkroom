@@ -88,9 +88,49 @@ The Seestar re-centres the target during a session, so the frames do not line up
 
 ![The same M31 stack framed three ways, at the same scale. "min: 1714x3376" is the narrowest. "cog: 2160x3840" is the full sensor frame. "max: 2605x4294" is the widest, with ragged, stepped black edges where no frame reached.](images/m31_framing.jpg)
 
-- `min` keeps only the area every frame covers. It is the cleanest and the narrowest.
+- `min` keeps only the area every frame covers. It is the default.
+- `coverage` looks for a larger crop that at least 95% of the selected frames cover completely. The other frames still contribute wherever they overlap. This works for single fields at 1×. Look at the outer edges for changes in noise.
 - `cog` keeps a frame the size of the reference frame, centred on where the frames were on average. On M31 it was 2160×3840 instead of 1714×3376. Its edge strips are noisier, because fewer frames cover them.
 - `max` keeps the bounding box of all frames (2605×4294). Its edges are ragged and much noisier, and 4.4% of it is never covered at all. Its brightness scale differs from the other two, and it always needs cropping.
+
+### Preview the crop and frame selection
+
+For a single field at 1×, try these commands after `init`. The first uses your current settings. The second tests a tighter roundness cut and lists every sub.
+
+```sh
+darkroom stack --work m42 --report-only
+darkroom stack --work m42 --report-only --report-frames --keep-round 80
+```
+
+`--report-only` reads and calibrates the subs, registers them and applies the same cuts as `stack`. It stops before stacking. It leaves the work folder, logs, saved masters and skip records untouched. If a master needs rebuilding, the preview builds a temporary copy and removes it afterwards. Each preview reads the subs again.
+
+On M42 the default cuts kept 703 of 816 subs. Here are the three rectangles from that preview.
+
+| Rectangle | Size | Change from the current crop | Frames covering the whole rectangle |
+|---|---|---|---|
+| Current `min` | 1499 × 3481 | — | 703 |
+| Full coverage | 1506 × 3490 | +0.73% | 703 |
+| Wider candidate | 1671 × 3487 | +11.67% | 700 |
+
+- **Current** uses your `framing` setting. The pixel offsets locate the upper left corner in the reference frame.
+- **Full coverage** looks for the largest upright rectangle inside the reference frame covered by every selected sub. It checks the overlap row by row. This can recover a little more sky than the usual `min` calculation from the corners. The report identifies the subs that prevent each edge from growing by one pixel.
+- **Wider candidate** checks groups of up to three limiting subs, at most 5% of the selection. It ranks groups by the corner calculation and checks the best candidate row by row. This is a bounded search and can miss other crops. On M42 the three listed subs totalled 90 seconds. With fewer than 20 selected subs it skips this search.
+
+These are geometric estimates before pixel rejection. Coverage is the fraction of selected frames that cover the entire rectangle. The report holds registration fixed. A new selection can change the reference and the result. The report itself leaves the selection and framing alone.
+
+Use `--report` in place of `--report-only` to stack as usual and include the report in `logs/stack.log`. Add `--report-frames` to either command for zero-based frame numbers, registration and quality star counts, weighted FWHM, roundness, sky level, registration error in pixels, weight and all failed cuts. A sub can fail several cuts. A missing exposure time makes its integration total unknown. The report includes local filenames, so check it before sharing.
+
+### Stack with another framing
+
+To try the wider candidate and leave `stack.fit` intact, run
+
+```sh
+darkroom stack --work m42 --framing coverage --out stack_coverage
+```
+
+This writes `stack_coverage.fit`. On M42 the result was 1671 × 3487, up 11.67% in area. All 703 selected frames went into the stack. Three covered only part of the rectangle. Their samples still count wherever they land and pass pixel rejection. The wider field can change the overall brightness scale because darkroom normalises the completed stack using its darkest and brightest values.
+
+If no wider candidate qualifies, `coverage` uses the full-coverage rectangle. The rectangle always stays inside the reference frame. If you want to keep it, set `framing = "coverage"` under `[stack]` in `darkroom.toml` and run `darkroom run` again.
 
 To compare framings, stack again with another `--out` name. Each run starts from the subs:
 
@@ -100,7 +140,7 @@ darkroom stack --work m31 --framing cog --out stack_cog
 
 That writes `stack_cog.fit` and leaves `stack.fit` alone. To adopt one, set `[stack] framing` and run `stack` again.
 
-With `mosaic = true` the framing is always `max`. See [configuration](configuration.md#stack) for how darkroom crops a mosaic.
+Mosaics use `max`. Both mosaics and 2× drizzle reject `coverage`. See [configuration](configuration.md#stack) for how darkroom crops a mosaic.
 
 ## A cleaner sky with the target unchanged: `sky_strength`
 

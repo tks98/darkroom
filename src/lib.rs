@@ -14,6 +14,7 @@ pub mod calib;
 pub mod cli;
 pub mod color;
 pub mod config;
+mod coverage;
 pub mod darks;
 #[cfg(any(all(target_os = "macos", not(feature = "cuda")), test))]
 mod deconv_model;
@@ -36,6 +37,7 @@ pub mod plan;
 pub mod profile;
 pub mod register;
 pub mod stack;
+mod stack_report;
 pub mod star_reduce;
 pub mod starnet;
 pub mod stars;

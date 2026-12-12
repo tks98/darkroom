@@ -133,9 +133,24 @@ The budget covers the frame cache. The output image, GPU buffers and scratch spa
 
 ### Star counts
 
-`inspect` measures star shape and counts stars in the same detection pass. It uses up to 200 stars from the first 400 candidates for shape, then continues counting up to 2,000 accepted stars. Stacking does the extra counting only when `keep_stars` is below 100.
+`inspect` measures star shape and counts stars in the same detection pass. It uses up to 200 stars from the first 400 candidates for shape, then continues counting up to 2,000 accepted stars. Stacking does the extra counting when `keep_stars` is below 100 or you request a [framing report](tuning.md#preview-the-crop-and-frame-selection).
 
 On 24 M81 subs on the M1 Max, the median time reported by `inspect` fell from 61.5 to 49.4 ms over five warm pairs with alternating run order. All JSON fields except elapsed time matched. This measures inspection on a small, warm set.
+
+### Framing preview
+
+`stack --report-only` reuses calibration, star detection and registration. It skips packing and caching calibrated frames, GPU uploads and integration. In one release run per target on the 32 GiB M1 Max, including `--report-frames` and redirecting stdout to a file, `/usr/bin/time -l` measured the following wall times and peak process memory footprints.
+
+| Target | Subs | Kept | Preview time | Peak memory |
+|---|---:|---:|---:|---:|
+| M31 | 1,467 | 1,178 | 6.06 s | 375 MB |
+| M42 | 816 | 703 | 3.42 s | 372 MB |
+
+With `stack --report` the stack runs as usual. On both targets, Metal produced byte-identical `stack.fit` files with and without the report and against the saved outputs from `20dfebc`. The report holds registration fixed. To integrate the wider rectangle, use `--framing coverage`.
+
+In a separate Metal check the coverage stacks retained 1,178 frames on M31 and 703 on M42. M31 grew from 1714 × 3376 to 1732 × 3388 (+1.41%) and M42 from 1499 × 3481 to 1671 × 3487 (+11.67%). Both stacks had finite pixels throughout and no empty RGB pixels. Peak process memory was 8.85 GB on M31 and 8.94 GB on M42, each measured once. The default `min` outputs still matched `20dfebc` byte for byte.
+
+After aligning by canvas offset, every M31 sample in the common field was identical. M42's extra sky changed the minimum used for global scaling. On a 0–1 scale the largest difference was 0.0000195. After fitting one scale and offset across all channels the largest residual was 0.0000000631.
 
 ### AI models
 

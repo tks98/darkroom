@@ -52,7 +52,7 @@ An evenly lit exposure through the same optics as the lights. It records vignett
 
 ### Framing
 
-What the `stack` stage keeps when the frames do not line up exactly. `min` keeps only the area that every frame covers. `cog` keeps a full sensor frame at the average position, and `max` keeps the bounding box of all frames. `[stack] framing` sets it (see [framing](tuning.md#framing)).
+What the `stack` stage keeps when the frames do not line up exactly. `min` keeps only the area that every frame covers. `coverage` lets up to three frames cover only part of the crop while at least 95% cover all of it. `cog` keeps a full sensor frame at the average position, and `max` keeps the bounding box of all frames. `[stack] framing` sets it (see [framing](tuning.md#framing)).
 
 ### FWHM
 

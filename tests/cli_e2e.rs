@@ -475,3 +475,106 @@ fn light_replacement_with_restored_mtime_invalidates_stack() {
     assert!(run_stack(&work, &args).contains("up to date, skipped"));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn framing_preview_is_read_only_and_report_preserves_the_stack() {
+    let root = tmp_dir("stack_report");
+    let subs = root.join("subs");
+    let darks = root.join("darks");
+    let work = root.join("work");
+    write_lights(&subs, [5.; N_SUBS]);
+    fs::create_dir_all(&darks).unwrap();
+    for i in 0..3 {
+        write_calibration(&darks.join(format!("dark_{i}.fit")), 0.01, 5.);
+    }
+    let invoke = |flags: &[&str]| {
+        let mut args = vec!["stack", "--cpu", "--work", work.to_str().unwrap(),
+            "--subs", subs.to_str().unwrap(), "--dark", darks.to_str().unwrap(),
+            "--keep-round", "75", "--keep-fwhm", "75"];
+        args.extend_from_slice(flags);
+        darkroom(&args)
+    };
+    let (ok, preview) = invoke(&["--report-only", "--report-frames"]);
+    assert!(ok, "{preview}");
+    assert!(!work.exists(), "preview created a work directory");
+    assert!(preview.contains("Full coverage") && preview.contains("preview, no frame cache"), "{preview}");
+    assert_eq!(preview.lines().filter(|l| l.starts_with('#')).count(), N_SUBS);
+    assert!(preview.lines().any(|l| l.starts_with('#') && l.contains("roundness")));
+    for flags in [&["--report-only", "--out", "trial"][..], &["--report-only", "--drizzle", "2"],
+                  &["--report", "--mosaic"], &["--report-frames"], &["--report", "--report-only"]] {
+        assert!(!invoke(flags).0, "{flags:?}");
+        assert!(!work.exists());
+    }
+    let (ok, normal) = invoke(&[]);
+    assert!(ok && !normal.contains("Framing preview"), "{normal}");
+    let files = ["stack.fit", "logs/stack.params.json", "logs/stack.log",
+        "masters/master_dark.fit", "logs/master_dark.params.json"];
+    let snapshot = || files.map(|p| fs::read(work.join(p)).unwrap());
+    let baseline = snapshot();
+    let (ok, report) = invoke(&["--report"]);
+    assert!(ok && report.contains("Framing preview"), "{report}");
+    let after = snapshot();
+    assert!(baseline[0] == after[0] && baseline[1] == after[1]);
+    assert!(String::from_utf8_lossy(&after[2]).contains("Full coverage"));
+    let summary = |text: &str| text.lines().find(|l| l.starts_with("Selection:")).unwrap().to_owned();
+    assert_eq!(summary(&preview), summary(&report));
+    write_calibration(&darks.join("extra.fit"), 0.015, 5.);
+    let (ok, preview) = invoke(&["--report-only"]);
+    assert!(ok && preview.contains("stacking 4 frames"), "{preview}");
+    assert!(after == snapshot(), "preview modified the stack, log, records or master");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn coverage_matches_preview_keeps_frames_and_invalidates_only_changed_framing() {
+    let root = tmp_dir("coverage");
+    let subs = root.join("subs");
+    let work = root.join("work");
+    write_lights(&subs, [5.; N_SUBS]);
+    // Nineteen aligned frames and one offset by about nine columns.
+    // Frame 7 has sharper stars, so the common pointing supplies the reference.
+    for i in 1..20 {
+        if i != 7 {
+            fs::copy(subs.join("Light_007.fit"), subs.join(format!("Light_{i:03}.fit"))).unwrap();
+        }
+    }
+    fs::create_dir(&work).unwrap();
+    let config = work.join("darkroom.toml");
+    let set_framing = |framing: &str| {
+        fs::write(&config, format!("[stack]\nkeep_fwhm = 100\nkeep_round = 100\nframing = \"{framing}\"\n")).unwrap();
+    };
+    let (w, s) = (work.to_str().unwrap(), subs.to_str().unwrap());
+    let args = ["--subs", s, "--no-dark"];
+    set_framing("min");
+    run_stack(&work, &args);
+    let min = fs::read(work.join("stack.fit")).unwrap();
+    let min_width = read_fits(&work.join("stack.fit")).unwrap().header.width;
+    let preview = darkroom(&["stack", "--work", w, "--subs", s, "--no-dark", "--report-only"]);
+    assert!(preview.0 && preview.1.contains("19 of 20 frames"), "{}", preview.1);
+
+    let (ok, log) = darkroom(&["stack", "--work", w, "--subs", s, "--no-dark",
+        "--framing", "coverage", "--out", "wide", "--cpu"]);
+    assert!(ok && log.contains("coverage: 19/20") && log.contains("20 frames stacked of 20"), "{log}");
+    let wide = read_fits(&work.join("wide.fit")).unwrap();
+    assert!(wide.header.width > min_width);
+    assert!(preview.1.contains(&format!("95.00% coverage): {}x{}", wide.header.width, wide.header.height)));
+    assert_eq!(wide.header.get_f64("STACKCNT"), Some(20.0));
+    assert!(wide.data.iter().all(|x| x.is_finite()));
+    assert!(fs::read(work.join("stack.fit")).unwrap() == min);
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+
+    set_framing("coverage");
+    assert!(run_stack(&work, &args).contains("coverage: 19/20"));
+    assert!(fs::read(work.join("stack.fit")).unwrap() == fs::read(work.join("wide.fit")).unwrap());
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    for flags in [&["--mosaic"][..], &["--drizzle", "2"]] {
+        let mut cmd = vec!["stack", "--work", w, "--subs", s, "--no-dark"];
+        cmd.extend_from_slice(flags);
+        let (ok, log) = darkroom(&cmd);
+        assert!(!ok && log.contains("coverage framing requires"), "{log}");
+    }
+    set_framing("min");
+    assert!(run_stack(&work, &args).contains("== stack done"));
+    assert!(fs::read(work.join("stack.fit")).unwrap() == min);
+    fs::remove_dir_all(root).unwrap();
+}
