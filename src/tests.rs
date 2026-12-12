@@ -487,6 +487,50 @@ fn test_pipeline_skip_logic() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn selection_digest_distinguishes_nights_with_duplicate_filenames() {
+    use crate::pipeline::selection_digest;
+    let first = PathBuf::from("night1/Light_001.fit");
+    let second = PathBuf::from("night2/Light_001.fit");
+    assert_ne!(
+        selection_digest(std::slice::from_ref(&first)),
+        selection_digest(std::slice::from_ref(&second))
+    );
+    let mut files = [first, second];
+    let digest = selection_digest(&files);
+    files.reverse();
+    assert_eq!(selection_digest(&files), digest);
+}
+
+#[test]
+fn changing_cpu_request_invalidates_stack_and_bge_once() {
+    let work = tmp_dir("cpu_skip");
+    let subs = work.join("subs");
+    std::fs::create_dir(&subs).unwrap();
+    for name in ["stack.fit", "bge.fits", "bge_background.fits"] {
+        std::fs::write(work.join(name), b"output").unwrap();
+    }
+    let mut overrides = HashMap::from([
+        (("target".into(), "subs".into()), Val::Str(subs.display().to_string())),
+        (("target".into(), "dark".into()), Val::Str("none".into())),
+    ]);
+    for (cpu, expected_skip) in [(false, false), (true, false), (true, true), (false, false)] {
+        for stage in ["stack", "bge"] {
+            overrides.insert((stage.into(), "cpu".into()), Val::Bool(cpu));
+        }
+        let s = resolve(&work, None, &overrides, false).unwrap();
+        let table = crate::pipeline::build_stack_table(&s, Some(&work), false).unwrap();
+        for stage in ["stack", "bge"] {
+            let params = stage_params(stage, &s, Some(&table));
+            assert_eq!(params.get("cpu").is_some(), cpu);
+            let (skip, why) = up_to_date(&work, stage, &s, Some(&table), &params);
+            assert_eq!(skip, expected_skip, "{stage} cpu={cpu}: {why}");
+            record_params(&work, stage, &params).unwrap();
+        }
+    }
+    std::fs::remove_dir_all(work).unwrap();
+}
+
 // ---------------------------------------------------------------- regressions (rust-v2 review)
 
 fn fits_bytes(cards: &[String], data: &[u8]) -> Vec<u8> {

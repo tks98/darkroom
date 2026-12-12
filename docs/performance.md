@@ -65,7 +65,7 @@ A Metal System Trace of the M31 stack on the M1 Max recorded 52 uploads of raw r
 
 An isolated shared-buffer prototype filled the Metal storage buffers directly through wgpu. On the same M31 data, the staged path peaked at 15.72–15.90 GB of process memory footprint. The two-slot ring peaked at 13.81–13.86 GB and the three-slot ring at 14.40–14.45 GB. Wall times were 20.59–34.34 s staged, 18.20–19.79 s with two slots, and 17.87–29.83 s with three. The wider timing ranges showed up in host preparation. Waiting to map the upload buffers added about 3.6 s with two slots and 0.6–0.7 s with three. All nine FITS files, including the warm-up, matched byte for byte.
 
-The two-slot ring is the default for regular GPU stacking on Apple Silicon. Other platforms and drizzle use staged uploads. Set `DARKROOM_STACK_UPLOAD=staged` to use staged uploads for comparison or troubleshooting. If the shared path fails, darkroom finishes outstanding GPU work and retries the stack with staging. The regular M42 stack (816 input frames) and a small M81 stack (24 input frames) matched the previous build byte for byte. A synthetic regression test also verifies two strips with five groups each and a staged retry after a shared upload fails.
+The two-slot ring is the default for regular GPU stacking on Apple Silicon. Other platforms and drizzle use staged uploads. Set `DARKROOM_STACK_UPLOAD=staged` to use staged uploads for comparison or troubleshooting. If a shared upload fails to map or the GPU reports a validation or allocation error, darkroom finishes outstanding work and retries with staging. A frame read error stops the stack immediately. The regular M42 stack (816 input frames) and a small M81 stack (24 input frames) matched the previous build byte for byte. A synthetic regression test also verifies two strips with five groups each and a staged retry after a shared upload fails.
 
 The final M31 release-build run on the M1 Max used the default ring for 52 upload groups across 52 strips. Peak process memory footprint was 13.87 GB, saving 1.85–2.03 GB (11.8–12.8%) against the three staged runs above after warm-up. The full stack took 23.32 s wall time, including 14.87 s in the GPU stack phase. All bytes of `stack.fit` matched the staged reference.
 
@@ -118,9 +118,17 @@ The FITS reader reuses raw and decoded scratch across concurrent readers. Only c
 
 On the M1 Max, a profiled M31 stack with 1,467 inputs and 1,178 kept frames took 21.14 s against 23.59 s before the change. FITS window reads dropped from 6,188 to 3,212. Peak process memory footprint rose from 13.1 to 15.8 GB as the process retained more calibrated frames. The output FITS files were byte-identical.
 
+### Star counts
+
+`inspect` measures star shape and counts stars in the same detection pass. It uses up to 200 stars from the first 400 candidates for shape, then continues counting up to 2,000 accepted stars. Stacking does the extra counting only when `keep_stars` is below 100.
+
+On 24 M81 subs on the M1 Max, the median time reported by `inspect` fell from 61.5 to 49.4 ms over five warm pairs with alternating run order. All JSON fields except elapsed time matched. This measures inspection on a small, warm set.
+
 ### AI models
 
 A strength-only M42 denoise rerun took 1.68 s using the saved prediction and 9.22 s with fresh CoreML inference. The target and sky FITS files were byte-identical.
+
+The prediction cache now verifies its header and pixels with SHA-256. In an M42 release check, changing one finite float in the file caused a fresh prediction. Both output files matched the clean reference byte for byte. Deconvolution checks the sky FITS header and data length before starting the target. A truncated M42 sky file previously caused 32 target calls on each of two graphs. It now fails before either graph runs.
 
 | Change | What it does | When |
 |---|---|---|

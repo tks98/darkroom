@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::time::UNIX_EPOCH;
 
 use chrono::NaiveDate;
 use rayon::prelude::*;
@@ -22,6 +23,7 @@ pub struct Calibration {
     pub dark: Option<PathBuf>,
     pub bias: Option<PathBuf>,
     pub flats: Option<PathBuf>,
+    pub rebuilt: bool,
 }
 
 pub fn masters_dir(work: &Path) -> PathBuf {
@@ -53,17 +55,20 @@ pub fn frame_files(folder: &Path) -> Vec<PathBuf> {
 
 pub fn survey_of(src: &Path) -> Result<Survey> {
     if src.is_dir() {
-        let files = frame_files(src);
-        if files.is_empty() {
-            return Err(StageError::new(format!(
-                "no FITS files (*.fit, *.fits, *.fts) in {}",
-                src.display()
-            )));
-        }
-        darks::survey(&files)
+        survey_folder(src, &frame_files(src))
     } else {
         darks::survey(&[src.to_path_buf()])
     }
+}
+
+fn survey_folder(src: &Path, files: &[PathBuf]) -> Result<Survey> {
+    if files.is_empty() {
+        return Err(StageError::new(format!(
+            "no FITS files (*.fit, *.fits, *.fts) in {}",
+            src.display()
+        )));
+    }
+    darks::survey(files)
 }
 
 fn parse_day(text: &str) -> Option<NaiveDate> {
@@ -378,21 +383,53 @@ pub fn stack_master_frames(
     )
 }
 
-fn master_params_json(kind: &str, folder: &Path, files: &[PathBuf], bias: Option<&Path>) -> serde_json::Value {
+pub(crate) fn hash_frame_identity(h: &mut Sha1, path: &Path, name: &Path) -> Result<()> {
+    let metadata = fs::metadata(path)
+        .map_err(|e| StageError::new(format!("cannot inspect {}: {e}", path.display())))?;
+    let name = name.as_os_str().as_encoded_bytes();
+    h.update((name.len() as u64).to_le_bytes());
+    h.update(name);
+    h.update(metadata.len().to_le_bytes());
+    let mtime = metadata.modified()?.duration_since(UNIX_EPOCH);
+    h.update([u8::from(mtime.is_ok())]);
+    let elapsed = mtime.unwrap_or_else(|e| e.duration());
+    h.update(elapsed.as_nanos().to_le_bytes());
+
+    // On Unix, ctime also catches in-place writes when a copy restores the old mtime.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        h.update(metadata.dev().to_le_bytes());
+        h.update(metadata.ino().to_le_bytes());
+        h.update(metadata.ctime().to_le_bytes());
+        h.update(metadata.ctime_nsec().to_le_bytes());
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        h.update(metadata.creation_time().to_le_bytes());
+    }
+    Ok(())
+}
+
+fn master_params_json(
+    kind: &str,
+    folder: &Path,
+    files: &[PathBuf],
+    bias: Option<&Path>,
+) -> Result<serde_json::Value> {
     let mut h = Sha1::new();
-    for (idx, p) in files.iter().enumerate() {
-        if idx > 0 {
-            h.update(b"\n");
-        }
-        let name = p.file_name().unwrap_or_default().to_string_lossy();
-        let sz = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        h.update(format!("{name}\t{sz}").as_bytes());
+    for p in files {
+        hash_frame_identity(&mut h, p, p.strip_prefix(folder).unwrap_or(p))?;
+    }
+    if let Some(b) = bias {
+        hash_frame_identity(&mut h, b, b)?;
     }
     let digest = hex::encode(h.finalize());
     let mut map = serde_json::Map::new();
     map.insert("frames".into(), serde_json::Value::String(folder.display().to_string()));
     map.insert("count".into(), serde_json::Value::Number((files.len() as u64).into()));
-    map.insert("digest".into(), serde_json::Value::String(digest[..16].to_string()));
+    map.insert("digest".into(), serde_json::Value::String(digest));
     if kind == "flats" {
         map.insert(
             "bias".into(),
@@ -402,7 +439,7 @@ fn master_params_json(kind: &str, folder: &Path, files: &[PathBuf], bias: Option
             ),
         );
     }
-    serde_json::Value::Object(map)
+    Ok(serde_json::Value::Object(map))
 }
 
 fn master_record_path(work: &Path, kind: &str) -> Result<PathBuf> {
@@ -455,6 +492,7 @@ pub fn prepare<F: FnMut(&str)>(
     bias: Option<&Path>,
     flats: Option<&Path>,
     dark_matched: bool,
+    force: bool,
     mut log: F,
 ) -> Result<Calibration> {
     let mut sources: BTreeMap<&str, PathBuf> = BTreeMap::new();
@@ -470,7 +508,7 @@ pub fn prepare<F: FnMut(&str)>(
 
     let mut errors = Vec::new();
     let mut masters: BTreeMap<&str, PathBuf> = BTreeMap::new();
-    let mut todo: Vec<(&str, PathBuf, Vec<PathBuf>, serde_json::Value)> = Vec::new();
+    let mut todo = Vec::new();
 
     for kind in ["bias", "dark", "flats"] {
         let Some(src) = sources.get(kind) else { continue };
@@ -505,10 +543,15 @@ pub fn prepare<F: FnMut(&str)>(
             ));
             continue;
         }
-        let sv = match survey_of(src) {
+        let files = src.is_dir().then(|| frame_files(src));
+        let survey = match &files {
+            Some(files) => survey_folder(src, files),
+            None => survey_of(src),
+        };
+        let sv = match survey {
             Ok(s) => Some(s),
             Err(e) => {
-                if src.is_dir() {
+                if files.is_some() {
                     errors.push(e.to_string());
                     continue;
                 }
@@ -526,25 +569,31 @@ pub fn prepare<F: FnMut(&str)>(
                 log(&format!("WARNING: {w}"));
             }
         }
-        if src.is_file() {
+        let Some(files) = files else {
             masters.insert(kind, src.clone());
             continue;
-        }
+        };
         let Some(w) = work else {
             return Err(StageError::new(format!(
                 "cannot build a master from {} without a work directory",
                 src.display()
             )));
         };
-        let files = frame_files(src);
-        let flat_bias = if kind == "flats" { masters.get("bias").cloned() } else { None };
-        let params = master_params_json(kind, src, &files, flat_bias.as_deref());
         let out = master_path(w, kind);
-        let old = read_master_record(w, kind);
-        let mut up_to_date = out.is_file() && old.as_ref() == Some(&params);
-        if up_to_date && kind == "flats" && todo.iter().any(|(k, _, _, _)| *k == "bias") {
-            up_to_date = false;
-        }
+        let flat_bias = if kind == "flats" {
+            masters.get("bias").map(PathBuf::as_path)
+        } else {
+            None
+        };
+        // Fingerprint the new bias when it is ready, before using it to build the flat.
+        let params = if kind == "flats" && todo.iter().any(|(k, _, _, _)| *k == "bias") {
+            None
+        } else {
+            Some(master_params_json(kind, src, &files, flat_bias)?)
+        };
+        let up_to_date = !force
+            && out.is_file()
+            && params.as_ref().is_some_and(|p| read_master_record(w, kind).as_ref() == Some(p));
         if up_to_date {
             log(&format!(
                 "{kind}: {} is up to date ({} frames from {})",
@@ -574,16 +623,20 @@ pub fn prepare<F: FnMut(&str)>(
         log("WARNING: the flats are stacked without a bias, so the master flat keeps the camera's bias level and corrects vignetting and dust too weakly");
     }
 
-    if !todo.is_empty() {
+    let rebuilt = !todo.is_empty();
+    if rebuilt {
         let w = work.unwrap();
         fs::create_dir_all(masters_dir(w))?;
-        for (kind, _src, files, params) in todo {
+        for (kind, src, files, params) in todo {
             let out = master_path(w, kind);
-            let _ = fs::remove_file(&out);
             let bias_for_flat = if kind == "flats" {
                 masters.get("bias").map(|p| p.as_path())
             } else {
                 None
+            };
+            let params = match params {
+                Some(p) => p,
+                None => master_params_json(kind, &src, &files, bias_for_flat)?,
             };
             stack_master_frames(kind, &files, &out, bias_for_flat)?;
             write_master_record(w, kind, &params)?;
@@ -592,6 +645,7 @@ pub fn prepare<F: FnMut(&str)>(
     }
 
     Ok(Calibration {
+        rebuilt,
         dark: masters.get("dark").cloned(),
         flats: masters.get("flats").cloned(),
         bias: if masters.contains_key("dark") {

@@ -551,7 +551,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(pf) = pixfrac { ov.insert(("stack".into(), "pixfrac".into()), Val::Float(pf)); }
             if cpu { ov.insert(("stack".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
-            let table = build_stack_table(&s, Some(&work))?;
+            let table = build_stack_table(&s, Some(&work), false)?;
             run_single_stage(&work, "stack", &s, Some(&table), out == "stack", || {
                 run_stage_stack(&work, &table, &out)
             })

@@ -55,7 +55,7 @@ darkroom records these settings only when they are set, so work directories made
 | `keep_fwhm` | 90 | percent of frames kept, sharpest first (weighted FWHM) |
 | `keep_round` | 90 | percent of frames kept, roundest stars first |
 | `keep_bkg` | 100 (off) | percent of frames kept, darkest sky first |
-| `keep_stars` | 100 (off) | percent of frames kept, most stars first |
+| `keep_stars` | 100 (off) | percent of frames kept, most stars first. Counts up to 2,000 stars per frame, as `inspect` does. Frames tied at the cutoff all pass. |
 | `clean` | false | accepted, but it does nothing: `stack` keeps no scratch folder (it deletes its own temporary file by itself) |
 | `cpu` | false | stack on the CPU instead of the GPU (flag `--cpu`) |
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
@@ -145,7 +145,7 @@ A larger `stride` makes fewer tiles. On M42, `stride = 192` took 7.2 s against 1
 
 `sky_strength` blends a stronger denoise into the sky after the stretch. `strength` then sets the target. The flag is `--sky-strength` (on `denoise`, `deconv`, `stretch` and `run`). Setting it reruns `denoise` and everything after it. At 0 nothing changes, and existing work directories stay up to date. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
-Darkroom keeps one reusable denoise prediction beside the outputs in `.denoise-prediction.bin`. Changing only a denoise strength reuses the prediction and rewrites the output FITS files. The cache takes 12 bytes per image pixel and can be deleted at any time. `darkroom run --force` recomputes the prediction when it runs `denoise`.
+Darkroom keeps one reusable denoise prediction beside the outputs in `.denoise-prediction.bin`. Changing only a denoise strength reuses the prediction and rewrites the output FITS files. Darkroom checks the input and settings and verifies a SHA-256 checksum over the cache header and pixels. It recomputes the prediction if the file is damaged or uses an older format. The cache takes about 12 bytes per image pixel and can be deleted at any time. `darkroom run --force` recomputes the prediction when it runs `denoise`.
 
 ## [deconv]
 

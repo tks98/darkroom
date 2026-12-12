@@ -113,6 +113,27 @@ fn force_staged_cfa() -> bool {
     std::env::var("DARKROOM_STACK_UPLOAD").as_deref() == Ok("staged")
 }
 
+// Retrying the strip loop is expensive. Only an explicit upload/device failure
+// can benefit from changing buffers. In particular, never retry a frame read.
+enum StripError {
+    RetryStaged(StageError),
+    Fatal(StageError),
+}
+
+impl StripError {
+    fn retry(message: impl Into<String>) -> Self {
+        Self::RetryStaged(StageError::new(message))
+    }
+}
+
+impl From<StageError> for StripError {
+    fn from(error: StageError) -> Self {
+        Self::Fatal(error)
+    }
+}
+
+type StripResult<T> = std::result::Result<T, StripError>;
+
 pub struct GpuStacker {
     pub adapter_name: String,
     pub backend_name: String,
@@ -430,18 +451,22 @@ impl GpuStacker {
             );
             let validation = pollster::block_on(self.device.pop_error_scope());
             let oom = pollster::block_on(self.device.pop_error_scope());
+            if matches!(result, Err(StripError::Fatal(_))) {
+                return result;
+            }
             if let Some(e) = oom {
-                return Err(StageError::new(format!("GPU out of memory while stacking: {e}")));
+                return Err(StripError::retry(format!("GPU out of memory while stacking: {e}")));
             }
             if let Some(e) = validation {
-                return Err(StageError::new(format!("GPU error while stacking: {e}")));
+                return Err(StripError::retry(format!("GPU error while stacking: {e}")));
             }
             result
         };
         if request_shared && self.supports_shared_cfa() {
             match run(true, log) {
                 Ok(output) => return Ok(output),
-                Err(e) => {
+                Err(StripError::Fatal(e)) => return Err(e),
+                Err(StripError::RetryStaged(e)) => {
                     // Finish submitted work and release resources from the first attempt
                     // before allocating the staged buffers and restarting the strips.
                     self.device.poll(wgpu::Maintain::Wait);
@@ -449,7 +474,9 @@ impl GpuStacker {
                 }
             }
         }
-        run(false, log)
+        run(false, log).map_err(|e| match e {
+            StripError::Fatal(error) | StripError::RetryStaged(error) => error,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -470,7 +497,7 @@ impl GpuStacker {
         feather_px: f32,
         shared_cfa: bool,
         log: &mut impl FnMut(&str),
-    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+    ) -> StripResult<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let n_frames = frames.len();
         let out_w = canvas.width;
         let out_h = canvas.height;
@@ -746,21 +773,21 @@ impl GpuStacker {
         let upload_group_direct = |group: &StripGroup,
                                    windows: &[(usize, usize)],
                                    cfa_dst: &wgpu::Buffer|
-         -> Result<()> {
+         -> StripResult<()> {
             let Some(size) = std::num::NonZeroU64::new(group.used) else {
                 return Ok(());
             };
             if !shared_cfa {
                 let mut view = self.queue.write_buffer_with(cfa_dst, 0, size)
                     .ok_or_else(|| StageError::new("wgpu write_buffer_with failed"))?;
-                return fill_cfa(group, windows, &mut view);
+                return fill_cfa(group, windows, &mut view).map_err(StripError::Fatal);
             }
 
             #[cfg(test)]
             {
                 upload_count.set(upload_count.get() + 1);
                 if self.test_fail_shared_upload == Some(upload_count.get()) {
-                    return Err(StageError::new("injected shared upload failure"));
+                    return Err(StripError::retry("injected shared upload failure"));
                 }
             }
             // Mapping waits for the last submission that read this slot. Poll
@@ -774,12 +801,12 @@ impl GpuStacker {
                 self.device.poll(wgpu::Maintain::Poll);
                 match rx.try_recv() {
                     Ok(result) => {
-                        result.map_err(|e| StageError::new(format!("shared CFA map failed: {e}")))?;
+                        result.map_err(|e| StripError::retry(format!("shared CFA map failed: {e}")))?;
                         break;
                     }
                     Err(std::sync::mpsc::TryRecvError::Empty) => std::thread::yield_now(),
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => {
-                        return Err(StageError::new("shared CFA map callback disconnected"));
+                        return Err(StripError::retry("shared CFA map callback disconnected"));
                     }
                 }
             }
@@ -788,7 +815,7 @@ impl GpuStacker {
                 fill_cfa(group, windows, &mut view)
             };
             cfa_dst.unmap();
-            result
+            result.map_err(StripError::Fatal)
         };
 
         let max_cfa_used = plans

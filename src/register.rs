@@ -709,7 +709,7 @@ pub fn filter_frames(
         None
     };
     let stars_cut = if keep_stars < 100.0 {
-        let mut v: Vec<f64> = indices.iter().map(|&i| metrics[i].nbstars as f64).collect();
+        let mut v: Vec<f64> = indices.iter().map(|&i| metrics[i].quality_star_count as f64).collect();
         Some(threshold(&mut v, keep_stars, true))
     } else {
         None
@@ -723,7 +723,7 @@ pub fn filter_frames(
             fwhm_cut.is_none_or(|c| m.wfwhm <= c)
                 && round_cut.is_none_or(|c| m.roundness >= c)
                 && bkg_cut.is_none_or(|c| m.bkg <= c)
-                && stars_cut.is_none_or(|c| (m.nbstars as f64) >= c)
+                && stars_cut.is_none_or(|c| (m.quality_star_count as f64) >= c)
         })
         .collect()
 }
@@ -731,6 +731,37 @@ pub fn filter_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn star_count_rejection_ranks_dense_fields_and_keeps_ties() {
+        let mut metrics: Vec<_> = [280, 460, 460, 610, 35]
+            .into_iter()
+            .map(|quality_star_count: usize| FrameMetrics {
+                stars: Vec::new(),
+                nbstars: quality_star_count.min(200),
+                quality_star_count,
+                fwhm: 3.0,
+                wfwhm: 3.0,
+                roundness: 0.9,
+                bkg: 0.01,
+                rgb_median: [0.01; 3],
+                rgb_mad: [0.001; 3],
+            })
+            .collect();
+        let indices = [0, 1, 2, 3, 4];
+        assert_eq!(
+            filter_frames(&indices, &metrics, 100.0, 100.0, 100.0, 40.0),
+            [1, 2, 3]
+        );
+        assert_eq!(
+            filter_frames(&indices, &metrics, 100.0, 100.0, 100.0, 100.0),
+            indices
+        );
+        compute_wfwhm(&mut metrics);
+        assert_eq!(choose_reference(&metrics), 0);
+        assert_eq!(metrics[0].wfwhm, metrics[3].wfwhm);
+        assert!(metrics[4].wfwhm > metrics[3].wfwhm);
+    }
 
     #[test]
     fn star_grid_preserves_radius_and_source_order() {

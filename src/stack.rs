@@ -2,7 +2,7 @@
 //! Stores calibrated CFA frames in IEEE 754 f16 (2 B/px) for 2x denser RAM/GPU usage and
 //! writes zero intermediate FITS files to disk.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -17,7 +17,10 @@ use crate::register::{
     choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame,
     register_frame_with_seed, Canvas, Framing, Homography, RefIndex, Registration,
 };
-use crate::stars::{analyze_cfa_with_buf, analyze_lum, FrameMetrics};
+use crate::stars::{
+    analyze_cfa_with_count, analyze_lum_with_count, FrameMetrics, QUALITY_STAR_LIMIT,
+    REGISTRATION_STAR_LIMIT,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Interp {
@@ -522,6 +525,12 @@ fn cpu_drizzle_strip(
     Ok(())
 }
 
+fn fallback_dark_index(dark: Option<&Path>, candidates: &[(f64, PathBuf)]) -> usize {
+    // The library is recursive. Different nights can have identically named masters.
+    dark.and_then(|selected| candidates.iter().position(|(_, path)| path == selected))
+        .unwrap_or(0)
+}
+
 pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackSummary> {
     let t_total = Instant::now();
     if cfg.subs.is_empty() {
@@ -606,13 +615,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     // A sub without CCD-TEMP gets the dark that `dark = "auto"` chose for the whole session
     // (nearest to the subs' median temperature), not simply the coldest one.
     let fallback_idx = if calibs.len() > 1 {
-        cfg.dark
-            .as_ref()
-            .and_then(|d| {
-                let name = d.file_name();
-                cfg.dark_candidates.iter().position(|(_, p)| p.file_name() == name)
-            })
-            .unwrap_or(0)
+        fallback_dark_index(cfg.dark.as_deref(), &cfg.dark_candidates)
     } else {
         0
     };
@@ -665,6 +668,11 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     // blocks of rows (`pass1_blocks`), which keeps the data in the CPU cache. DARKROOM_PASS1=whole
     // runs the same steps over the whole frame in turn, which gives the same numbers.
     let whole_frame = std::env::var("DARKROOM_PASS1").is_ok_and(|v| v.trim() == "whole");
+    let count_limit = if cfg.keep_stars < 100.0 {
+        QUALITY_STAR_LIMIT
+    } else {
+        REGISTRATION_STAR_LIMIT
+    };
     let process_sub = |path: &PathBuf,
                        raw_buf: &mut Vec<u8>,
                        data_buf: &mut Vec<f32>,
@@ -697,7 +705,9 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             data_buf.resize(w * h, 0.0);
             crate::profile::time(&crate::profile::P1_DECODE, || decode_pixels(raw_buf, hdr.bitpix, hdr.bscale, hdr.bzero, data_buf, path))?;
             crate::profile::time(&crate::profile::P1_CALIB, || calib.calibrate_cfa(data_buf));
-            let m = crate::profile::time(&crate::profile::P1_STARS, || analyze_cfa_with_buf(data_buf, w, h, bayer, 200, lum_buf));
+            let m = crate::profile::time(&crate::profile::P1_STARS, || {
+                analyze_cfa_with_count(data_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, count_limit, lum_buf)
+            });
             let packed = if want_packed { Some(crate::profile::time(&crate::profile::P1_PACK, || pack_cfa_f16(data_buf))) } else { None };
             return Ok((m, packed, src));
         }
@@ -705,7 +715,9 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         let (med, mad) = crate::profile::time(&crate::profile::P1_BLOCKS, || {
             pass1_blocks(raw_buf, &hdr, path, calib, bayer, data_buf, lum_buf, packed.as_deref_mut())
         })?;
-        let m = crate::profile::time(&crate::profile::P1_STARS, || analyze_lum(lum_buf, w / 2, h / 2, med, mad, 200));
+        let m = crate::profile::time(&crate::profile::P1_STARS, || {
+            analyze_lum_with_count(lum_buf, w / 2, h / 2, med, mad, REGISTRATION_STAR_LIMIT, count_limit)
+        });
         Ok((m, packed, src))
     };
 
@@ -1394,6 +1406,15 @@ pub(crate) fn pass1_blocks(
 mod tests {
     use super::*;
 
+    #[test]
+    fn missing_temperature_uses_the_selected_master_even_with_duplicate_names() {
+        let candidates = [
+            (10.0, PathBuf::from("cold/master.fit")),
+            (20.0, PathBuf::from("warm/master.fit")),
+        ];
+        assert_eq!(fallback_dark_index(Some(&candidates[1].1), &candidates), 1);
+    }
+
     fn synthetic_frames(n: usize, w: usize, h: usize) -> Vec<Vec<u16>> {
         (0..n)
             .map(|f| {
@@ -1585,6 +1606,17 @@ mod tests {
         assert!(messages.iter().any(|m| m.contains("injected shared upload failure") && m.contains("retrying")), "{messages:?}");
         assert!(messages.iter().any(|m| m.contains("staged CFA uploads (10 groups across 2 strips)")), "{messages:?}");
         assert!(retried == staged, "staged retry pixels differ");
+        // A missing source is independent of the upload method.
+        gpu.test_fail_shared_upload = None;
+        let missing = FrameStore::new(n, w, h, true, &std::env::temp_dir()).unwrap();
+        let mut messages = Vec::new();
+        let error = gpu.stack_with_upload(
+            &missing, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas,
+            &homs, &scales, &offsets, &weights, 3.0, 3.0, 0.0, true,
+            &mut |message| messages.push(message.to_owned()),
+        ).unwrap_err();
+        assert!(error.to_string().contains("frame was dropped"), "{error}");
+        assert!(!messages.iter().any(|m| m.contains("retrying") || m.contains("staged CFA")), "{messages:?}");
         println!("verified 10 shared groups across 2 strips and staged retry after the seventh upload failed");
     }
 

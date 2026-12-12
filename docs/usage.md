@@ -53,7 +53,9 @@ Each of `--dark`, `--bias` and `--flats` takes either a master file or a folder 
 
 darkroom then calibrates the lights with the master dark, or with the master bias if there is no dark. It divides them by the master flat. The dark also gives the hot and cold pixels to fix.
 
-darkroom rebuilds a master only when frames in its folder are added, removed or replaced, or, for the flat, when the bias changes. Otherwise it reuses the master. A rebuilt master causes a restack of the lights. If a folder is on a drive that is not connected, darkroom uses the master that it built from that folder earlier.
+darkroom checks each calibration frame's path, size, modification time and file identity. A change rebuilds the master and causes a restack of the lights. A changed bias also rebuilds the flat. If a folder is on a drive that is not connected, darkroom uses the master that it built from that folder earlier.
+
+If an editor preserved the file size, identity and timestamps when it changed pixels, use `darkroom run --to stack --force` with the raw folders connected. This rebuilds the generated masters as well as the stack.
 
 Short flats (milliseconds) need no flat darks, because the bias replaces them. Without a bias, raw flats keep the camera's bias level and correct too weakly, and darkroom warns. With a dark and no raw flats, darkroom does not use the bias at all.
 
@@ -126,7 +128,7 @@ Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dar
 
 So after you change a setting, run the command again, and darkroom redoes only the affected stages. A change to `[finish] gamma` takes about a second, while a change to `[stack]` redoes everything.
 
-The stack's record also holds the number of subs and a digest of their names. So if you add or remove a sub, the stack runs again, even when the new sub is dated before the last stack. Work directories stacked before this record existed stay up to date until their next real stack.
+The stack's record also holds the number of subs and a digest of their paths, including the night folders. Adding or removing a sub triggers a restack even when the new sub is dated before the last stack. The record tracks all matching master darks used for temperature selection. Switching `--cpu` on or off changes the settings for `stack`, `bge`, `denoise` and `deconv`.
 
 Each record also holds the version of the stage's algorithm in darkroom. When a new version of darkroom changes how a stage computes its output, that stage and the stages after it run again. The records are the files `<work>/logs/<stage>.params.json`. They also hold the darkroom version, which does not cause a rerun.
 
