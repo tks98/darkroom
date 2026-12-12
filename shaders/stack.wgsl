@@ -143,7 +143,7 @@ fn compute_green_tile(dp: DebayerParams, wg_x: i32, y_base: i32, gx: i32, gy: i3
 
     let g_min = min(min(n1, s1), min(w1, e1));
     let g_max = max(max(n1, s1), max(w1, e1));
-    return clamp(g, g_min * 0.5, max(g_max * 1.5, g_max + 1e-5));
+    return clamp(g, min(g_min, g_min * 0.5), max(g_max * 1.5, g_max + 1e-5));
 }
 
 @compute @workgroup_size(16, 16, 1)
@@ -510,7 +510,7 @@ struct DrizzleParams {
     h10: f32, h11: f32, h12: f32, _p2: f32,
     h20: f32, h21: f32, h22: f32, _p3: f32,
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
-    offset_r: f32, offset_g: f32, offset_b: f32, _p5: f32,
+    offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
 };
 
 @group(0) @binding(0) var<storage, read> drizzle_cfa_group: array<u32>;
@@ -605,6 +605,10 @@ fn drizzle_cfa_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
     let vg = select(0.0, sum_v.y / sum_w.y, sum_w.y > 0.0);
     let vb = select(0.0, sum_v.z / sum_w.z, sum_w.z > 0.0);
 
+    if (dp.feather_px > 0.0) {
+        let edge = min(min(sx, f32(w - 1) - sx), min(sy, f32(h - 1) - sy));
+        sum_w *= max(1e-3, smoothstep(0.0, dp.feather_px, edge));
+    }
     strip_drizzle_w[out_idx] = vec4<u32>(
         pack2x16float(vec2<f32>(vr, sum_w.x)),
         pack2x16float(vec2<f32>(vg, sum_w.y)),

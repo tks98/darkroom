@@ -35,7 +35,7 @@ The PC has only the first session of M81, so its M81 column has fewer subs. With
 
 ![How stack is built: pass 1 on the CPU, registration, and the GPU stack phase](images/diagrams/stack_overview.png)
 
-The default budget of 16 GB holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
+The default frame budget is a quarter of physical memory, capped at 16 GB. When memory detection fails it uses 2 GiB. The cap holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
 
 ## Changes that help both machines
 
@@ -118,6 +118,19 @@ The FITS reader reuses raw and decoded scratch across concurrent readers. Only c
 
 On the M1 Max, a profiled M31 stack with 1,467 inputs and 1,178 kept frames took 21.14 s against 23.59 s before the change. FITS window reads dropped from 6,188 to 3,212. Peak process memory footprint rose from 13.1 to 15.8 GB as the process retained more calibrated frames. The output FITS files were byte-identical.
 
+#### Sizing the frame cache to the machine
+
+On 12 December 2026 I compared the fixed 16 GB budget in `11219b4` with the automatic budget on a 32 GiB M1 Max. Both release builds used the two-slot Metal ring. These are single runs with the same settings and inputs. The time is the full stack stage from the pipeline timing summary. The peak is the macOS process memory footprint reported by `/usr/bin/time -l`.
+
+| Target | Kept / total | Fixed time | Automatic time | Fixed peak | Automatic peak |
+|---|---:|---:|---:|---:|---:|
+| M31 | 1,178 / 1,467 | 18.3 s | 16.4 s | 13.86 GB | 8.85 GB |
+| M42 | 703 / 816 | 10.8 s | 10.6 s | 15.06 GB | 9.00 GB |
+
+Both FITS files matched byte for byte. Peak footprint fell by 36% and 40%. A repeat with the final release build took 16.1 s at 8.85 GB for M31 and 8.5 s at 8.95 GB for M42. Both outputs again matched the originals byte for byte. The timing differences need more paired measurements before drawing conclusions about speed. In particular, M42's GPU loop rose from 5.14 to 6.31 seconds as it reread frames. The automatic budget kept 258 frames during pass 1 for both targets. Read-ahead uses up to a quarter of the frame budget, capped at 4 GB. A request can need a larger window, which is released after that read.
+
+The budget covers the frame cache. The output image, GPU buffers and scratch space also need memory. CPU stacking now warps each source band before releasing it. For 1,500 rotated frames and 3,406 output columns, 13 rows of warped RGB and weights occupy 1.06 GB. The previous calculation held 21.95 GB of source RGB at an eight-row strip for rotations from −10° to +10°. Those are calculated buffer sizes. CPU drizzle splits large source windows across the output width.
+
 ### Star counts
 
 `inspect` measures star shape and counts stars in the same detection pass. It uses up to 200 stars from the first 400 candidates for shape, then continues counting up to 2,000 accepted stars. Stacking does the extra counting only when `keep_stars` is below 100.
@@ -166,6 +179,8 @@ The `deconv` override is important. CoreML runs only models with fixed shapes. W
 `denoise` on CoreML is limited by the GPU: the model takes nearly all of the stage's time. Other compute units, batch sizes of 4 and 16 and other CoreML options were not faster (tks98/darkroom#35).
 
 #### CoreML deconvolution upsampling
+
+To verify the graph numerically with an already installed upstream model, run `cargo test --release --locked deconv_cpu_parity -- --ignored --nocapture`. This offline test checks both model hashes and compares finite CPU outputs on texture, bright edges and an impulse. The maximum absolute error on the M1 Max was 2.24 × 10⁻⁷ against a tolerance of 10⁻⁵.
 
 Darkroom replaces the five stride-two 4 × 4 transposed convolutions in GraXpert object deconvolution 1.0.1 for CoreML. Each replacement uses four 2 × 2 convolutions with different padding, then interleaves the four outputs with ONNX `DepthToSpace`. The rewrite reorders the original weights by output pixel position and reuses the biases.
 

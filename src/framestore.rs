@@ -284,6 +284,11 @@ impl FrameStore {
                 }
                 let off = (y0 - win.y0) * self.width;
                 dst.copy_from_slice(&win.data[off..off + npix]);
+                // A rotated band may exceed this frame's share. Only keep it
+                // while serving the request, or all such windows accumulate.
+                if win.rows > self.read_ahead_rows(0) {
+                    *win = Window::default();
+                }
                 Ok(())
             }
             Backing::FitsDirect {
@@ -346,7 +351,7 @@ impl FrameStore {
                                 &src.path,
                             )?;
                             calib.calibrate_cfa_rows(f32_scratch, bs0, bsrc, b0, rows_b);
-                            Ok(())
+                            crate::calib::check_calibrated(f32_scratch, &src.path)
                         })?;
                         let voff = (b0 - bs0) * w;
                         crate::profile::time(&crate::profile::RS_PACK, || {
@@ -363,6 +368,11 @@ impl FrameStore {
                 }
                 let off = (y0 - win.y0) * self.width;
                 dst.copy_from_slice(&win.data[off..off + npix]);
+                // A rotated band may exceed this frame's share. Only keep it
+                // while serving the request, or all such windows accumulate.
+                if win.rows > self.read_ahead_rows(0) {
+                    *win = Window::default();
+                }
                 Ok(())
             }
         }

@@ -529,6 +529,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             keep_fwhm, keep_round, keep_bkg, keep_stars, mosaic, no_mosaic, mosaic_crop,
             drizzle, pixfrac, cpu, out,
         } => {
+            pipeline::validate_stem(&out, "stack")?;
             let mut ov = HashMap::new();
             if let Some(p) = subs { ov.insert(("target".into(), "subs".into()), Val::Str(p.display().to_string())); }
             if no_dark { ov.insert(("target".into(), "dark".into()), Val::Str("none".into())); }
@@ -622,6 +623,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             black, black_knee, hdr, green, erode, blue_shift, core_white, palette, no_neutral, crop, crop_center, crop_scale,
             stars, out,
         } => {
+            pipeline::validate_stem(&out, "final")?;
             let mut ov = HashMap::new();
             if let Some(v) = gamma { ov.insert(("finish".into(), "gamma".into()), Val::Float(v)); }
             if let Some(v) = star_strength { ov.insert(("finish".into(), "star_strength".into()), Val::Float(v)); }

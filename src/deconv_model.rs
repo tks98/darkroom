@@ -406,6 +406,48 @@ pub(crate) fn rewrite(input: &[u8], writer: &mut impl Write) -> Result<()> {
 mod tests {
     use super::*;
 
+    // No network access. Run after installing the pinned upstream model.
+    #[test]
+    #[ignore = "requires a local GraXpert object deconvolution model"]
+    fn deconv_cpu_parity() {
+        use ort::{session::Session, value::TensorRef};
+        use sha2::{Digest, Sha256};
+        let source = std::fs::read(crate::paths::deconv_model_path()).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(&source)), crate::models::DECONV_SHA256);
+        let mut derived = Vec::new();
+        rewrite(&source, &mut derived).unwrap();
+        assert_eq!(hex::encode(Sha256::digest(&derived)), crate::models::DERIVED_SHA256);
+
+        let pixels: Vec<f32> = (0..3 * 512 * 512).map(|i| {
+            if i / (512 * 512) == 2 {
+                if i % (512 * 512) == 255 * 512 + 256 { 1.0 } else { 0.0 }
+            } else if i % 512 == 0 || i / 512 % 512 == 511 {
+                0.9
+            } else {
+                (((i as u64 * 1664525 + 1013904223) % 65536) as f32 / 65536.0 - 0.5) * 0.3
+            }
+        }).collect();
+        let params = [0.3f32, 0.5, 0.3, 0.5, 0.6, 0.9];
+        let predict = |model: &[u8]| {
+            let mut session = Session::builder().unwrap()
+                .with_intra_threads(4).unwrap()
+                .with_dimension_override("batch_size", 3).unwrap()
+                .commit_from_memory(model).unwrap();
+            let x = TensorRef::from_array_view(([3usize, 1, 512, 512], pixels.as_slice())).unwrap();
+            let p = TensorRef::from_array_view(([3usize, 2], params.as_slice())).unwrap();
+            let out = session.run(ort::inputs!["gen_input_image" => x, "params" => p]).unwrap();
+            let (shape, values) = out[0].try_extract_tensor::<f32>().unwrap();
+            assert_eq!(&shape[..], &[3, 1, 512, 512]);
+            assert!(values.iter().all(|v| v.is_finite()));
+            values.to_vec()
+        };
+        let original = predict(&source);
+        let rewritten = predict(&derived);
+        let max = original.iter().zip(rewritten).map(|(x, y)| (x - y).abs()).fold(0f32, f32::max);
+        println!("maximum absolute CPU difference {max}");
+        assert!(max <= 1e-5);
+    }
+
     #[test]
     fn phase_weights_reorder_channels_and_reverse_taps() {
         let weight: Vec<u8> = (0u32..64).flat_map(u32::to_le_bytes).collect();

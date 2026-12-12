@@ -320,3 +320,9 @@ Darkroom derives and caches a faster CoreML graph from the SHA-256-verified GraX
 - With `keep_stars = 50`, the stack now kept four of eight synthetic frames with 370 to 680 stars. It previously kept all eight because the count stopped at 200. With rejection disabled, the stacked pixels matched the old result exactly. Registration still uses up to 200 stars.
 - Same-size replacements of raw calibration frames and changes to a flat's bias now invalidate generated masters. In a synthetic replacement test, the master dark level changed from 0.01 to 0.02 instead of staying at 0.01. The stack tracks secondary temperature-matched darks and distinguishes identical filenames in different folders. A frame without a temperature uses the selected master's full path.
 - Switching CPU mode now invalidates the stack and background extraction records. A failed source read stops GPU stacking or deconvolution without repeating work on another backend.
+
+## Stack validation and memory limits
+
+Stack algorithm 4 validates Bayer phases and rejects nonfinite pixels before half-precision packing. Negative green neighborhoods use ordered bounds on CPU and GPU. Minimum framing checks the common footprint even after large rotations. A centred 481 × 301 pair a quarter turn apart has about 301 × 301 pixels in common. The old fallback kept all 481 columns. On the synthetic pair the new crop was 299 × 301 after fitting the transform to detected stars. Mosaic drizzle now applies the same 64-pixel edge weighting as regular mosaics. This can change the edges of overlapping panels.
+
+The M31 and M42 reference stacks were byte-identical to the previous algorithm, with zero changed pixels. The [memory comparison](performance.md#sizing-the-frame-cache-to-the-machine) used the default Metal ring. Existing version 3 stack records cause one restack. Reconnect the original drives for that run.

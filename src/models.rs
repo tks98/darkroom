@@ -22,6 +22,9 @@ pub const DENOISE_VERSION: &str = "3.0.2";
 pub const DENOISE_BYTES: u64 = 477_703_971;
 pub const DENOISE_SHA256: &str = "e61c880e7fb955917e91141660e66801c9de5c4f3d9946dc449e5a7dd7346563";
 
+#[cfg(any(all(target_os = "macos", not(feature = "cuda")), test))]
+pub(crate) const DERIVED_SHA256: &str =
+    "1df0c9804dca8b358d41691a95e59648075fe77d953d3d0d5f5ee2963f512e9b";
 pub const DECONV_VERSION: &str = "1.0.1";
 pub const DECONV_BYTES: u64 = 279_252_211;
 pub const DECONV_SHA256: &str = "36b88b422cf98521a27187bc230a5b9bb3565100f66c967911f7f5602bbe7198";
@@ -287,8 +290,6 @@ pub fn fetch_deconv_model<F: FnMut(&str)>(log: F) -> Result<PathBuf> {
 /// corrupted or substituted cache entry cannot reach ONNX Runtime.
 #[cfg(all(target_os = "macos", not(feature = "cuda")))]
 pub(crate) fn cache_deconv_upsampling(upstream: &Path) -> Result<(PathBuf, bool)> {
-    const DERIVED_SHA256: &str =
-        "1df0c9804dca8b358d41691a95e59648075fe77d953d3d0d5f5ee2963f512e9b";
     let dir = crate::paths::models_dir()
         .join("deconvolution-object-ai-models")
         .join(DECONV_VERSION);

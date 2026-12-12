@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
 use chrono::NaiveDate;
 use rayon::prelude::*;
@@ -267,11 +266,19 @@ pub fn stack_master_frames(
         )));
     }
     let ref_hdr = first.header.clone();
+    if let Some(bias) = &bias_data {
+        if bias.len() != npix {
+            return Err(StageError::new("master bias size does not match the calibration frames"));
+        }
+    }
 
     let mut frames: Vec<Vec<f32>> = files
         .par_iter()
         .map(|p| -> Result<Vec<f32>> {
             let mut img = read_fits(p)?;
+            if let Some(pattern) = ref_hdr.get_str("BAYERPAT").and_then(BayerPattern::parse) {
+                pattern.check_header(&img.header, p)?;
+            }
             if img.header.width != w || img.header.height != h || img.header.channels != 1 {
                 return Err(StageError::new(format!(
                     "{}: calibration frame dimensions {}x{}x{} do not match {}x{}x1",
@@ -384,31 +391,12 @@ pub fn stack_master_frames(
 }
 
 pub(crate) fn hash_frame_identity(h: &mut Sha1, path: &Path, name: &Path) -> Result<()> {
-    let metadata = fs::metadata(path)
-        .map_err(|e| StageError::new(format!("cannot inspect {}: {e}", path.display())))?;
+    // Calibration inputs are few compared to lights. Content survives a remount,
+    // and also detects a replacement whose timestamps were preserved.
     let name = name.as_os_str().as_encoded_bytes();
     h.update((name.len() as u64).to_le_bytes());
     h.update(name);
-    h.update(metadata.len().to_le_bytes());
-    let mtime = metadata.modified()?.duration_since(UNIX_EPOCH);
-    h.update([u8::from(mtime.is_ok())]);
-    let elapsed = mtime.unwrap_or_else(|e| e.duration());
-    h.update(elapsed.as_nanos().to_le_bytes());
-
-    // On Unix, ctime also catches in-place writes when a copy restores the old mtime.
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        h.update(metadata.dev().to_le_bytes());
-        h.update(metadata.ino().to_le_bytes());
-        h.update(metadata.ctime().to_le_bytes());
-        h.update(metadata.ctime_nsec().to_le_bytes());
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::MetadataExt;
-        h.update(metadata.creation_time().to_le_bytes());
-    }
+    h.update(crate::models::sha256_file(path)?.as_bytes());
     Ok(())
 }
 
@@ -456,6 +444,12 @@ fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
     let p = master_record_path(work, kind).ok()?;
     let text = fs::read_to_string(p).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let out = master_path(work, kind);
+    if let Some(expected) = v.get("output_sha256").and_then(|v| v.as_str()) {
+        if crate::models::sha256_file(&out).ok()? != expected {
+            return None;
+        }
+    }
     v.get("params").cloned()
 }
 
@@ -463,6 +457,7 @@ fn write_master_record(work: &Path, kind: &str, params: &serde_json::Value) -> R
     let p = master_record_path(work, kind)?;
     let rec = serde_json::json!({
         "stage": format!("master_{kind}"),
+        "output_sha256": crate::models::sha256_file(&master_path(work, kind))?,
         "darkroom": env!("CARGO_PKG_VERSION"),
         "params": params,
     });
@@ -580,6 +575,18 @@ pub fn prepare<F: FnMut(&str)>(
             )));
         };
         let out = master_path(w, kind);
+        let dest = resolve_path(&out);
+        if dest.starts_with(src) || sources.values().any(|other| other == &dest)
+            || out.is_symlink() || masters_dir(w).is_symlink()
+        {
+            return Err(StageError::new(format!("unsafe master destination: {}", out.display())));
+        }
+        let record = read_master_record(w, kind);
+        if out.exists() && record.is_none() {
+            return Err(StageError::new(format!(
+                "{} is untracked or changed outside darkroom. Move it aside before rebuilding", out.display()
+            )));
+        }
         let flat_bias = if kind == "flats" {
             masters.get("bias").map(PathBuf::as_path)
         } else {
@@ -593,7 +600,7 @@ pub fn prepare<F: FnMut(&str)>(
         };
         let up_to_date = !force
             && out.is_file()
-            && params.as_ref().is_some_and(|p| read_master_record(w, kind).as_ref() == Some(p));
+            && params.as_ref().is_some_and(|p| record.as_ref() == Some(p));
         if up_to_date {
             log(&format!(
                 "{kind}: {} is up to date ({} frames from {})",
@@ -738,7 +745,7 @@ unsafe fn pack_cfa_f16_f16c(src: &[f32], dst: &mut [u16]) {
 /// `f32_to_f16` on every value of `src` into `dst` (same length), with the CPU's
 /// conversion instruction when it has one.
 pub fn pack_cfa_f16_into(src: &[f32], dst: &mut [u16]) {
-    debug_assert_eq!(src.len(), dst.len());
+    assert_eq!(src.len(), dst.len(), "CFA packing requires equal slice lengths");
     #[cfg(target_arch = "aarch64")]
     {
         if std::arch::is_aarch64_feature_detected!("fp16") {
@@ -775,7 +782,26 @@ pub enum BayerPattern {
     Bggr = 3,
 }
 
+pub(crate) fn check_calibrated(data: &[f32], path: &Path) -> Result<()> {
+    // A reduction allows vectorization in the fused block pass.
+    if data.iter().fold(0u32, |bits, v| bits.max(v.to_bits() & 0x7fff_ffff)) >= f32::INFINITY.to_bits() {
+        return Err(StageError::new(format!("{}: non-finite calibrated pixels", path.display())));
+    }
+    Ok(())
+}
+
 impl BayerPattern {
+    pub fn check_header(self, header: &crate::fits::FitsHeader, path: &Path) -> Result<()> {
+        if let Some(tag) = header.get_str("BAYERPAT").filter(|tag| !tag.trim().is_empty()) {
+            if Self::parse(tag) != Some(self) {
+                return Err(StageError::new(format!(
+                    "{}: BAYERPAT {tag} does not match {self:?}", path.display()
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_uppercase().as_str() {
             "RGGB" => Some(Self::Rggb),
@@ -875,7 +901,7 @@ pub fn debayer_rcd_rows_f16(
             let g = (wv * g_v + wh * g_h) / (wv + wh);
             let g_min = n1.min(s1).min(w1.min(e1));
             let g_max = n1.max(s1).max(w1.max(e1));
-            green[dy * w + x] = g.clamp(g_min * 0.5, (g_max * 1.5).max(g_max + 1e-5));
+            green[dy * w + x] = g.clamp(g_min.min(g_min * 0.5), (g_max * 1.5).max(g_max + 1e-5));
         }
     }
 

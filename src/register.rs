@@ -575,10 +575,58 @@ pub struct Canvas {
     pub height: usize,
 }
 
-pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Framing) -> Canvas {
+// Large rotations can exchange the left/right or top/bottom corners. Intersect
+// the projected quadrilaterals one scanline at a time, then find the largest
+// rectangle whose rows all lie inside those intervals.
+fn common_rectangle(w: usize, h: usize, regs: &[&Registration]) -> Option<Canvas> {
+    let mut rows = vec![(0.0f64, (w - 1) as f64); h];
+    for reg in regs {
+        let (x, y) = ((w - 1) as f64, (h - 1) as f64);
+        let map = reg.src_to_ref;
+        let points = [map.apply(0., 0.)?, map.apply(x, 0.)?, map.apply(x, y)?, map.apply(0., y)?];
+        for (iy, (left, right)) in rows.iter_mut().enumerate() {
+            let mut lo = f64::INFINITY;
+            let mut hi = f64::NEG_INFINITY;
+            for i in 0..4 {
+                let (x0, y0) = points[i];
+                let (x1, y1) = points[(i + 1) % 4];
+                if y0 == y1 { continue; }
+                let t = (iy as f64 - y0) / (y1 - y0);
+                if (0.0..=1.0).contains(&t) {
+                    let x = x0 + t * (x1 - x0);
+                    lo = lo.min(x);
+                    hi = hi.max(x);
+                }
+            }
+            *left = left.max(lo.ceil());
+            *right = right.min(hi.floor());
+        }
+    }
+    let mut area = 0;
+    let mut best = None;
+    for (y, &(mut left, mut right)) in rows.iter().enumerate() {
+        for (dy, &(l, r)) in rows[y..].iter().enumerate() {
+            left = left.max(l);
+            right = right.min(r);
+            if left > right { break; }
+            let width = (right - left + 1.) as usize;
+            if width * (dy + 1) > area {
+                area = width * (dy + 1);
+                best = Some(Canvas { ox: left as i32, oy: y as i32, width, height: dy + 1 });
+            }
+        }
+    }
+    best
+}
+
+pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Framing) -> crate::error::Result<Canvas> {
+    use crate::error::StageError;
+    if w == 0 || h == 0 || w > i32::MAX as usize || h > i32::MAX as usize {
+        return Err(StageError::new("invalid canvas dimensions"));
+    }
     let wf = (w - 1) as f64;
     let hf = (h - 1) as f64;
-    match framing {
+    Ok(match framing {
         // As Siril: the reference frame's size, centred on the mean centre of all frames, so a
         // session that drifted keeps the area most frames cover instead of the reference's.
         Framing::Cog => {
@@ -591,7 +639,7 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
                 }
             }
             if n == 0 {
-                return Canvas { ox: 0, oy: 0, width: w, height: h };
+                return Ok(Canvas { ox: 0, oy: 0, width: w, height: h });
             }
             Canvas {
                 ox: (sx / n as f64 - wf / 2.0).round() as i32,
@@ -626,7 +674,13 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
             let y0 = min_y.ceil().max(0.0) as i32;
             let x1 = max_x.floor().min(wf) as i32;
             let y1 = max_y.floor().min(hf) as i32;
-            if x1 > x0 + 8 && y1 > y0 + 8 {
+            let covered = |reg: &&Registration| {
+                [(x0,y0), (x0,y1), (x1,y0), (x1,y1)].iter().all(|&(x,y)| {
+                    reg.ref_to_src.apply(x as f64, y as f64)
+                        .is_some_and(|(u,v)| (0.0..=wf).contains(&u) && (0.0..=hf).contains(&v))
+                })
+            };
+            if x1 >= x0 && y1 >= y0 && regs.iter().all(covered) {
                 Canvas {
                     ox: x0,
                     oy: y0,
@@ -634,7 +688,9 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
                     height: (y1 - y0 + 1) as usize,
                 }
             } else {
-                Canvas { ox: 0, oy: 0, width: w, height: h }
+                common_rectangle(w, h, regs).ok_or_else(|| StageError::new(
+                    "no common area across registered frames, use cog or max framing"
+                ))?
             }
         }
         Framing::Max => {
@@ -653,7 +709,14 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
                 }
             }
             if !min_x.is_finite() {
-                return Canvas { ox: 0, oy: 0, width: w, height: h };
+                return Ok(Canvas { ox: 0, oy: 0, width: w, height: h });
+            }
+            if min_x < i32::MIN as f64 || min_y < i32::MIN as f64
+                || max_x > i32::MAX as f64 || max_y > i32::MAX as f64
+                || max_x.ceil() - min_x.floor() >= i32::MAX as f64
+                || max_y.ceil() - min_y.floor() >= i32::MAX as f64
+            {
+                return Err(StageError::new("registered mosaic dimensions overflow"));
             }
             let x0 = min_x.floor() as i32;
             let y0 = min_y.floor() as i32;
@@ -666,7 +729,7 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
                 height: (y1 - y0 + 1).max(1) as usize,
             }
         }
-    }
+    })
 }
 
 pub fn filter_frames(
@@ -784,11 +847,22 @@ mod tests {
     }
 
     #[test]
+    fn min_framing_handles_quarter_turn_and_disjoint_frames() {
+        let a = shifted(0., 0.);
+        let h = Homography { m: [0., -1., 2999., 1., 0., 840., 0., 0., 1.] };
+        let b = Registration { src_to_ref: h, ref_to_src: h.invert().unwrap(), ..a.clone() };
+        let c = compute_canvas(2160, 3840, &[&a, &b], Framing::Min).unwrap();
+        assert_eq!((c.ox, c.oy, c.width, c.height), (0, 840, 2160, 2160));
+        assert!(compute_canvas(300, 200, &[&a, &shifted(500., 0.)], Framing::Min).is_err());
+        assert!(compute_canvas(300, 200, &[&a, &shifted(3e9, 0.)], Framing::Max).is_err());
+    }
+
+    #[test]
     fn cog_framing_follows_the_mean_frame_centre() {
         // reference at 0, two frames drifted 30 px right and 12 px down
         let regs = [shifted(0.0, 0.0), shifted(30.0, 12.0), shifted(30.0, 12.0)];
         let refs: Vec<&Registration> = regs.iter().collect();
-        let c = compute_canvas(400, 300, &refs, Framing::Cog);
+        let c = compute_canvas(400, 300, &refs, Framing::Cog).unwrap();
         assert_eq!((c.ox, c.oy, c.width, c.height), (20, 8, 400, 300));
     }
 }

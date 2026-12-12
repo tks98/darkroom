@@ -54,7 +54,7 @@ that you can look at images. If you cannot look at images, do these steps:
      remove subs.
 4. Never write inside the folder that holds the user's raw subs. Never delete
    or move the raw subs. Work in a separate work directory on a disk with
-   space. Stacking caches calibrated frames in RAM, up to 16 GB
+   space. Stacking budgets one quarter of RAM for calibrated frames, capped at 16 GB
    (`DARKROOM_STACK_RAM_GB`). When the frames do not fit, it retains some and
    rereads the uncached subs. The optional `DARKROOM_STACK_OVERFLOW=tempfile`
    mode needs space next to the output.

@@ -237,6 +237,9 @@ fn raw_dark_replacement_and_force_rebuild_master() {
         "unchanged run did not skip:\n{log}"
     );
 
+    // Rewriting identical raw pixels changes file metadata only.
+    write_calibration(&raw, 0.02, 20.0);
+    assert!(run_stack(&work, &options).contains("stack: up to date, skipped"));
     let forced_options = [&options[..], &["--force"]].concat();
     let log = run_stack(&work, &forced_options);
     assert!(
@@ -255,6 +258,12 @@ fn raw_dark_replacement_and_force_rebuild_master() {
         log.contains("stack: up to date, skipped"),
         "unchanged offline run did not skip:\n{log}"
     );
+    fs::rename(root.join("disconnected"), &raws).unwrap();
+    write_calibration(&master, 0.03, 20.0);
+    let (ok, log) = darkroom(&["run", "--work", work.to_str().unwrap(), "--to", "stack", "--cpu",
+        "--subs", subs.to_str().unwrap(), "--dark", raws.to_str().unwrap()]);
+    assert!(!ok && log.contains("changed outside"), "{log}");
+    assert_eq!(read_fits(&master).unwrap().data[0], 0.03);
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -366,5 +375,103 @@ fn secondary_temperature_master_is_a_stack_dependency() {
         log.contains("stack: up to date, skipped"),
         "unchanged masters did not skip:\n{log}"
     );
+    fs::rename(&library, root.join("disconnected")).unwrap();
+    assert!(run_stack(&work, &options).contains("verified saved stack"));
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn output_aliases_cannot_replace_inputs_or_default_results() {
+    let root = tmp_dir("outputs");
+    let work = root.join("work");
+    let subs = work.join("subs");
+    write_lights(&subs, [20.0; N_SUBS]);
+    let raw = subs.join("Light_000.fit");
+    let master = work.join("user.fit");
+    write_calibration(&master, 0.01, 20.0);
+    let saved = fs::read(&raw).unwrap();
+    let saved_master = fs::read(&master).unwrap();
+    let (w, s) = (work.to_str().unwrap(), subs.to_str().unwrap());
+    for out in ["subs/Light_000", "user", "./stack", "STACK", "spcc", "../other"] {
+        let (ok, log) = darkroom(&["stack", "--work", w, "--subs", s, "--dark",
+            master.to_str().unwrap(), "--cpu", "--out", out]);
+        assert!(!ok && (log.contains("--out") || log.contains("overwrite")), "{out}: {log}");
+    }
+    assert_eq!(fs::read(&raw).unwrap(), saved);
+    assert_eq!(fs::read(&master).unwrap(), saved_master);
+    let (ok, log) = darkroom(&["stack", "--work", s, "--subs", s, "--no-dark"]);
+    assert!(!ok && log.contains("outside"), "{log}");
+    let (ok, log) = darkroom(&["finish", "--work", w, "--out", "stretched"]);
+    assert!(!ok && log.contains("--out"), "{log}");
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn offline_stack_requires_same_request_and_verified_output() {
+    let root = tmp_dir("offline");
+    let work = root.join("work");
+    let subs = root.join("subs");
+    write_lights(&subs, [20.0; N_SUBS]);
+    let (w, s) = (work.to_str().unwrap(), subs.to_str().unwrap());
+    let args = ["--subs", s, "--no-dark"];
+    run_stack(&work, &args);
+    fs::rename(&subs, root.join("offline")).unwrap();
+    assert!(run_stack(&work, &args).contains("verified saved stack"));
+    let base = ["run", "--to", "stack", "--cpu", "--work", w, "--subs", s, "--no-dark"];
+    for extra in [&["--framing", "max"][..], &["--force"][..]] {
+        // Restore the record after a forced attempt invalidates it.
+        let path = work.join("logs/stack.params.json");
+        let rec = fs::read(&path).unwrap();
+        assert!(!darkroom(&[base.as_slice(), extra].concat()).0);
+        fs::write(path, rec).unwrap();
+    }
+    fs::write(work.join("stack.fit"), b"truncated").unwrap();
+    assert!(!darkroom(&base).0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn mixed_bayer_and_nonfinite_light_are_errors() {
+    let root = tmp_dir("bad_pixels");
+    let work = root.join("work");
+    let subs = root.join("subs");
+    write_lights(&subs, [20.0; N_SUBS]);
+    let f = subs.join("Light_007.fit");
+    let img = read_fits(&f).unwrap();
+    let mut header = img.header;
+    header.set_str("BAYERPAT", "BGGR");
+    write_mono_f32_fits(&f, W, H, &img.data, Some(&header), None, &[]).unwrap();
+    let args = ["stack", "--work", work.to_str().unwrap(), "--subs", subs.to_str().unwrap(),
+        "--cpu", "--no-dark"];
+    let (ok, log) = darkroom(&args);
+    assert!(!ok && log.contains("BAYERPAT"), "{log}");
+    header.set_str("BAYERPAT", "RGGB");
+    write_mono_f32_fits(&f, W, H, &img.data, Some(&header), None, &[]).unwrap();
+    let mut bytes = fs::read(&f).unwrap();
+    let i = header.data_offset as usize + (W * 60 + 60) * 4;
+    bytes[i..i + 4].copy_from_slice(&f32::NAN.to_be_bytes());
+    fs::write(&f, bytes).unwrap();
+    let (ok, log) = darkroom(&args);
+    assert!(!ok && log.contains("non-finite") && log.contains("Light_007"), "{log}");
+    assert!(!work.join("stack.fit").exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+#[cfg(unix)]
+fn light_replacement_with_restored_mtime_invalidates_stack() {
+    let root = tmp_dir("light_mtime");
+    let work = root.join("work");
+    let subs = root.join("subs");
+    write_lights(&subs, [20.0; N_SUBS]);
+    let args = ["--subs", subs.to_str().unwrap(), "--no-dark"];
+    run_stack(&work, &args);
+    let raw = subs.join("Light_007.fit");
+    let modified = fs::metadata(&raw).unwrap().modified().unwrap();
+    fs::copy(subs.join("Light_006.fit"), &raw).unwrap();
+    File::options().write(true).open(&raw).unwrap()
+        .set_times(FileTimes::new().set_modified(modified)).unwrap();
+    assert!(run_stack(&work, &args).contains("== stack done"));
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    fs::remove_dir_all(root).unwrap();
 }

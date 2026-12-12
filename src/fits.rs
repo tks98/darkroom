@@ -249,6 +249,9 @@ pub fn read_fits_raw(path: &Path, raw: &mut Vec<u8>) -> Result<FitsHeader> {
             header.naxis
         )));
     }
+    if !matches!(header.bitpix, 8 | 16 | -32 | -64) || header.channels == 0 {
+        return Err(StageError::new(format!("{}: unsupported BITPIX {} or zero channels", path.display(), header.bitpix)));
+    }
     let npix = header
         .width
         .checked_mul(header.height)
@@ -260,7 +263,7 @@ pub fn read_fits_raw(path: &Path, raw: &mut Vec<u8>) -> Result<FitsHeader> {
         .ok_or_else(|| StageError::new(format!("{}: byte count overflow", path.display())))?;
     // A damaged header must not make us allocate more than the file can hold
     if let Ok(meta) = std::fs::metadata(path) {
-        if (total_bytes as u64) > meta.len() {
+        if (total_bytes as u64) > meta.len().saturating_sub(header.data_offset) {
             return Err(StageError::new(format!(
                 "{}: header says {total_bytes} bytes of pixels but the file has {} bytes (truncated or damaged)",
                 path.display(),
@@ -372,6 +375,12 @@ pub fn decode_pixels(
                 path.display()
             )));
         }
+    }
+    // Standard unsigned integer camera data is finite by construction.
+    if (bitpix < 0 || bscale != 1.0 || !matches!(bzero, 0.0 | 32768.0))
+        && out.iter().any(|v| !v.is_finite())
+    {
+        return Err(StageError::new(format!("{}: non-finite FITS pixels", path.display())));
     }
     Ok(())
 }
