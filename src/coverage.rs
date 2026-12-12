@@ -14,8 +14,7 @@ impl CoveragePlan {
         if regs.is_empty() {
             return Self { strict: None, wider: None };
         }
-        let strict = common_rectangle(w, h, regs)
-            .filter(|&c| regs.iter().all(|r| covers(r, c, w, h)));
+        let strict = verified_rectangle(w, h, regs);
         Self { strict, wider: wider(w, h, regs, strict) }
     }
 
@@ -24,6 +23,31 @@ impl CoveragePlan {
             StageError::new("no rectangle meets the coverage requirement, use cog or max framing")
         })
     }
+}
+
+// Forward projection and the inverse warp can disagree by a few ulps
+// at an integer sensor boundary. Never round an out-of-bounds sample in.
+// If needed, try trimming one pixel from each affected edge and keep the
+// largest rectangle whose corners pass the original, exact inverse test.
+fn verified_rectangle(w: usize, h: usize, regs: &[&Registration]) -> Option<Canvas> {
+    let c = common_rectangle(w, h, regs)?;
+    let valid = |c| regs.iter().all(|r| covers(r, c, w, h));
+    if valid(c) { return Some(c); }
+    let mut best = None;
+    for mask in 1usize..16 {
+        let (left, right, top, bottom) = (mask & 1, (mask >> 1) & 1, (mask >> 2) & 1, mask >> 3);
+        if left + right >= c.width || top + bottom >= c.height { continue; }
+        let inner = Canvas {
+            ox: c.ox + left as i32,
+            oy: c.oy + top as i32,
+            width: c.width - left - right,
+            height: c.height - top - bottom,
+        };
+        if best.is_none_or(|prev| area(inner) > area(prev)) && valid(inner) {
+            best = Some(inner);
+        }
+    }
+    best
 }
 
 pub(crate) fn area(c: Canvas) -> u64 {
@@ -111,7 +135,7 @@ fn wider(
     if best.omitted.is_empty() { return None; }
     let remaining: Vec<_> = regs.iter().enumerate()
         .filter_map(|(i, &r)| (!best.omitted.contains(&i)).then_some(r)).collect();
-    let c = common_rectangle(w, h, &remaining)?;
+    let c = verified_rectangle(w, h, &remaining)?;
     if strict.is_some_and(|s| area(c) <= area(s)) { return None; }
     // A frame that constrained the conservative crop may still cover the refined one.
     let omitted: Vec<_> = regs.iter().enumerate()
@@ -120,4 +144,25 @@ fn wider(
         return None;
     }
     Some((c, omitted))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::register::Homography;
+
+    #[test]
+    fn inverse_roundoff_at_one_edge_preserves_the_rest_of_the_crop() {
+        let mut r = Registration {
+            src_to_ref: Homography::identity(), ref_to_src: Homography::identity(),
+            inliers: 30, rms_px: 0.0,
+        };
+        // Simulate forward projection landing on x=0 but inverse mapping just outside.
+        r.ref_to_src.m[2] = -1e-14;
+        let c = CoveragePlan::new(320, 240, &[&r]).canvas().unwrap();
+        assert_eq!((c.ox, c.oy, c.width, c.height), (1, 0, 319, 240));
+        assert!(covers(&r, c, 320, 240));
+        r.ref_to_src.m[2] = -2.;
+        assert!(CoveragePlan::new(320, 240, &[&r]).canvas().is_err());
+    }
 }
