@@ -152,6 +152,19 @@ In a separate Metal check the coverage stacks retained 1,178 frames on M31 and 7
 
 After aligning by canvas offset, every M31 sample in the common field was identical. M42's extra sky changed the minimum used for global scaling. On a 0–1 scale the largest difference was 0.0000195. After fitting one scale and offset across all channels the largest residual was 0.0000000631.
 
+### Coverage and rejection maps
+
+On 12 December 2026 I compared the merged framing change (`08f2dff`) with [diagnostic maps](tuning.md#coverage-and-rejection-maps) off and on. These are medians of three release runs per case on the 32 GiB M1 Max with the default Metal upload ring, `min` framing and the same inputs. Run order varied. Time covers the full stack stage, including writing the files. Memory is peak process footprint from `/usr/bin/time -l` in decimal MB.
+
+| Target | Merged main | Maps off | Maps on | Peak MB, main / off / on | Extra FITS on disk |
+|---|---:|---:|---:|---:|---:|
+| M31, 1,178 of 1,467 | 15.5 s | 15.5 s | 15.3 s | 8,854 / 8,855 / 8,872 | 278 MB |
+| M42, 703 of 816 | 8.5 s | 8.3 s | 8.7 s | 8,986 / 9,001 / 9,029 | 250 MB |
+
+Timing ranges overlapped for each target. Enabling maps raised median peak footprint by 17 MB on M31 and 28 MB on M42. The GPU counts rejections in the final clipping loop. The writer streams strips into four planar FITS files. With maps off the GPU has no diagnostic buffer or readback.
+
+All 18 `stack.fit` files matched their respective merged baselines byte for byte. The four maps also matched across repeats and on an additional M42 run with staged uploads. Every colour sample in the default crops accounted for all selected frames when adding accepted, low and high counts. With `--framing coverage` on M42, 700 frames covered the whole crop and the other three overlapped different areas. Each pixel received 701 to 703 frames before clipping.
+
 ### AI models
 
 A strength-only M42 denoise rerun took 1.68 s using the saved prediction and 9.22 s with fresh CoreML inference. The target and sky FITS files were byte-identical.

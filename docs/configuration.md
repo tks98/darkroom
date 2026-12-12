@@ -65,6 +65,8 @@ The stack record identifies the selected calibration inputs by path and content.
 
 `framing` decides what to do with the edges when the frames do not line up exactly. See [tuning](tuning.md#framing).
 
+`darkroom stack --work DIR --maps` saves [coverage and rejection maps](tuning.md#coverage-and-rejection-maps) alongside the stack. This command flag leaves saved settings and the stack cache key unchanged.
+
 For a single field at 1×, `darkroom stack --report-only` previews the selection and crop. `--report` includes the same report while stacking. Both take `--work DIR` and optionally `--report-frames` for per-sub details. These [command flags](tuning.md#preview-the-crop-and-frame-selection) leave saved settings and the stack cache key unchanged.
 
 `drizzle = 2` makes an image with twice the width and height, so every later stage works on four times the pixels. Settings in pixels keep their numbers, so they cover half the sky that they did. Double `[finish] crop` when it is in pixels (`"x,y,w,h"`), `crop_center` and `sharpen_radius`. A crop given as a shape (`"2:3"`) needs no change. `color` reads the drizzle factor from the stack and halves the pixel size for the plate solve by itself.

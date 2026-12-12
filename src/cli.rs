@@ -109,6 +109,9 @@ pub(crate) enum Cmd {
         /// Include one line per exposure in the report
         #[arg(long, requires = "stack_report")]
         report_frames: bool,
+        /// Save RGB coverage, low/high rejection and effective frame counts on the full canvas
+        #[arg(long, conflicts_with = "report_only")]
+        maps: bool,
         #[arg(long, default_value = "stack")]
         out: String,
     },
@@ -537,7 +540,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         Cmd::Stack {
             work, config, subs, dark, dark_library, no_dark, bias, flats, framing,
             keep_fwhm, keep_round, keep_bkg, keep_stars, mosaic, no_mosaic, mosaic_crop,
-            drizzle, pixfrac, cpu, out, report, report_only, report_frames,
+            drizzle, pixfrac, cpu, out, report, report_only, report_frames, maps,
         } => {
             pipeline::validate_stem(&out, "stack")?;
             let mut ov = HashMap::new();
@@ -571,7 +574,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             let table = build_stack_table(&s, Some(&work), false)?;
             let options = report.then_some(crate::stack_report::Report { only: false, frames: report_frames });
             run_single_stage(&work, "stack", &s, Some(&table), out == "stack", || {
-                pipeline::stack_with_report(&work, &table, &out, options)
+                pipeline::stack_with_report(&work, &table, &out, options, maps)
             })
         }
         Cmd::Bge { work, config, smoothing, cpu } => {

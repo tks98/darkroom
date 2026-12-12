@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use crate::error::{Result, StageError};
 use crate::paths::temp_beside;
 
-const BLOCK: usize = 2880;
+pub(crate) const BLOCK: usize = 2880;
 const CARD: usize = 80;
 
 #[derive(Debug, Clone, Default)]
@@ -472,7 +472,7 @@ const SAFE_NUM_KEYS: &[&str] = &[
     "CROTA2", "PLTSOLVD",
 ];
 
-fn build_header_bytes(
+pub(crate) fn build_header_bytes(
     width: usize,
     height: usize,
     channels: usize,
