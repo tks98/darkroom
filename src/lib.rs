@@ -36,6 +36,7 @@ pub mod plan;
 pub mod profile;
 pub mod register;
 pub mod stack;
+mod stack_report;
 pub mod star_reduce;
 pub mod starnet;
 pub mod stars;

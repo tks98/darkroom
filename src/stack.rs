@@ -14,7 +14,7 @@ use crate::error::{Result, StageError};
 use crate::fits::{decode_pixels, read_fits, read_fits_raw, write_rgb_f32_fits, FitsHeader};
 use crate::gpu::GpuStacker;
 use crate::register::{
-    choose_reference, compute_canvas, compute_wfwhm, filter_frames, register_frame,
+    choose_reference, compute_canvas, compute_wfwhm, select_frames, register_frame,
     register_frame_with_seed, Canvas, Framing, Homography, RefIndex, Registration,
 };
 use crate::stars::{
@@ -587,7 +587,27 @@ fn fallback_dark_index(dark: Option<&Path>, candidates: &[(f64, PathBuf)]) -> us
         .unwrap_or(0)
 }
 
-pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackSummary> {
+pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, log: F) -> Result<StackSummary> {
+    run_stack_mode(cfg, None, log)?.ok_or_else(|| StageError::new("missing stack result"))
+}
+
+struct MeasuredFrame {
+    metrics: FrameMetrics,
+    packed: Option<Vec<u16>>,
+    source: FitsFrameSource,
+    exposure: Option<f64>,
+}
+
+pub(crate) fn frame_weight(m: &FrameMetrics) -> f32 {
+    (1.0 / m.wfwhm.max(0.5).powi(2)) as f32
+}
+
+pub(crate) fn run_stack_mode(
+    cfg: &StackConfig,
+    report: Option<crate::stack_report::Report>,
+    mut log: impl FnMut(&str),
+) -> Result<Option<StackSummary>> {
+    let preview = report.is_some_and(|r| r.only);
     let t_total = Instant::now();
     if cfg.subs.is_empty() {
         return Err(StageError::new("no subs provided"));
@@ -699,9 +719,11 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     // pass reads and calibrates the kept subs again (see [`Overflow`]).
     let per_frame_bytes = w * h * 2;
     let total_cfa_bytes = per_frame_bytes.saturating_mul(cfg.subs.len());
-    let cache_in_ram = total_cfa_bytes <= cfg.ram_budget_bytes;
+    let cache_in_ram = !preview && total_cfa_bytes <= cfg.ram_budget_bytes;
     // Leave room for row read-ahead and GPU staging when the full session cannot fit.
-    let ram_slots = if cache_in_ram {
+    let ram_slots = if preview {
+        0
+    } else if cache_in_ram {
         cfg.subs.len()
     } else if cfg.overflow == Overflow::ReadSubs {
         (cfg.ram_budget_bytes / 2) / per_frame_bytes
@@ -713,7 +735,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         .parent()
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| PathBuf::from("."));
-    let disk_store = if !cache_in_ram && cfg.overflow == Overflow::TempFile {
+    let disk_store = if !preview && !cache_in_ram && cfg.overflow == Overflow::TempFile {
         Some(FrameStore::new(cfg.subs.len(), w, h, false, &cache_dir)?)
     } else {
         None
@@ -724,7 +746,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     // blocks of rows (`pass1_blocks`), which keeps the data in the CPU cache. DARKROOM_PASS1=whole
     // runs the same steps over the whole frame in turn, which gives the same numbers.
     let whole_frame = std::env::var("DARKROOM_PASS1").is_ok_and(|v| v.trim() == "whole");
-    let count_limit = if cfg.keep_stars < 100.0 {
+    let count_limit = if report.is_some() || cfg.keep_stars < 100.0 {
         QUALITY_STAR_LIMIT
     } else {
         REGISTRATION_STAR_LIMIT
@@ -734,7 +756,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                        data_buf: &mut Vec<f32>,
                        lum_buf: &mut Vec<f32>,
                        want_packed: bool|
-     -> Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)> {
+     -> Result<MeasuredFrame> {
         let hdr = crate::profile::time(&crate::profile::P1_READ, || read_fits_raw(path, raw_buf))?;
         if hdr.width != w || hdr.height != h || hdr.channels != 1 {
             return Err(StageError::new(format!(
@@ -750,6 +772,8 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         if cfg.bayer_override.is_none() {
             bayer.check_header(&hdr, path)?;
         }
+        let exposure = report.and_then(|_| crate::darks::exposure_of(&hdr))
+            .filter(|s| s.is_finite() && *s > 0.0);
         let c_idx = pick_calib_idx(&hdr);
         let src = FitsFrameSource {
             path: path.clone(),
@@ -769,7 +793,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 analyze_cfa_with_count(data_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, count_limit, lum_buf)
             });
             let packed = if want_packed { Some(crate::profile::time(&crate::profile::P1_PACK, || pack_cfa_f16(data_buf))) } else { None };
-            return Ok((m, packed, src));
+            return Ok(MeasuredFrame { metrics: m, packed, source: src, exposure });
         }
         let mut packed = if want_packed { Some(vec![0u16; w * h]) } else { None };
         let (med, mad) = crate::profile::time(&crate::profile::P1_BLOCKS, || {
@@ -778,7 +802,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         let m = crate::profile::time(&crate::profile::P1_STARS, || {
             analyze_lum_with_count(lum_buf, w / 2, h / 2, med, mad, REGISTRATION_STAR_LIMIT, count_limit)
         });
-        Ok((m, packed, src))
+        Ok(MeasuredFrame { metrics: m, packed, source: src, exposure })
     };
 
     // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM).
@@ -787,7 +811,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     // When spilling to a TempFile, funnel writes through one dedicated I/O thread (bounded
     // queue of 16 frames) so Rayon workers don't contend on filesystem extent locks.
     let t_p1 = Instant::now();
-    let pass1: Vec<Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)>> =
+    let pass1: Vec<Result<MeasuredFrame>> =
         if let Some(st) = disk_ref {
             let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u16>)>(16);
             std::thread::scope(|scope| {
@@ -797,19 +821,19 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     }
                     Ok(())
                 });
-                let res: Vec<Result<(FrameMetrics, Option<Vec<u16>>, FitsFrameSource)>> = cfg
+                let res: Vec<Result<MeasuredFrame>> = cfg
                     .subs
                     .par_iter()
                     .enumerate()
                     .map_init(
                         || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
                         |(raw_buf, data_buf, lum_buf), (slot, path)| {
-                            let (m, packed, src) = process_sub(path, raw_buf, data_buf, lum_buf, true)?;
-                            let packed = packed.expect("process_sub packs when asked");
+                            let mut frame = process_sub(path, raw_buf, data_buf, lum_buf, true)?;
+                            let packed = frame.packed.take().expect("process_sub packs when asked");
                             tx.send((slot, packed)).map_err(|_| {
                                 StageError::new("stack cache writer thread terminated unexpectedly")
                             })?;
-                            Ok((m, None, src))
+                            Ok(frame)
                         },
                     )
                     .collect();
@@ -835,19 +859,21 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 .collect()
         };
 
+    let exposures = report.map(|_| {
+        pass1.iter().map(|r| r.as_ref().ok().and_then(|m| m.exposure)).collect::<Vec<_>>()
+    });
     let mut metrics = Vec::with_capacity(cfg.subs.len());
     let mut store = if let Some(st) = disk_store {
         for res in pass1 {
-            let (m, _c, _src) = res?;
-            metrics.push(m);
+            metrics.push(res?.metrics);
         }
         st
     } else if cache_in_ram {
         let mut st = FrameStore::new(cfg.subs.len(), w, h, true, &cache_dir)?;
         for (slot, res) in pass1.into_iter().enumerate() {
-            let (m, c, _src) = res?;
-            metrics.push(m);
-            if let Some(c) = c {
+            let frame = res?;
+            metrics.push(frame.metrics);
+            if let Some(c) = frame.packed {
                 st.put(slot, c)?;
             }
         }
@@ -856,10 +882,10 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         let mut sources = Vec::with_capacity(cfg.subs.len());
         let mut packed = Vec::with_capacity(ram_slots);
         for (slot, res) in pass1.into_iter().enumerate() {
-            let (m, frame, src) = res?;
-            metrics.push(m);
-            sources.push(src);
-            if let Some(frame) = frame {
+            let measured = res?;
+            metrics.push(measured.metrics);
+            sources.push(measured.source);
+            if let Some(frame) = measured.packed {
                 packed.push((slot, frame));
             }
         }
@@ -874,7 +900,9 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     log(&format!(
         "pass 1 (read+calibrate+stars): {:.2}s ({})",
         pass1_secs,
-        if cache_in_ram {
+        if preview {
+            "preview, no frame cache".to_string()
+        } else if cache_in_ram {
             format!("cached {:.2} GB f16 CFA in RAM", total_cfa_bytes as f64 / 1e9)
         } else if cfg.overflow == Overflow::TempFile {
             format!(
@@ -1044,13 +1072,17 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         ));
     }
 
-    let kept_indices = filter_frames(
+    let mut cuts = report.map(|_| vec![[false; 4]; metrics.len()]);
+    let kept_indices = select_frames(
         &reg_indices,
         &metrics,
         cfg.keep_fwhm,
         cfg.keep_round,
         cfg.keep_bkg,
         cfg.keep_stars,
+        |i, failed| {
+            if let Some(cuts) = &mut cuts { cuts[i] = failed; }
+        },
     );
     if kept_indices.is_empty() {
         return Err(StageError::new(
@@ -1078,7 +1110,18 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         .iter()
         .map(|&i| regs[i].as_ref().unwrap())
         .collect();
-    let canvas = compute_canvas(w, h, &kept_regs, cfg.framing)?;
+    let canvas = compute_canvas(w, h, &kept_regs, cfg.framing);
+    if let (Some(options), Some(cuts), Some(exposures)) = (report, cuts, exposures) {
+        crate::stack_report::show(
+            options, cfg, w, h, &metrics, &regs, &kept_indices, &cuts, &exposures,
+            canvas.as_ref().ok().copied(), &mut log,
+        );
+        if preview {
+            log("Preview complete. No stack written.");
+            return Ok(None);
+        }
+    }
+    let canvas = canvas?;
     log(&format!(
         "canvas: {}x{} (offset {}, {}) framing {:?}",
         canvas.width, canvas.height, canvas.ox, canvas.oy, cfg.framing
@@ -1111,7 +1154,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         }
         scales.push(sc);
         offsets.push(of);
-        weights.push((1.0 / m.wfwhm.max(0.5).powi(2)) as f32);
+        weights.push(frame_weight(m));
     }
 
     // Keep only the selected frames (frees the RAM held by the others)
@@ -1344,7 +1387,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     )?;
 
     let total_secs = t_total.elapsed().as_secs_f64();
-    Ok(StackSummary {
+    Ok(Some(StackSummary {
         total_subs: cfg.subs.len(),
         registered: reg_indices.len(),
         stacked: kept_indices.len(),
@@ -1357,7 +1400,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         register_secs,
         stack_secs,
         total_secs,
-    })
+    }))
 }
 
 /// Rows of a sub that `pass1_blocks` handles at a time: 32 rows of a 3840-pixel frame, with

@@ -118,6 +118,8 @@ Look at each night's frames before you add them. `darkroom inspect` helps (see [
 
 Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dark first. On the two nights of M81 (261 subs) it took about 1 s. It flagged 70 subs as `bright-sky` and `few-stars`. They are the second session's subs, taken at the end of twilight. The FWHM and roundness are the numbers that `stack` uses for `keep_fwhm` and `keep_round`. `inspect` does not change what `stack` keeps. To leave subs out, move them out of the folder, or set `keep_*`.
 
+To see exactly which subs survive registration and the quality cuts, run `darkroom stack --work m42 --report-only` after `init`. Add `--report-frames` to see the reasons for each rejection. The [framing preview](tuning.md#preview-the-crop-and-frame-selection) also shows how much sky a few frames can cost you.
+
 ## Re-running
 
 **Upgrading from stack algorithm 3 or earlier** requires one restack. Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.

@@ -16,7 +16,7 @@ use crate::models::{ensure_spcc_db, fetch_bge_model, fetch_deconv_model, fetch_d
 use crate::pipeline::{
     self, build_stack_table, forget_params, record_params, run_init, run_pipeline,
     run_stage_bge, run_stage_color, run_stage_deconv, run_stage_denoise, run_stage_finish,
-    run_stage_stack, run_stage_starnet, run_stage_stretch, stage_params, InitArgs, FINAL_BASE,
+    run_stage_starnet, run_stage_stretch, stage_params, InitArgs, FINAL_BASE,
 };
 use crate::plan;
 use crate::star_reduce;
@@ -99,6 +99,15 @@ pub(crate) enum Cmd {
         pixfrac: Option<f64>,
         #[arg(long)]
         cpu: bool,
+        /// Show selection and framing alternatives while stacking (single field, 1x)
+        #[arg(long, group = "stack_report")]
+        report: bool,
+        /// Preview selection and framing without writing the stack, logs or saved settings
+        #[arg(long, group = "stack_report", conflicts_with = "out")]
+        report_only: bool,
+        /// Include one line per exposure in the report
+        #[arg(long, requires = "stack_report")]
+        report_frames: bool,
         #[arg(long, default_value = "stack")]
         out: String,
     },
@@ -527,7 +536,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         Cmd::Stack {
             work, config, subs, dark, dark_library, no_dark, bias, flats, framing,
             keep_fwhm, keep_round, keep_bkg, keep_stars, mosaic, no_mosaic, mosaic_crop,
-            drizzle, pixfrac, cpu, out,
+            drizzle, pixfrac, cpu, out, report, report_only, report_frames,
         } => {
             pipeline::validate_stem(&out, "stack")?;
             let mut ov = HashMap::new();
@@ -552,9 +561,16 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(pf) = pixfrac { ov.insert(("stack".into(), "pixfrac".into()), Val::Float(pf)); }
             if cpu { ov.insert(("stack".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
+            if (report || report_only) && (s.get_bool("stack", "mosaic") || s.get_i64("stack", "drizzle") != 1) {
+                return Err(StageError::new("framing reports require a single field at 1x (no mosaic or drizzle)"));
+            }
+            if report_only {
+                return pipeline::preview_stack(&work, &s, report_frames);
+            }
             let table = build_stack_table(&s, Some(&work), false)?;
+            let options = report.then_some(crate::stack_report::Report { only: false, frames: report_frames });
             run_single_stage(&work, "stack", &s, Some(&table), out == "stack", || {
-                run_stage_stack(&work, &table, &out)
+                pipeline::stack_with_report(&work, &table, &out, options)
             })
         }
         Cmd::Bge { work, config, smoothing, cpu } => {

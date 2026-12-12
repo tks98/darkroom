@@ -475,3 +475,52 @@ fn light_replacement_with_restored_mtime_invalidates_stack() {
     assert!(run_stack(&work, &args).contains("up to date, skipped"));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn framing_preview_is_read_only_and_report_preserves_the_stack() {
+    let root = tmp_dir("stack_report");
+    let subs = root.join("subs");
+    let darks = root.join("darks");
+    let work = root.join("work");
+    write_lights(&subs, [5.; N_SUBS]);
+    fs::create_dir_all(&darks).unwrap();
+    for i in 0..3 {
+        write_calibration(&darks.join(format!("dark_{i}.fit")), 0.01, 5.);
+    }
+    let invoke = |flags: &[&str]| {
+        let mut args = vec!["stack", "--cpu", "--work", work.to_str().unwrap(),
+            "--subs", subs.to_str().unwrap(), "--dark", darks.to_str().unwrap(),
+            "--keep-round", "75", "--keep-fwhm", "75"];
+        args.extend_from_slice(flags);
+        darkroom(&args)
+    };
+    let (ok, preview) = invoke(&["--report-only", "--report-frames"]);
+    assert!(ok, "{preview}");
+    assert!(!work.exists(), "preview created a work directory");
+    assert!(preview.contains("Full coverage") && preview.contains("preview, no frame cache"), "{preview}");
+    assert_eq!(preview.lines().filter(|l| l.starts_with('#')).count(), N_SUBS);
+    assert!(preview.lines().any(|l| l.starts_with('#') && l.contains("roundness")));
+    for flags in [&["--report-only", "--out", "trial"][..], &["--report-only", "--drizzle", "2"],
+                  &["--report", "--mosaic"], &["--report-frames"], &["--report", "--report-only"]] {
+        assert!(!invoke(flags).0, "{flags:?}");
+        assert!(!work.exists());
+    }
+    let (ok, normal) = invoke(&[]);
+    assert!(ok && !normal.contains("Framing preview"), "{normal}");
+    let files = ["stack.fit", "logs/stack.params.json", "logs/stack.log",
+        "masters/master_dark.fit", "logs/master_dark.params.json"];
+    let snapshot = || files.map(|p| fs::read(work.join(p)).unwrap());
+    let baseline = snapshot();
+    let (ok, report) = invoke(&["--report"]);
+    assert!(ok && report.contains("Framing preview"), "{report}");
+    let after = snapshot();
+    assert!(baseline[0] == after[0] && baseline[1] == after[1]);
+    assert!(String::from_utf8_lossy(&after[2]).contains("Full coverage"));
+    let summary = |text: &str| text.lines().find(|l| l.starts_with("Selection:")).unwrap().to_owned();
+    assert_eq!(summary(&preview), summary(&report));
+    write_calibration(&darks.join("extra.fit"), 0.015, 5.);
+    let (ok, preview) = invoke(&["--report-only"]);
+    assert!(ok && preview.contains("stacking 4 frames"), "{preview}");
+    assert!(after == snapshot(), "preview modified the stack, log, records or master");
+    fs::remove_dir_all(root).unwrap();
+}

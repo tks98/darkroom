@@ -430,18 +430,18 @@ fn master_params_json(
     Ok(serde_json::Value::Object(map))
 }
 
-fn master_record_path(work: &Path, kind: &str) -> Result<PathBuf> {
+fn master_record_path(work: &Path, kind: &str) -> PathBuf {
     let name = match kind {
         "bias" => "master_bias",
         "dark" => "master_dark",
         "flats" => "master_flat",
         _ => "master",
     };
-    Ok(logs_dir(work)?.join(format!("{name}.params.json")))
+    work.join("logs").join(format!("{name}.params.json"))
 }
 
 fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
-    let p = master_record_path(work, kind).ok()?;
+    let p = master_record_path(work, kind);
     let text = fs::read_to_string(p).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let out = master_path(work, kind);
@@ -454,7 +454,8 @@ fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
 }
 
 fn write_master_record(work: &Path, kind: &str, params: &serde_json::Value) -> Result<()> {
-    let p = master_record_path(work, kind)?;
+    logs_dir(work)?;
+    let p = master_record_path(work, kind);
     let rec = serde_json::json!({
         "stage": format!("master_{kind}"),
         "output_sha256": crate::models::sha256_file(&master_path(work, kind))?,
@@ -488,7 +489,21 @@ pub fn prepare<F: FnMut(&str)>(
     flats: Option<&Path>,
     dark_matched: bool,
     force: bool,
-    mut log: F,
+    log: F,
+) -> Result<Calibration> {
+    prepare_for_stack(work, lights, dark, bias, flats, dark_matched, force, None, log)
+}
+
+pub(crate) fn prepare_for_stack(
+    work: Option<&Path>,
+    lights: Option<&Survey>,
+    dark: Option<&Path>,
+    bias: Option<&Path>,
+    flats: Option<&Path>,
+    dark_matched: bool,
+    force: bool,
+    preview_dir: Option<&Path>,
+    mut log: impl FnMut(&str),
 ) -> Result<Calibration> {
     let mut sources: BTreeMap<&str, PathBuf> = BTreeMap::new();
     if let Some(p) = bias { sources.insert("bias", resolve_path(p)); }
@@ -632,7 +647,8 @@ pub fn prepare<F: FnMut(&str)>(
 
     let rebuilt = !todo.is_empty();
     if rebuilt {
-        let w = work.unwrap();
+        // Reuse current masters, but build any missing ones outside the work tree in a preview.
+        let w = preview_dir.or(work).unwrap();
         fs::create_dir_all(masters_dir(w))?;
         for (kind, src, files, params) in todo {
             let out = master_path(w, kind);
@@ -646,7 +662,10 @@ pub fn prepare<F: FnMut(&str)>(
                 None => master_params_json(kind, &src, &files, bias_for_flat)?,
             };
             stack_master_frames(kind, &files, &out, bias_for_flat)?;
-            write_master_record(w, kind, &params)?;
+            if preview_dir.is_none() {
+                write_master_record(w, kind, &params)?;
+            }
+            masters.insert(kind, out.clone());
             log(&format!("masters: built {}", out.display()));
         }
     }

@@ -22,7 +22,8 @@ use crate::paths::{
     check_outputs, expand_str, logs_dir, require_file, resolve_path, write_bytes_atomic, StageLog,
 };
 use crate::register::Framing;
-use crate::stack::{run_stack, Interp, StackConfig};
+use crate::stack::{run_stack_mode, Interp, StackConfig};
+use crate::stack_report::Report;
 use crate::starnet;
 use crate::stretch::{run_stretch, StretchParams};
 
@@ -210,6 +211,10 @@ fn lights_survey(subs: &Path, glob: &str) -> Result<Survey> {
 }
 
 pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool) -> Result<StackTable> {
+    stack_table(s, work, force_masters, None)
+}
+
+fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_dir: Option<&Path>) -> Result<StackTable> {
     let subs_s = s.get_str("target", "subs").ok_or_else(|| {
         StageError::new(
             "the stack stage needs --subs and --dark (or --dark-library / --no-dark), or [target] subs and dark in darkroom.toml",
@@ -281,7 +286,7 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool)
                 Err(e) => println!("WARNING: cannot check calibration frames against lights: {e}"),
             }
         }
-        calib::prepare(
+        calib::prepare_for_stack(
             work,
             sv.as_ref(),
             dark.as_deref(),
@@ -289,6 +294,7 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool)
             flats_opt.as_deref(),
             dark_s == "auto",
             force_masters,
+            preview_dir,
             |m| println!("{m}"),
         )?
     } else {
@@ -371,9 +377,36 @@ pub(crate) fn validate_stem(stem: &str, default: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn preview_stack(work: &Path, s: &Settings, frames: bool) -> Result<()> {
+    let scratch = crate::paths::temp_beside(&std::env::temp_dir().join("darkroom-preview"));
+    let mut dir = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir.mode(0o700);
+    }
+    dir.create(&scratch)?;
+    let result = stack_table(s, Some(work), false, Some(&scratch)).and_then(|table| {
+        stack_with_report(work, &table, "stack", Some(Report { only: true, frames }))
+    });
+    let cleanup = fs::remove_dir_all(&scratch);
+    result?;
+    cleanup?;
+    Ok(())
+}
+
 pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Result<()> {
+    stack_with_report(work, table, out_stem, None)
+}
+
+pub(crate) fn stack_with_report(
+    work: &Path, table: &StackTable, out_stem: &str, report: Option<Report>,
+) -> Result<()> {
     let work = resolve_path(work);
-    fs::create_dir_all(&work)?;
+    let preview = report.is_some_and(|r| r.only);
+    if !preview {
+        fs::create_dir_all(&work)?;
+    }
     if !table.subs.is_dir() {
         return Err(StageError::new(format!(
             "subs directory not found: {}",
@@ -416,7 +449,7 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
     {
         return Err(StageError::new(format!("refusing to overwrite an input: {}", stacked.display())));
     }
-    let mut slog = StageLog::create(&work, "stack")?;
+    let mut slog = if preview { StageLog::stdout_only() } else { StageLog::create(&work, "stack")? };
     let cfg = StackConfig {
         subs: sub_files,
         out: stacked.clone(),
@@ -443,7 +476,9 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
         drizzle: table.drizzle,
         pixfrac: table.pixfrac,
     };
-    let summary = run_stack(&cfg, |m| slog.log(m))?;
+    let Some(summary) = run_stack_mode(&cfg, report, |m| slog.log(m))? else {
+        return Ok(());
+    };
     slog.log(&format!(
         "stack: {} frames stacked of {} ({}x{}, {}, {:.1}s)",
         summary.stacked,

@@ -578,7 +578,7 @@ pub struct Canvas {
 // Large rotations can exchange the left/right or top/bottom corners. Intersect
 // the projected quadrilaterals one scanline at a time, then find the largest
 // rectangle whose rows all lie inside those intervals.
-fn common_rectangle(w: usize, h: usize, regs: &[&Registration]) -> Option<Canvas> {
+pub(crate) fn common_rectangle(w: usize, h: usize, regs: &[&Registration]) -> Option<Canvas> {
     let mut rows = vec![(0.0f64, (w - 1) as f64); h];
     for reg in regs {
         let (x, y) = ((w - 1) as f64, (h - 1) as f64);
@@ -740,6 +740,19 @@ pub fn filter_frames(
     keep_bkg: f64,
     keep_stars: f64,
 ) -> Vec<usize> {
+    select_frames(indices, metrics, keep_fwhm, keep_round, keep_bkg, keep_stars, |_, _| {})
+}
+
+/// Record every failed cut, including overlapping reasons. Keep percentile ties.
+pub(crate) fn select_frames(
+    indices: &[usize],
+    metrics: &[FrameMetrics],
+    keep_fwhm: f64,
+    keep_round: f64,
+    keep_bkg: f64,
+    keep_stars: f64,
+    mut observe: impl FnMut(usize, [bool; 4]),
+) -> Vec<usize> {
     if indices.is_empty() {
         return Vec::new();
     }
@@ -783,10 +796,14 @@ pub fn filter_frames(
         .copied()
         .filter(|&i| {
             let m = &metrics[i];
-            fwhm_cut.is_none_or(|c| m.wfwhm <= c)
-                && round_cut.is_none_or(|c| m.roundness >= c)
-                && bkg_cut.is_none_or(|c| m.bkg <= c)
-                && stars_cut.is_none_or(|c| (m.quality_star_count as f64) >= c)
+            let failed = [
+                fwhm_cut.is_none_or(|c| m.wfwhm <= c),
+                round_cut.is_none_or(|c| m.roundness >= c),
+                bkg_cut.is_none_or(|c| m.bkg <= c),
+                stars_cut.is_none_or(|c| (m.quality_star_count as f64) >= c),
+            ].map(|passed| !passed);
+            observe(i, failed);
+            !failed.contains(&true)
         })
         .collect()
 }

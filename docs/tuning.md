@@ -92,6 +92,35 @@ The Seestar re-centres the target during a session, so the frames do not line up
 - `cog` keeps a frame the size of the reference frame, centred on where the frames were on average. On M31 it was 2160×3840 instead of 1714×3376. Its edge strips are noisier, because fewer frames cover them.
 - `max` keeps the bounding box of all frames (2605×4294). Its edges are ragged and much noisier, and 4.4% of it is never covered at all. Its brightness scale differs from the other two, and it always needs cropping.
 
+### Preview the crop and frame selection
+
+For a single field at 1×, try these commands after `init`. The first uses your current settings. The second tests a tighter roundness cut and lists every sub.
+
+```sh
+darkroom stack --work m42 --report-only
+darkroom stack --work m42 --report-only --report-frames --keep-round 80
+```
+
+`--report-only` reads and calibrates the subs, registers them and applies the same cuts as `stack`. It stops before stacking. It leaves the work folder, logs, saved masters and skip records untouched. If a master needs rebuilding, the preview builds a temporary copy and removes it afterwards. Each preview reads the subs again.
+
+On M42 the default cuts kept 703 of 816 subs. Here are the three rectangles from that preview.
+
+| Rectangle | Size | Change from the current crop | Frames covering the whole rectangle |
+|---|---|---|---|
+| Current `min` | 1499 × 3481 | — | 703 |
+| Full coverage | 1506 × 3490 | +0.73% | 703 |
+| Wider candidate | 1671 × 3487 | +11.67% | 700 |
+
+- **Current** uses your `framing` setting. The pixel offsets locate the upper left corner in the reference frame.
+- **Full coverage** looks for the largest upright rectangle inside the reference frame covered by every selected sub. It checks the overlap row by row. This can recover a little more sky than the usual `min` calculation from the corners. The report identifies the subs that prevent each edge from growing by one pixel.
+- **Wider candidate** checks groups of up to three limiting subs, at most 5% of the selection. It ranks groups by the corner calculation and checks the best candidate row by row. This is a bounded search and can miss other crops. On M42 the three listed subs totalled 90 seconds. With fewer than 20 selected subs it skips this search.
+
+These are geometric estimates before pixel rejection. Coverage is the fraction of selected frames that cover the entire rectangle. The report holds registration fixed. A new selection can change the reference and the result. Neither preview rectangle changes which frames or pixels darkroom writes.
+
+Use `--report` in place of `--report-only` to stack as usual and include the report in `logs/stack.log`. Add `--report-frames` to either command for zero-based frame numbers, registration and quality star counts, weighted FWHM, roundness, sky level, registration error in pixels, weight and all failed cuts. A sub can fail several cuts. A missing exposure time makes its integration total unknown. The report includes local filenames, so check it before sharing.
+
+### Stack with another framing
+
 To compare framings, stack again with another `--out` name. Each run starts from the subs:
 
 ```sh
