@@ -45,8 +45,8 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
-        // 3: expanded star-count rejection and unambiguous dark selection.
-        "stack" => 3,
+        // 4: common-footprint framing, negative CFA bounds and mosaic drizzle weights.
+        "stack" => 4,
         // 3: odd-stride tiles can no longer overrun the padded image.
         "denoise" => 3,
         // 3: with sky_strength, the sky version is stretched with the target's curve.
@@ -70,12 +70,33 @@ pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
 
 pub fn selection_digest(files: &[PathBuf]) -> String {
     // A multi-night set can have the same camera filenames under different folders.
-    let mut names: Vec<_> = files.iter().map(|p| p.as_os_str().as_encoded_bytes()).collect();
-    names.sort_unstable();
+    let mut paths: Vec<_> = files.iter().collect();
+    paths.sort_unstable();
     let mut h = Sha1::new();
-    for name in names {
+    for path in paths {
+        let name = path.as_os_str().as_encoded_bytes();
         h.update((name.len() as u64).to_le_bytes());
         h.update(name);
+        // Light sessions can span tens of GB. Do not reread their pixels to
+        // skip a stack. Track changes even when an importer restores mtime.
+        if let Ok(meta) = fs::metadata(path) {
+            h.update(meta.len().to_le_bytes());
+            if let Some(t) = meta.modified().ok().and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+            {
+                h.update(t.as_nanos().to_le_bytes());
+            }
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt;
+                h.update(meta.ctime().to_le_bytes());
+                h.update(meta.ctime_nsec().to_le_bytes());
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                h.update(meta.creation_time().to_le_bytes());
+            }
+        }
     }
     hex::encode(h.finalize())[..16].to_string()
 }
@@ -200,6 +221,9 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool)
         )
     })?;
     let subs = resolve_path(&expand_str(subs_s));
+    if work.is_some_and(|w| resolve_path(w).starts_with(&subs)) {
+        return Err(StageError::new("choose a work directory outside the raw subs folder"));
+    }
     let glob = s.camera_meta.sub_glob.clone();
     let mut sv: Option<Survey> = None;
 
@@ -242,6 +266,14 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool)
         .filter(|&v| v != "none")
         .map(|v| resolve_path(&expand_str(v)));
 
+    if let Some(w) = work {
+        let work_dir = resolve_path(w);
+        for source in dark.iter().chain(&bias_opt).chain(&flats_opt) {
+            if source.is_dir() && work_dir.starts_with(source) {
+                return Err(StageError::new("choose a work directory outside the calibration frames"));
+            }
+        }
+    }
     let cal = if dark.is_some() || bias_opt.is_some() || flats_opt.is_some() {
         if sv.is_none() && subs.is_dir() {
             match lights_survey(&subs, &glob) {
@@ -325,6 +357,20 @@ pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool)
 
 // ---------------------------------------------------------------- stage runners
 
+pub(crate) fn validate_stem(stem: &str, default: &str) -> Result<()> {
+    if stem == default {
+        return Ok(());
+    }
+    let reserved = ["stack", "spcc", "stretched", "stretched_target", "stretched_sky",
+        "stretched_mask", "starless", "final", "master_dark", "master_bias", "master_flat"];
+    if stem.trim().is_empty() || stem.contains(['/', '\\', ':']) || stem == "." || stem == ".."
+        || reserved.iter().any(|s| stem.eq_ignore_ascii_case(s))
+    {
+        return Err(StageError::new("--out must be a simple name in the work folder, distinct from other pipeline outputs"));
+    }
+    Ok(())
+}
+
 pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Result<()> {
     let work = resolve_path(work);
     fs::create_dir_all(&work)?;
@@ -362,6 +408,14 @@ pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Resul
     }
 
     let stacked = work.join(format!("{out_stem}.fit"));
+    validate_stem(out_stem, "stack")?;
+    let exists = stacked.exists();
+    let dest = resolve_path(&stacked);
+    if sub_files.iter().chain(calibration_paths(&table.cal, &table.dark_candidates))
+        .any(|p| *p == dest || (exists && resolve_path(p) == dest))
+    {
+        return Err(StageError::new(format!("refusing to overwrite an input: {}", stacked.display())));
+    }
     let mut slog = StageLog::create(&work, "stack")?;
     let cfg = StackConfig {
         subs: sub_files,
@@ -546,7 +600,7 @@ pub fn run_stage_stretch(work: &Path, s: &Settings) -> Result<()> {
     };
     let mut slog = StageLog::create(&work, "stretch")?;
     run_stretch(&src, &work, sky_path.as_deref(), &sp, |m| slog.log(m))?;
-    check_outputs(&[work.join(STRETCHED_FIT), work.join(STRETCHED_TIF)], &slog.path)
+    check_outputs(&stage_outputs(&work, "stretch", s), &slog.path)
 }
 
 pub fn run_stage_starnet(work: &Path, s: &Settings) -> Result<()> {
@@ -555,6 +609,7 @@ pub fn run_stage_starnet(work: &Path, s: &Settings) -> Result<()> {
 
 pub fn run_stage_finish(work: &Path, s: &Settings, out_base: &str) -> Result<()> {
     let work = resolve_path(work);
+    validate_stem(out_base, FINAL_BASE)?;
     let fp = finish_params_from_settings(s)?;
     let orig = require_file(
         &work.join(STRETCHED_TIF),
@@ -593,23 +648,83 @@ pub fn forget_params(work: &Path, stage: &str) {
 
 pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Result<()> {
     let p = params_file(work, stage)?;
-    let rec = serde_json::json!({
+    let mut rec = serde_json::json!({
         "stage": stage,
         "darkroom": env!("CARGO_PKG_VERSION"),
         "algorithm": algorithm_version(stage),
         "params": params,
     });
+    if stage == "stack" {
+        rec["output_sha256"] = crate::models::sha256_file(&work.join(STACK_FILE))?.into();
+    }
     write_bytes_atomic(
         &p,
         (serde_json::to_string_pretty(&rec).unwrap() + "\n").as_bytes(),
     )
 }
 
+// Record the requested inputs before automatic dark selection resolves them.
+// Offline reuse must never mask a typo, a setting change or a failed re-stack.
+fn stack_request(s: &Settings) -> serde_json::Value {
+    let mut request = serde_json::Map::new();
+    for ((section, key), value) in &s.values {
+        if section == "stack" || (section == "target" && key == "camera")
+            || (section == "color" && matches!(key.as_str(), "focal" | "pixel") && s.get_bool("stack", "mosaic"))
+        {
+            let v = match value {
+                Val::Bool(b) => serde_json::json!(b),
+                Val::Int(i) => serde_json::json!(i),
+                Val::Float(f) => serde_json::json!(f),
+                Val::Str(t) => serde_json::json!(t),
+                _ => continue,
+            };
+            request.insert(key.clone(), v);
+        }
+    }
+    for key in ["subs", "dark", "dark_library", "bias", "flats"] {
+        if key == "dark_library" && s.get_str("target", "dark") != Some("auto") { continue; }
+        if let Some(path) = s.get_str("target", key) {
+            let name = match path {
+                "auto" | "none" => path.to_owned(),
+                _ => resolve_path(&expand_str(path)).display().to_string(),
+            };
+            request.insert(key.into(), name.into());
+        }
+    }
+    request.insert("glob".into(), s.camera_meta.sub_glob.clone().into());
+    serde_json::Value::Object(request)
+}
+
+fn offline_stack(work: &Path, s: &Settings) -> bool {
+    let request = stack_request(s);
+    let Some(subs) = request["subs"].as_str().map(Path::new) else { return false };
+    let offline = |path: &Path| matches!(path.try_exists(), Ok(false));
+    let library_missing = request["dark_library"].as_str().is_some_and(|p| offline(Path::new(p)));
+    let missing_master = ["dark", "bias", "flats"].iter().any(|&k| {
+        request[k].as_str().is_some_and(|p| !matches!(p, "none" | "auto")
+            && offline(Path::new(p)) && !calib::was_folder(Some(work), k, Path::new(p)))
+    });
+    if !offline(subs) && !library_missing && !missing_master { return false; }
+    let Ok(bytes) = fs::read(work.join("logs/stack.params.json")) else { return false };
+    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    let params = &record["params"];
+    if record["algorithm"] != algorithm_version("stack") || params["request"] != request {
+        return false;
+    }
+    if !offline(subs) {
+        let files = select_subs(subs, &s.camera_meta.sub_glob).0;
+        if params["subs_digest"] != selection_digest(&files) { return false; }
+    }
+    let Some(expected) = record["output_sha256"].as_str() else { return false };
+    crate::models::sha256_file(&work.join(STACK_FILE)).is_ok_and(|digest| digest == expected)
+}
+
 pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> serde_json::Value {
-    match stage {
+    let mut params = match stage {
         "stack" => {
             let t = table.expect("stack table required");
             let mut m = serde_json::Map::new();
+            m.insert("request".into(), stack_request(s));
             if t.cpu {
                 m.insert("cpu".into(), serde_json::json!(true));
             }
@@ -797,7 +912,26 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             v
         }
         _ => serde_json::json!({}),
-    }
+    };
+    let model = match stage {
+        "bge" => crate::models::BGE_SHA256,
+        "denoise" => crate::models::DENOISE_SHA256,
+        "deconv" => crate::models::DECONV_SHA256,
+        _ => return params,
+    };
+    params["model"] = model.into();
+    params["provider"] = if s.get_bool(stage, "cpu") {
+        "cpu"
+    } else if cfg!(feature = "cuda") {
+        "cuda"
+    } else if cfg!(target_os = "macos") {
+        "coreml"
+    } else if cfg!(windows) {
+        "directml"
+    } else {
+        "cpu"
+    }.into();
+    params
 }
 
 fn stage_outputs(work: &Path, stage: &str, s: &Settings) -> Vec<PathBuf> {
@@ -807,7 +941,7 @@ fn stage_outputs(work: &Path, stage: &str, s: &Settings) -> Vec<PathBuf> {
         "color" => vec![SPCC_FILE],
         "denoise" => vec![DENOISED_FILE],
         "deconv" => vec![DECONVOLVED_FILE],
-        "stretch" => vec![STRETCHED_FIT, STRETCHED_TIF],
+        "stretch" => vec![STRETCHED_FIT, STRETCHED_TIF, "stretched.jpg"],
         "starnet" => vec![STARLESS_FILE],
         "finish" => vec!["final.tif", "final.jpg"],
         _ => vec![],
@@ -817,6 +951,8 @@ fn stage_outputs(work: &Path, stage: &str, s: &Settings) -> Vec<PathBuf> {
             names.push(DENOISED_SKY_FILE);
         } else if stage == "deconv" {
             names.push(DECONVOLVED_SKY_FILE);
+        } else if stage == "stretch" {
+            names.extend(["stretched_mask.jpg", "stretched_target.jpg", "stretched_sky.jpg"]);
         }
     }
     names.into_iter().map(|n| work.join(n)).collect()
@@ -826,13 +962,13 @@ fn stage_inputs(work: &Path, stage: &str, s: &Settings, table: Option<&StackTabl
     match stage {
         "stack" => {
             let Some(t) = table else { return vec![] };
-            let mut v = if t.subs.is_dir() {
+            // Calibration paths and contents have already been checked. Touching a
+            // byte-identical master should not force another stack.
+            if t.subs.is_dir() {
                 select_subs(&t.subs, &t.sub_glob).0
             } else {
                 vec![]
-            };
-            v.extend(calibration_paths(&t.cal, &t.dark_candidates).cloned());
-            v
+            }
         }
         "bge" => vec![work.join(STACK_FILE)],
         "color" => vec![work.join(BGE_FILE)],
@@ -898,6 +1034,11 @@ pub fn up_to_date(
     if rec.get("params") != Some(params) {
         return (false, "parameters changed".into());
     }
+    if stage == "stack" && rec["output_sha256"].as_str().is_some_and(|expected| {
+        !crate::models::sha256_file(&work.join(STACK_FILE)).is_ok_and(|actual| actual == expected)
+    }) {
+        return (false, "saved stack changed".into());
+    }
     if stage == "stack" && table.is_some_and(|t| t.cal.rebuilt) {
         return (false, "calibration masters rebuilt".into());
     }
@@ -950,7 +1091,8 @@ pub fn run_pipeline(
     }
     let todo = &STAGES[i..=j];
     let force_all = force || from_explicit;
-    let table = if todo.contains(&"stack") {
+    let offline = todo.contains(&"stack") && !force_all && offline_stack(&work, s);
+    let table = if todo.contains(&"stack") && !offline {
         Some(build_stack_table(s, Some(&work), force)?)
     } else {
         None
@@ -962,6 +1104,10 @@ pub fn run_pipeline(
     let use_starnet = starnet_needed(s);
 
     for (idx, &stage) in todo.iter().enumerate() {
+        if stage == "stack" && offline {
+            println!("-- stack: up to date, skipped (inputs offline, verified saved stack)");
+            continue;
+        }
         if stage == "starnet" && !use_starnet {
             println!("-- starnet: not needed ([finish] stars = \"keep\")");
             continue;
@@ -1048,6 +1194,9 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
         )));
     }
     let subs = resolve_path(&a.subs);
+    if work.starts_with(&subs) {
+        return Err(StageError::new("choose a work directory outside the raw subs folder"));
+    }
     if !subs.is_dir() {
         return Err(StageError::new(format!(
             "subs directory not found: {}",
@@ -1195,14 +1344,47 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
 }
 
 
-/// Budget for retaining calibrated frames in RAM, 16 GB unless DARKROOM_STACK_RAM_GB is set.
+/// Physical memory available on the host. The frame budget is only one part of peak use.
+fn physical_memory() -> Option<u64> {
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        // SAFETY: sysconf takes only a selector and returns -1 on failure.
+        let (pages, bytes) = unsafe {
+            (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE))
+        };
+        u64::try_from(pages).ok()?.checked_mul(u64::try_from(bytes).ok()?)
+    }
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX::default();
+        status.dwLength = std::mem::size_of::<MEMORYSTATUSEX>() as u32;
+        // SAFETY: the struct has its documented length and remains live for this call.
+        (unsafe { GlobalMemoryStatusEx(&mut status) } != 0).then_some(status.ullTotalPhys)
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    None
+}
+
+fn automatic_budget(physical: Option<u64>) -> usize {
+    (physical.unwrap_or(8 << 30) / 4).min(16_000_000_000) as usize
+}
+
+#[test]
+fn automatic_cache_leaves_space_for_working_buffers() {
+    for gb in [8, 16, 32] {
+        assert_eq!(automatic_budget(Some(gb << 30)), (gb as usize / 4) << 30);
+    }
+    assert_eq!(automatic_budget(Some(128 << 30)), 16_000_000_000);
+}
+
 fn stack_ram_budget() -> usize {
     std::env::var("DARKROOM_STACK_RAM_GB")
         .ok()
         .and_then(|v| v.trim().parse::<f64>().ok())
         .filter(|g| g.is_finite() && *g >= 0.0)
         .map(|g| (g * 1e9) as usize)
-        .unwrap_or(16_000_000_000)
+        .unwrap_or_else(|| automatic_budget(physical_memory()))
 }
 
 /// How `stack` handles frames over the RAM budget: the platform's faster way, or

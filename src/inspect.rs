@@ -159,7 +159,8 @@ pub fn inspect_subs(
             || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
             |(raw_buf, cfa_buf, lum_buf), path| {
                 let hdr = read_fits_into(path, raw_buf, cfa_buf)?;
-                if hdr.width != w || hdr.height != h {
+                bayer.check_header(&hdr, path)?;
+                if hdr.width != w || hdr.height != h || hdr.channels != 1 {
                     return Err(StageError::new(format!(
                         "{}: dimensions {}x{} do not match first sub {w}x{h}",
                         path.display(),
@@ -170,6 +171,7 @@ pub fn inspect_subs(
                 if let Some(ref c) = calib {
                     c.calibrate_cfa(cfa_buf);
                 }
+                crate::calib::check_calibrated(cfa_buf, path)?;
                 let m = analyze_cfa_with_count(
                     cfa_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT, lum_buf,
                 );

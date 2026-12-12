@@ -109,6 +109,26 @@ struct DrizzleParams {
     offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
 }
 
+fn gpu_strip_height(width: usize, frames: usize, pixel_bytes: usize, target: usize, limit: u64) -> Result<usize> {
+    let per_column = frames.checked_mul(pixel_bytes).filter(|&n| n > 0)
+        .ok_or_else(|| StageError::new("invalid GPU strip size"))?;
+    let capacity = (target / per_column / 32) * 32;
+    let height = (capacity / width).clamp(1, 256);
+    let bytes = width.checked_mul(height).and_then(|v| v.checked_next_multiple_of(32))
+        .and_then(|v| v.checked_mul(per_column));
+    if bytes.is_none_or(|n| n as u64 > limit) {
+        return Err(StageError::new(format!("GPU cannot bind a strip of {width} columns and {frames} frames, reduce framing or use --cpu")));
+    }
+    Ok(height)
+}
+
+#[test]
+fn strip_accounts_for_tile_padding_and_binding_limits() {
+    assert!(gpu_strip_height(7680, 1500, 16, 64 << 20, 128 << 20).is_err());
+    assert!(gpu_strip_height(33, 1, 8, 256, 511).is_err());
+    assert_eq!(gpu_strip_height(33, 1, 8, 256, 512).unwrap(), 1);
+}
+
 fn force_staged_cfa() -> bool {
     std::env::var("DARKROOM_STACK_UPLOAD").as_deref() == Ok("staged")
 }
@@ -508,8 +528,8 @@ impl GpuStacker {
         let max_strip_bytes = (1usize << 30)
             .min(self.max_storage_binding as usize / 2)
             .min(self.max_buffer as usize);
-        let bytes_per_row = (n_frames * out_w * 8).max(1);
-        let strip_h_max = (max_strip_bytes / bytes_per_row).clamp(1, 256).min(out_h);
+        let strip_h_max = gpu_strip_height(out_w, n_frames, 8, max_strip_bytes,
+            self.max_storage_binding.min(self.max_buffer))?.min(out_h);
 
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
@@ -694,6 +714,9 @@ impl GpuStacker {
 
         let band_cap_rows = max_bh_all.max(1).min(src_h);
         let rgb_stride = src_w * band_cap_rows;
+        if (BATCH_FRAMES * rgb_stride * 8) as u64 > self.max_storage_binding.min(self.max_buffer) {
+            return Err(StageError::new("GPU RGB band exceeds storage binding limit, use --cpu").into());
+        }
         let rgb_batch_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rgb_batch_f16"),
             size: (BATCH_FRAMES * rgb_stride * 8) as u64,
@@ -1133,6 +1156,7 @@ impl GpuStacker {
         bayer: BayerPattern,
         scale: usize,
         pixfrac: f32,
+        feather_px: f32,
         canvas: Canvas,
         homographies: &[Homography],
         scales: &[[f32; 3]],
@@ -1144,7 +1168,7 @@ impl GpuStacker {
         self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = self.stack_strips_drizzle_inner(
-            frames, src_w, src_h, bayer, scale, pixfrac, canvas, homographies, scales, offsets,
+            frames, src_w, src_h, bayer, scale, pixfrac, feather_px, canvas, homographies, scales, offsets,
             weights, sigma_low, sigma_high,
         );
         let validation = pollster::block_on(self.device.pop_error_scope());
@@ -1167,6 +1191,7 @@ impl GpuStacker {
         bayer: BayerPattern,
         scale: usize,
         pixfrac: f32,
+        feather_px: f32,
         canvas: Canvas,
         homographies: &[Homography],
         scales: &[[f32; 3]],
@@ -1185,8 +1210,8 @@ impl GpuStacker {
         let max_strip_bytes = (1usize << 30)
             .min(self.max_storage_binding as usize / 2)
             .min(self.max_buffer as usize);
-        let bytes_per_row = (n_frames * out_w * 16).max(1);
-        let strip_h_max = (max_strip_bytes / bytes_per_row).clamp(1, 256).min(out_h);
+        let strip_h_max = gpu_strip_height(out_w, n_frames, 16, max_strip_bytes,
+            self.max_storage_binding.min(self.max_buffer))?.min(out_h);
 
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
@@ -1545,7 +1570,7 @@ impl GpuStacker {
                         h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
                         h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
                         scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
-                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], feather_px: 0.0,
+                        offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], feather_px,
                     });
                 }
                 self.queue.write_buffer(&dzp_buf, 0, bytemuck::cast_slice(&dzp_cpu));

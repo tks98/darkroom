@@ -413,6 +413,7 @@ dependencies = [
  "half",
  "hex",
  "jpeg-encoder",
+ "libc",
  "ort",
  "pollster",
  "rand",
@@ -427,6 +428,7 @@ dependencies = [
  "toml",
  "ureq 2.12.1",
  "wgpu",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

@@ -31,7 +31,7 @@ It then registers the frames against the best reference frame, with a triangle m
 
 ![The steps of stack, from calibration to the sigma-clipped mean](images/diagrams/stack_steps.png)
 
-darkroom does not write the calibrated frames to the work folder. It keeps up to 16 GB of them in RAM (change this with `DARKROOM_STACK_RAM_GB`). Above that, it writes no file: the stacking pass reads the kept subs again and calibrates them as it goes. Both passes work on 32 rows of a sub at a time, so the data stays in the CPU cache. `DARKROOM_STACK_OVERFLOW=tempfile` instead writes the frames over the budget to a temporary file next to the output. That was faster on a Mac until 10 December 2026, and is now slower on both machines (see [performance](performance.md#frames-over-the-ram-budget)). The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
+darkroom does not write the calibrated frames to the work folder. It budgets a quarter of physical memory for them, capped at 16 GB (change this with `DARKROOM_STACK_RAM_GB`). Above that, it writes no file: the stacking pass reads the kept subs again and calibrates them as it goes. Both passes work on 32 rows of a sub at a time, so the data stays in the CPU cache. `DARKROOM_STACK_OVERFLOW=tempfile` instead writes the frames over the budget to a temporary file next to the output. That was faster on a Mac until 10 December 2026, and is now slower on both machines (see [performance](performance.md#frames-over-the-ram-budget)). The GPU stacks the image in strips, so it never needs all frames at once. `--cpu` (or `[stack] cpu = true`) uses the CPU instead.
 
 ### What to check after stack
 

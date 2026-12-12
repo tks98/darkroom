@@ -979,7 +979,7 @@ fn test_pack_cfa_f16_matches_scalar_bit_exact() {
     use crate::calib::{f32_to_f16, pack_cfa_f16};
     let mut vals = vec![
         0.0f32, -0.0, 1.0, -1.0, 0.0001, 0.123456, 65504.0, 1e9, -1e9, 1e-7, 0.5, 0.9999,
-        123.45, -42.25, 3.14159, 2.71828, 0.000061035, 0.00001, 0.75,
+        123.45, -42.25, std::f32::consts::PI, std::f32::consts::E, 0.000061035, 0.00001, 0.75,
     ];
     for i in 0..100 {
         vals.push((i as f32 - 50.0) * 0.0137);
@@ -1065,4 +1065,24 @@ fn test_pass1_blocks_and_fits_direct_blocks_match_whole_frame() {
         assert_eq!(got, packed_w[y0 * w..(y0 + rows) * w].to_vec(), "rows {y0}+{rows} differ");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[should_panic(expected = "CFA packing requires equal slice lengths")]
+fn pack_checks_lengths_in_release() {
+    crate::calib::pack_cfa_f16_into(&[0.0; 8], &mut [0; 7]);
+}
+
+#[test]
+fn negative_cfa_and_nonfinite_decode() {
+    let cfa = pack_cfa_f16(&[-0.04; 64]);
+    let rgb = debayer_rcd_band_f16(&cfa, 8, 8, 0, 8, BayerPattern::Rggb);
+    assert!(rgb.iter().flatten().all(|v| v.is_finite()));
+    for v in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for i in [0, 8, 31] {
+            let mut raw = [0; 128];
+            raw[4*i..4*i+4].copy_from_slice(&v.to_be_bytes());
+            assert!(crate::fits::decode_pixels(&raw, -32, 1., 0., &mut [0.; 32], Path::new("bad.fit")).is_err());
+        }
+    }
 }

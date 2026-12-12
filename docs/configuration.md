@@ -45,7 +45,7 @@ The Seestar's sensor is not cooled, so this matters more than it would with a co
 
 When `dark`, `bias` or `flats` is a folder, darkroom stacks it into `<work>/masters/master_dark.fit`, `master_bias.fit` or `master_flat.fit` before it calibrates the lights. [Calibration frames](usage.md#calibration-frames) gives the recipe, the rebuild rules and the checks against the lights.
 
-darkroom records these settings only when they are set, so work directories made before the settings existed stay up to date.
+The stack record identifies the selected calibration inputs by path and content. Changing a file's permissions or remounting the same drive at the same path leaves the calibration fingerprint unchanged.
 
 ## [stack]
 
@@ -69,7 +69,7 @@ darkroom records these settings only when they are set, so work directories made
 
 Drizzle helps most when the stars are small, about 2 pixels across or less. Seestar stars are about 4 pixels across, so the gain is small. I tried it on M81 and M42 on 10 December 2026. At the same image size, drizzle made the stars a little smaller and the sky a little smoother. It showed no new detail, M81's arms came out softer, and the run took three times as long (2 min 4 s against 37 s on M81). Most of that extra time is in `denoise` and StarNet.
 
-With `mosaic = true`, the framing is always `max`, and darkroom then crops to the largest rectangle with data everywhere. If `framing` has another value, darkroom ignores it with a warning.
+With `mosaic = true`, the framing is always `max`. If `framing` has another value, darkroom ignores it with a warning. Both regular stacking and 2× drizzle taper the contribution of each panel over the outer 64 source pixels to soften seams.
 
 `mosaic_crop` (flag `--mosaic-crop`) decides that crop:
 
@@ -128,7 +128,7 @@ I have not repeated these checks with the native SPCC of the Rust version.
 
 ### The star catalogue
 
-`color` solves against darkroom's local copy of the Gaia DR3 XP spectra and runs SPCC on the same stars. It fetches the part of the sky it needs the first time, with retries, from Siril's public mirrors. A Seestar field takes about 15 MB. Later runs, and other targets in the same part of the sky, use what is there.
+`color` solves against darkroom's local copy of the Gaia DR3 XP spectra and runs SPCC on the same stars. It fetches the part of the sky it needs the first time, with retries, over HTTPS from Zenodo or Hugging Face. New cache records include a SHA-256 checksum of the local chunk to detect later damage. Older caches keep their size and index checks until rewritten. A Seestar field takes about 15 MB. Later runs, and other targets in the same part of the sky, use what is there.
 
 The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `~/.cache/darkroom` on Linux, `$DARKROOM_CACHE` when that is set). `darkroom catalog status` shows how much of the sky it holds. You can safely delete it (`darkroom catalog clear`), because darkroom fetches it again when needed.
 

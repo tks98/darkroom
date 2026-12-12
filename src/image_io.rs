@@ -1,7 +1,7 @@
 //! Image I/O (16-bit RGB TIFF including LZW, quality-95 JPEG) and reusable 2D image processing ops.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -132,10 +132,12 @@ pub fn write_tiff_u16_rgb(path: &Path, img: &RgbImage) -> Result<()> {
     let tmp = temp_beside(path);
     let res = (|| -> Result<()> {
         let f = File::create(&tmp)?;
-        let mut enc = TiffEncoder::new(BufWriter::new(f))
+        let mut writer = BufWriter::new(f);
+        let mut enc = TiffEncoder::new(&mut writer)
             .map_err(|e| StageError::new(format!("TIFF encoder init failed: {e}")))?;
         enc.write_image::<RGB16>(img.width as u32, img.height as u32, &u16_data)
             .map_err(|e| StageError::new(format!("TIFF encode failed: {e}")))?;
+        writer.flush()?;
         Ok(())
     })();
     if let Err(e) = res {
@@ -171,7 +173,8 @@ pub fn write_jpeg_rgb(path: &Path, img: &RgbImage, quality: u8) -> Result<()> {
     let tmp = temp_beside(path);
     let res = (|| -> Result<()> {
         let f = File::create(&tmp)?;
-        let enc = jpeg_encoder::Encoder::new(BufWriter::new(f), quality);
+        let mut writer = BufWriter::new(f);
+        let enc = jpeg_encoder::Encoder::new(&mut writer, quality);
         enc.encode(
             &u8_data,
             img.width as u16,
@@ -179,6 +182,7 @@ pub fn write_jpeg_rgb(path: &Path, img: &RgbImage, quality: u8) -> Result<()> {
             jpeg_encoder::ColorType::Rgb,
         )
         .map_err(|e| StageError::new(format!("JPEG encode failed: {e}")))?;
+        writer.flush()?;
         Ok(())
     })();
     if let Err(e) = res {
@@ -210,9 +214,11 @@ pub fn write_jpeg_gray(path: &Path, width: usize, height: usize, gray: &[f32], q
     let tmp = temp_beside(path);
     let res = (|| -> Result<()> {
         let f = File::create(&tmp)?;
-        let enc = jpeg_encoder::Encoder::new(BufWriter::new(f), quality);
+        let mut writer = BufWriter::new(f);
+        let enc = jpeg_encoder::Encoder::new(&mut writer, quality);
         enc.encode(&u8_data, width as u16, height as u16, jpeg_encoder::ColorType::Luma)
             .map_err(|e| StageError::new(format!("JPEG encode failed: {e}")))?;
+        writer.flush()?;
         Ok(())
     })();
     if let Err(e) = res {

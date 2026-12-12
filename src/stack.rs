@@ -261,6 +261,23 @@ fn sample_warped_rgb_band(
     }
 }
 
+fn cpu_strip_height(width: usize, frames: usize) -> Result<usize> {
+    // Retain just warped RGB and feather weight, independent of field rotation.
+    let bytes = width.checked_mul(frames).and_then(|v| v.checked_mul(16))
+        .ok_or_else(|| StageError::new("CPU strip dimensions overflow"))?;
+    if bytes == 0 || bytes > 1 << 30 {
+        return Err(StageError::new("one CPU strip row exceeds 1 GiB, reduce framing or frame count"));
+    }
+    Ok(((1 << 30) / bytes).min(128))
+}
+
+fn feather_weight(sx: f64, sy: f64, w: usize, h: usize, feather_px: f32) -> f32 {
+    if feather_px <= 0.0 { return 1.0; }
+    let edge = sx.min((w - 1) as f64 - sx).min(sy.min((h - 1) as f64 - sy)) as f32;
+    let t = (edge / feather_px).clamp(0.0, 1.0);
+    (t * t * (3.0 - 2.0 * t)).max(1e-3)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn cpu_stack_strip(
     frames: &FrameStore,
@@ -287,17 +304,34 @@ fn cpu_stack_strip(
     let wf = (src_w - 1) as f64;
     let hf = (src_h - 1) as f64;
 
-    let bands: Vec<(usize, usize, Vec<[f32; 3]>)> = (0..n_frames)
-        .into_par_iter()
-        .map(|f| -> Result<(usize, usize, Vec<[f32; 3]>)> {
+    // A rotated strip can span most of the sensor. Warp each band immediately,
+    // then drop it. Keep frame order for the clipping pass.
+    let mut warped = vec![[0.0f32; 4]; out_r.len() * n_frames];
+    let max_rows = homographies.iter().map(|hm| source_band_for_strip(src_h, canvas, y0, strip_h, hm).1)
+        .max().unwrap_or(1);
+    let scratch_per_frame = src_w * (max_rows + 2 * CFA_MARGIN) * 20;
+    let batch = ((512 << 20) / scratch_per_frame.max(1)).max(1).min(n_frames);
+    for (group, chunk) in warped.chunks_mut(batch * out_r.len()).enumerate() {
+        chunk.par_chunks_mut(out_r.len()).enumerate().try_for_each(|(slot, pixels)| -> Result<()> {
+            let f = group * batch + slot;
             let (by0, bh) = source_band_for_strip(src_h, canvas, y0, strip_h, &homographies[f]);
             let lo = by0.saturating_sub(CFA_MARGIN);
             let hi = (by0 + bh + CFA_MARGIN).min(src_h);
             let rows = frames.read_rows(f, lo, hi - lo)?;
             let rgb = debayer_rcd_rows_f16(&rows, lo, src_w, src_h, by0, bh, bayer);
-            Ok((by0, bh, rgb))
-        })
-        .collect::<Result<Vec<_>>>()?;
+            for (dy, row) in pixels.chunks_mut(out_w).enumerate() {
+                let ry = (y0 + dy) as f64 + canvas.oy as f64;
+                for (x, dst) in row.iter_mut().enumerate() {
+                    let rx = x as f64 + canvas.ox as f64;
+                    let Some((sx, sy)) = homographies[f].apply(rx, ry) else { continue };
+                    if sx < 0.0 || sy < 0.0 || sx > wf || sy > hf { continue; }
+                    let c = sample_warped_rgb_band(&rgb, sx, sy, src_w, src_h, by0, bh, interp);
+                    *dst = [c[0], c[1], c[2], feather_weight(sx, sy, src_w, src_h, feather_px)];
+                }
+            }
+            Ok(())
+        })?;
+    }
 
     out_r
         .par_chunks_mut(out_w)
@@ -305,35 +339,21 @@ fn cpu_stack_strip(
         .zip(out_b.par_chunks_mut(out_w))
         .enumerate()
         .for_each(|(dy, ((row_r, row_g), row_b))| {
-            let ry = (y0 + dy) as f64 + canvas.oy as f64;
             let mut vals_r = Vec::with_capacity(n_frames);
             let mut vals_g = Vec::with_capacity(n_frames);
             let mut vals_b = Vec::with_capacity(n_frames);
             let mut vals_w = Vec::with_capacity(n_frames);
 
             for x in 0..out_w {
-                let rx = x as f64 + canvas.ox as f64;
                 vals_r.clear();
                 vals_g.clear();
                 vals_b.clear();
                 vals_w.clear();
 
                 for f in 0..n_frames {
-                    let Some((sx, sy)) = homographies[f].apply(rx, ry) else {
-                        continue;
-                    };
-                    if sx < 0.0 || sy < 0.0 || sx > wf || sy > hf {
-                        continue;
-                    }
-                    let (by0, bh, ref rgb) = bands[f];
-                    let c = sample_warped_rgb_band(rgb, sx, sy, src_w, src_h, by0, bh, interp);
-                    let fw = if feather_px > 0.0 {
-                        let edge_d = sx.min(wf - sx).min(sy.min(hf - sy)) as f32;
-                        let t = (edge_d / feather_px).clamp(0.0, 1.0);
-                        (t * t * (3.0 - 2.0 * t)).max(1e-3)
-                    } else {
-                        1.0
-                    };
+                    let c = warped[(f * strip_h + dy) * out_w + x];
+                    let fw = c[3];
+                    if fw == 0.0 { continue; }
                     vals_r.push(c[0] * scales[f][0] + offsets[f][0]);
                     vals_g.push(c[1] * scales[f][1] + offsets[f][1]);
                     vals_b.push(c[2] * scales[f][2] + offsets[f][2]);
@@ -420,6 +440,7 @@ fn cpu_drizzle_strip(
     bayer: BayerPattern,
     scale: usize,
     pixfrac: f32,
+    feather_px: f32,
     canvas: Canvas,
     y0: usize,
     homographies: &[Homography],
@@ -428,6 +449,7 @@ fn cpu_drizzle_strip(
     weights: &[f32],
     sigma_low: f32,
     sigma_high: f32,
+    window_budget: usize,
     out_r: &mut [f32],
     out_g: &mut [f32],
     out_b: &mut [f32],
@@ -440,6 +462,39 @@ fn cpu_drizzle_strip(
     let h_drop = 0.5 * (pixfrac as f64);
     let reach = h_out + h_drop;
 
+    // Drizzle reads CFA windows directly. For a large rotation, subdivide the
+    // output along X before acquiring all windows. Split only on source-pixel
+    // boundaries so the output sample centres and Bayer phase stay unchanged.
+    let window_bytes = homographies.iter().try_fold(0usize, |total, hm| {
+        let rows = source_band_for_strip_scaled(src_h, canvas, scale, y0, strip_h, hm).1;
+        rows.checked_mul(src_w)?.checked_mul(2)?.checked_add(total)
+    }).ok_or_else(|| StageError::new("drizzle window dimensions overflow"))?;
+    if window_bytes > window_budget {
+        if canvas.width == 1 {
+            return Err(StageError::new("drizzle windows exceed memory budget, reduce frame count"));
+        }
+        let half = canvas.width / 2;
+        for (x0, width) in [(0, half), (half, canvas.width - half)] {
+            let ox = canvas.ox.checked_add(x0 as i32)
+                .ok_or_else(|| StageError::new("drizzle tile offset overflow"))?;
+            let tile = Canvas { ox, width, ..canvas };
+            let tw = width * scale;
+            let mut r = vec![0.; tw * strip_h];
+            let mut g = vec![0.; tw * strip_h];
+            let mut b = vec![0.; tw * strip_h];
+            cpu_drizzle_strip(frames, src_w, src_h, bayer, scale, pixfrac, feather_px, tile, y0,
+                homographies, scales, offsets, weights, sigma_low, sigma_high, window_budget,
+                &mut r, &mut g, &mut b)?;
+            for y in 0..strip_h {
+                let off = y * out_w + x0 * scale;
+                let src = y * tw..(y + 1) * tw;
+                out_r[off..off + tw].copy_from_slice(&r[src.clone()]);
+                out_g[off..off + tw].copy_from_slice(&g[src.clone()]);
+                out_b[off..off + tw].copy_from_slice(&b[src]);
+            }
+        }
+        return Ok(());
+    }
     let windows: Vec<(usize, usize, Vec<u16>)> = (0..n_frames)
         .into_par_iter()
         .map(|f| -> Result<(usize, usize, Vec<u16>)> {
@@ -503,17 +558,18 @@ fn cpu_drizzle_strip(
                             sw[col] += area;
                         }
                     }
+                    let weight = weights[f] * feather_weight(sx, sy, src_w, src_h, feather_px);
                     if sw[0] > 0.0 {
                         vr.push(sv[0] / sw[0]);
-                        wr.push(weights[f] * sw[0]);
+                        wr.push(weight * sw[0]);
                     }
                     if sw[1] > 0.0 {
                         vg.push(sv[1] / sw[1]);
-                        wg.push(weights[f] * sw[1]);
+                        wg.push(weight * sw[1]);
                     }
                     if sw[2] > 0.0 {
                         vb.push(sv[2] / sw[2]);
-                        wb.push(weights[f] * sw[2]);
+                        wb.push(weight * sw[2]);
                     }
                 }
 
@@ -691,6 +747,9 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 h
             )));
         }
+        if cfg.bayer_override.is_none() {
+            bayer.check_header(&hdr, path)?;
+        }
         let c_idx = pick_calib_idx(&hdr);
         let src = FitsFrameSource {
             path: path.clone(),
@@ -705,6 +764,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
             data_buf.resize(w * h, 0.0);
             crate::profile::time(&crate::profile::P1_DECODE, || decode_pixels(raw_buf, hdr.bitpix, hdr.bscale, hdr.bzero, data_buf, path))?;
             crate::profile::time(&crate::profile::P1_CALIB, || calib.calibrate_cfa(data_buf));
+            crate::calib::check_calibrated(data_buf, path)?;
             let m = crate::profile::time(&crate::profile::P1_STARS, || {
                 analyze_cfa_with_count(data_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, count_limit, lum_buf)
             });
@@ -1018,7 +1078,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
         .iter()
         .map(|&i| regs[i].as_ref().unwrap())
         .collect();
-    let canvas = compute_canvas(w, h, &kept_regs, cfg.framing);
+    let canvas = compute_canvas(w, h, &kept_regs, cfg.framing)?;
     log(&format!(
         "canvas: {}x{} (offset {}, {}) framing {:?}",
         canvas.width, canvas.height, canvas.ox, canvas.oy, cfg.framing
@@ -1074,8 +1134,11 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
     };
 
     let drizzle = cfg.drizzle.max(1);
-    let out_w = canvas.width * drizzle;
-    let out_h = canvas.height * drizzle;
+    let out_w = canvas.width.checked_mul(drizzle).ok_or_else(|| StageError::new("stack width overflow"))?;
+    let out_h = canvas.height.checked_mul(drizzle).ok_or_else(|| StageError::new("stack height overflow"))?;
+    if out_w.checked_mul(out_h).is_none_or(|n| n > u32::MAX as usize) {
+        return Err(StageError::new("stack exceeds 32-bit pixel indexing, reduce framing or drizzle"));
+    }
     if drizzle > 1 {
         log(&format!(
             "stack: {drizzle}x CFA Bayer Drizzle (pixfrac {:.2}, output {out_w}x{out_h})",
@@ -1094,6 +1157,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 bayer,
                 drizzle,
                 cfg.pixfrac,
+                feather_px,
                 canvas,
                 &homographies,
                 &scales,
@@ -1141,6 +1205,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     bayer,
                     drizzle,
                     cfg.pixfrac,
+                    feather_px,
                     canvas,
                     y0,
                     &homographies,
@@ -1149,6 +1214,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                     &weights,
                     cfg.sigma_low,
                     cfg.sigma_high,
+                    1 << 30,
                     &mut r[off..off + len],
                     &mut g[off..off + len],
                     &mut b[off..off + len],
@@ -1156,18 +1222,7 @@ pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, mut log: F) -> Result<StackS
                 y0 += sh;
             }
         } else {
-            // Strip height so the debayered bands of all frames for one strip (12 B/px) stay
-            // within about 2 GB; field rotation makes the bands taller than the strip.
-            let mut strip_h_max = 128usize.min(canvas.height);
-            let band_bytes = |sh: usize| -> usize {
-                homographies
-                    .iter()
-                    .map(|hm| source_band_for_strip(h, canvas, canvas.height / 2, sh, hm).1 * w * 12)
-                    .sum()
-            };
-            while strip_h_max > 8 && band_bytes(strip_h_max) > (2usize << 30) {
-                strip_h_max /= 2;
-            }
+            let strip_h_max = cpu_strip_height(canvas.width, homographies.len())?;
             let mut y0 = 0usize;
             while y0 < canvas.height {
                 let sh = strip_h_max.min(canvas.height - y0);
@@ -1353,6 +1408,7 @@ pub(crate) fn pass1_blocks(
         calib.calibrate_cfa_rows(block, src_y0, src_rows, y0, rows);
         let v0 = (y0 - src_y0) * w;
         let valid = &block[v0..v0 + rows * w];
+        crate::calib::check_calibrated(valid, path)?;
 
         // The pixels that `cfa_channel_stats` samples: rows k*step and k*step + 1, columns
         // j*step and j*step + 1.
@@ -1405,6 +1461,14 @@ pub(crate) fn pass1_blocks(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cpu_warped_strip_is_bounded_even_for_rotated_frames() {
+        let sh = cpu_strip_height(3406, 1500).unwrap();
+        assert_eq!(sh, 13);
+        assert!(sh * 3406 * 1500 * 16 <= 1 << 30);
+        assert!(cpu_strip_height(usize::MAX, 1500).is_err());
+    }
 
     #[test]
     fn missing_temperature_uses_the_selected_master_even_with_duplicate_names() {
@@ -1621,7 +1685,32 @@ mod tests {
     }
 
     #[test]
+    fn drizzle_subdivision_preserves_sampling() {
+        let (w, h, n) = (96, 128, 4);
+        let store = store_of(&synthetic_frames(n, w, h), w, h, true, &std::env::temp_dir());
+        let canvas = Canvas { ox: 5, oy: 7, width: 85, height: 108 };
+        let homs = vec![Homography { m: [0., -1., 95., 1., 0., 0., 0., 0., 1.] }; n];
+        let run = |budget| {
+            let mut channels = vec![0.; 3 * 2 * canvas.width * 8];
+            let (r, gb) = channels.split_at_mut(2 * canvas.width * 8);
+            let (g, b) = gb.split_at_mut(r.len());
+            cpu_drizzle_strip(&store, w, h, BayerPattern::Grbg, 2, 0.8, 64., canvas, 0, &homs,
+                &[[1.; 3]; 4], &[[0.; 3]; 4], &[1.; 4], 3., 3., budget, r, g, b).unwrap();
+            channels
+        };
+        let expected = run(1 << 30);
+        assert!(expected.iter().any(|&v| v > 0.));
+        assert_eq!(expected, run(40_000));
+    }
+
+    #[test]
     fn wgpu_and_cpu_drizzle_match_on_synthetic_frames() {
+        for feather in [0.0, 64.0] {
+            compare_drizzle(feather);
+        }
+    }
+
+    fn compare_drizzle(feather: f32) {
         let (w, h, n) = (96usize, 128usize, 16usize);
         let frames = synthetic_frames(n, w, h);
         // Dithered sub-pixel shifts + small rotations so every Bayer channel has dense 2x coverage
@@ -1653,8 +1742,8 @@ mod tests {
             let sh = 32.min(out_h - y0);
             let (o, l) = (y0 * out_w, sh * out_w);
             cpu_drizzle_strip(
-                &store, w, h, BayerPattern::Grbg, scale, pixfrac, canvas, y0, &homs, &scales,
-                &offsets, &weights, 3.0, 3.0, &mut cr[o..o + l], &mut cg[o..o + l], &mut cb[o..o + l],
+                &store, w, h, BayerPattern::Grbg, scale, pixfrac, feather, canvas, y0, &homs, &scales,
+                &offsets, &weights, 3.0, 3.0, 1 << 30, &mut cr[o..o + l], &mut cg[o..o + l], &mut cb[o..o + l],
             )
             .unwrap();
             y0 += sh;
@@ -1665,7 +1754,7 @@ mod tests {
         if let Ok(gpu) = GpuStacker::try_new() {
             let (gr, gg, gb) = gpu
                 .stack_all_strips_drizzle(
-                    &store, w, h, BayerPattern::Grbg, scale, pixfrac, canvas, &homs, &scales,
+                    &store, w, h, BayerPattern::Grbg, scale, pixfrac, feather, canvas, &homs, &scales,
                     &offsets, &weights, 3.0, 3.0,
                 )
                 .unwrap();

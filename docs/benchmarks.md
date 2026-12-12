@@ -1,6 +1,6 @@
 # Benchmarks
 
-This page gives how long darkroom takes on three real sessions, on a Mac and on a Windows PC. It also compares the Rust version with the earlier Python version (Siril and GraXpert). [The current version](#the-current-version-on-the-mac) has the latest numbers, and [performance](performance.md) explains the changes that made each machine faster. The sections after it compare the machines and the two versions. I measured them on 9 and 10 December 2026, for `main` after the stacking speed-up (tks98/darkroom#35), with StarNet2 2.6.2.
+The [stack measurements](#stack-time-and-memory-on-the-mac) compare two frame cache budgets on the same Mac. The [full pipeline measurements](#full-pipeline-on-the-mac) cover three real sessions. The later sections compare the Mac and a Windows PC and the Rust and Python versions. Those earlier comparisons used `main` after tks98/darkroom#35 and StarNet2 2.6.2 on 9 and 10 December 2026.
 
 ## The data
 
@@ -27,7 +27,18 @@ Each run used the target's `darkroom.toml` from the gallery, with the same setti
 | AI models | ONNX Runtime CoreML | ONNX Runtime CUDA 12.9 + cuDNN 9 (`--features cuda`), or DirectML |
 | StarNet | StarNet2 2.6.2 (Apple Silicon, CoreML) for Rust; the older StarNet v2.0.2 for Python | not installed |
 
-## The current version on the Mac
+## Stack time and memory on the Mac
+
+On 12 December 2026, both builds used the same inputs, settings and two-slot Metal upload ring. The previous build (`11219b4`) used a fixed 16 GB frame budget. The new build chose 8 GiB on this 32 GiB machine.
+
+| Target | Previous stack time | New stack time | Previous peak | New peak | Memory saved |
+|---|---:|---:|---:|---:|---:|
+| M31 | 18.3 s | 16.4 s | 13.86 GB | 8.85 GB | 36% |
+| M42 | 10.8 s | 10.6 s | 15.06 GB | 9.00 GB | 40% |
+
+Each column reports one run per target. Peak includes the whole process during stacking. Both output FITS files matched byte for byte. Timings vary with disk and cache state. See [how the measurements were made](performance.md#sizing-the-frame-cache-to-the-machine) for repeat runs and the CPU memory calculation.
+
+## Full pipeline on the Mac
 
 Seconds for each stage, from the `timings:` line of one `run` on the M1 Max, on 10 December 2026. The build is `main` after the GPU stacking change (tks98/darkroom#40), the deconvolution fix (tks98/darkroom#43) and with `[denoise] stride = 192`, the default since then. Each target used its settings from the [gallery](gallery.md). M81/M82 now has two sessions, 261 subs, so its numbers do not compare with the tables below. Each target sets `sky_strength`. Denoise writes both strengths from one model pass.
 

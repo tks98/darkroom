@@ -53,9 +53,9 @@ Each of `--dark`, `--bias` and `--flats` takes either a master file or a folder 
 
 darkroom then calibrates the lights with the master dark, or with the master bias if there is no dark. It divides them by the master flat. The dark also gives the hot and cold pixels to fix.
 
-darkroom checks each calibration frame's path, size, modification time and file identity. A change rebuilds the master and causes a restack of the lights. A changed bias also rebuilds the flat. If a folder is on a drive that is not connected, darkroom uses the master that it built from that folder earlier.
+darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat. When a raw calibration folder is offline, darkroom can reuse its saved master.
 
-If an editor preserved the file size, identity and timestamps when it changed pixels, use `darkroom run --to stack --force` with the raw folders connected. This rebuilds the generated masters as well as the stack.
+Keep your own masters separate from the generated files in `masters/`. If a generated file has changed outside darkroom or lost its record, move it aside before rebuilding. With the raw folders connected, `darkroom run --to stack --force` rebuilds the generated masters and stack.
 
 Short flats (milliseconds) need no flat darks, because the bias replaces them. Without a bias, raw flats keep the camera's bias level and correct too weakly, and darkroom warns. With a dark and no raw flats, darkroom does not use the bias at all.
 
@@ -120,6 +120,8 @@ Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dar
 
 ## Re-running
 
+**Upgrading from stack algorithm 3 or earlier** requires one restack. Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 
 - its outputs exist
@@ -128,11 +130,11 @@ Add `--json` for every sub's numbers, and `--dark FILE` to subtract a master dar
 
 So after you change a setting, run the command again, and darkroom redoes only the affected stages. A change to `[finish] gamma` takes about a second, while a change to `[stack]` redoes everything.
 
-The stack's record also holds the number of subs and a digest of their paths, including the night folders. Adding or removing a sub triggers a restack even when the new sub is dated before the last stack. The record tracks all matching master darks used for temperature selection. Switching `--cpu` on or off changes the settings for `stack`, `bge`, `denoise` and `deconv`.
+The stack's record also holds the number of subs and a digest of their paths, sizes, modification times and platform-specific change or creation times. This includes the night folders. Use `--force` if an importer preserves all of this metadata when replacing a light. Adding or removing a sub triggers a restack even when the new sub is dated before the last stack. The record tracks all matching master darks used for temperature selection. Darkroom verifies the saved stack by SHA-256 before reuse. Model stages also record the pinned model digest and requested execution provider. Switching `--cpu` on or off changes the settings for `stack`, `bge`, `denoise` and `deconv`.
 
 Each record also holds the version of the stage's algorithm in darkroom. When a new version of darkroom changes how a stage computes its output, that stage and the stages after it run again. The records are the files `<work>/logs/<stage>.params.json`. They also hold the darkroom version, which does not cause a rerun.
 
-`stack` keeps no registered frames, so every stack starts from the subs. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
+`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
 
 | Flag | Effect |
 |---|---|
@@ -142,7 +144,7 @@ Each record also holds the version of the stage's algorithm in darkroom. When a 
 
 The stages are `stack`, `bge`, `color`, `denoise`, the optional `deconv`, `stretch`, `starnet` and `finish`. [How it works](pipeline.md) describes each one.
 
-`run` keeps an existing stack when its subs folder, dark library or calibration frames are not available, for example on an unplugged drive. This applies only when the settings are the ones the stack was made with. If darkroom cannot apply a changed calibration setting (a mistyped path, frames of another size), the run fails.
+If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
 
 ## Running one stage
 
@@ -174,7 +176,7 @@ To compare versions of the look before you choose, see [comparing variants](tuni
 
 ## Disk space and cleanup
 
-`stack` keeps no calibrated or registered frames in the work folder. It caches the calibrated frames in RAM, up to 16 GB (`DARKROOM_STACK_RAM_GB` changes that). If they do not all fit, it retains some frames and rereads the uncached subs while stacking. The work folder holds stage outputs, logs, masters and an optional reusable denoise prediction. The linear files (`stack.fit` through `denoised.fits`) are the largest. Keep them and `darkroom.toml`. Reprocessing from them is fast.
+`stack` keeps no calibrated or registered frames in the work folder. It budgets one quarter of physical memory for calibrated frames, capped at 16 GB (`DARKROOM_STACK_RAM_GB` changes that). If they do not all fit, it retains some frames and rereads the uncached subs while stacking. The work folder holds stage outputs, logs, masters and an optional reusable denoise prediction. You can delete `.denoise-prediction.bin` when darkroom is idle. This frees about 100 MB for an uncropped 3840 × 2160 image. The next denoise edit will run inference again. The linear files (`stack.fit` through `denoised.fits`) are the largest. Keep them and `darkroom.toml`. Reprocessing from them is fast.
 
 ## Sharing results
 
