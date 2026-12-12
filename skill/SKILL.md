@@ -109,7 +109,10 @@ For a single field at 1×, `darkroom stack --work WORK --report-only`
 previews the actual frame cuts, edge limits and possible crops. Add
 `--report-frames` for individual rejection reasons. This reads the subs
 again and leaves the work folder untouched. `--report` instead includes
-the report in a normal stack. The alternative crops are estimates only.
+the report in a normal stack. To try the wider crop without overwriting
+the main stack, run `darkroom stack --work WORK --framing coverage --out stack_coverage`.
+At least 95% of selected frames cover the crop, and up to three others
+contribute wherever they overlap. Check the edges for noise.
 
 Logs are in `WORK/logs/`. When a stage fails, read its log before you change
 anything.

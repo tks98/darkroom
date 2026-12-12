@@ -1,6 +1,6 @@
 //! 2-pass star registration: scale/rotation-invariant triangle hashing + RANSAC similarity
 //! seeding + iterative nearest-neighbor 3x3 homography refinement, frame quality filtering,
-//! canvas framing (min / cog / max), and per-channel add+scale normalization.
+//! canvas framing (min / coverage / cog / max), and per-channel add+scale normalization.
 
 use std::collections::HashMap;
 
@@ -9,6 +9,7 @@ use crate::stars::{FrameMetrics, Star};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Framing {
     Min,
+    Coverage,
     Cog,
     Max,
 }
@@ -17,6 +18,7 @@ impl Framing {
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "min" => Some(Self::Min),
+            "coverage" => Some(Self::Coverage),
             "cog" => Some(Self::Cog),
             "max" => Some(Self::Max),
             _ => None,
@@ -627,6 +629,7 @@ pub fn compute_canvas(w: usize, h: usize, regs: &[&Registration], framing: Frami
     let wf = (w - 1) as f64;
     let hf = (h - 1) as f64;
     Ok(match framing {
+        Framing::Coverage => crate::coverage::CoveragePlan::new(w, h, regs).canvas()?,
         // As Siril: the reference frame's size, centred on the mean centre of all frames, so a
         // session that drifted keeps the area most frames cover instead of the reference's.
         Framing::Cog => {

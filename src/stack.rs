@@ -608,6 +608,9 @@ pub(crate) fn run_stack_mode(
     mut log: impl FnMut(&str),
 ) -> Result<Option<StackSummary>> {
     let preview = report.is_some_and(|r| r.only);
+    if cfg.framing == Framing::Coverage && (cfg.mosaic || cfg.drizzle != 1) {
+        return Err(StageError::new("coverage framing requires a single field at 1x"));
+    }
     let t_total = Instant::now();
     if cfg.subs.is_empty() {
         return Err(StageError::new("no subs provided"));
@@ -1110,11 +1113,28 @@ pub(crate) fn run_stack_mode(
         .iter()
         .map(|&i| regs[i].as_ref().unwrap())
         .collect();
-    let canvas = compute_canvas(w, h, &kept_regs, cfg.framing);
-    if let (Some(options), Some(cuts), Some(exposures)) = (report, cuts, exposures) {
+    // Share the exact same rectangle between preview and integration. Partial
+    // frames only affect the bounds, never kept_indices or the stack weights.
+    let plan = (report.is_some() || cfg.framing == Framing::Coverage)
+        .then(|| crate::coverage::CoveragePlan::new(w, h, &kept_regs));
+    let canvas = match (&plan, cfg.framing) {
+        (Some(plan), Framing::Coverage) => {
+            let total = kept_regs.len();
+            let partial = plan.wider.as_ref().map_or(0, |(_, ids)| ids.len());
+            let full = total - partial;
+            let canvas = plan.canvas()?;
+            log(&format!(
+                "coverage: {full}/{total} frames cover the full crop ({:.2}%), {partial} partial, all {total} retained before pixel rejection",
+                100.0 * full as f64 / total as f64
+            ));
+            Ok(canvas)
+        }
+        _ => compute_canvas(w, h, &kept_regs, cfg.framing),
+    };
+    if let (Some(options), Some(cuts), Some(exposures), Some(plan)) = (report, cuts, exposures, plan) {
         crate::stack_report::show(
             options, cfg, w, h, &metrics, &regs, &kept_indices, &cuts, &exposures,
-            canvas.as_ref().ok().copied(), &mut log,
+            canvas.as_ref().ok().copied(), &plan, &mut log,
         );
         if preview {
             log("Preview complete. No stack written.");
@@ -1638,6 +1658,40 @@ mod tests {
         assert!(st.read_rows(0, 38, 3).is_err());
         drop(st);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn coverage_uses_partial_frame_only_where_it_overlaps() {
+        let (w, h, n) = (64, 48, 20);
+        // Alternating levels keep both values inside the clipping thresholds.
+        // The last bright frame starts at column 7 in the reference.
+        let frames: Vec<_> = (0..n).map(|i| {
+            pack_cfa_f16(&vec![if i % 2 == 0 { 0.25 } else { 0.5 }; w * h])
+        }).collect();
+        let store = store_of(&frames, w, h, true, &std::env::temp_dir());
+        let mut homs = vec![Homography::identity(); n];
+        homs[n - 1].m[2] = -7.0;
+        let regs: Vec<_> = homs.iter().map(|&ref_to_src| Registration {
+            ref_to_src, src_to_ref: ref_to_src.invert().unwrap(), inliers: 10, rms_px: 0.,
+        }).collect();
+        let refs: Vec<_> = regs.iter().collect();
+        let canvas = compute_canvas(w, h, &refs, Framing::Coverage).unwrap();
+        assert_eq!((canvas.ox, canvas.oy, canvas.width, canvas.height), (0, 0, w, h));
+        assert_eq!(compute_canvas(w, h, &refs, Framing::Min).unwrap().width, w - 7);
+        let check = |pixels: &[f32]| {
+            for (i, &value) in pixels.iter().enumerate() {
+                let expected = if i % w < 7 { 7.0 / 19.0 } else { 7.5 / 20.0 };
+                assert!((value - expected).abs() < 1e-5, "sample {i} = {value}, expected {expected}");
+            }
+        };
+        check(&cpu_stack(&store, w, h, canvas, &homs, 13));
+        if let Ok(gpu) = GpuStacker::try_new() {
+            let (r, g, b) = gpu.stack_all_strips(
+                &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs,
+                &vec![[1.; 3]; n], &vec![[0.; 3]; n], &vec![1.; n], 3., 3., 0., &mut |_| {},
+            ).unwrap();
+            for channel in [&r, &g, &b] { check(channel); }
+        }
     }
 
     #[test]

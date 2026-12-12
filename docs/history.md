@@ -326,3 +326,9 @@ Darkroom derives and caches a faster CoreML graph from the SHA-256-verified GraX
 Stack algorithm 4 validates Bayer phases and rejects nonfinite pixels before half-precision packing. Negative green neighborhoods use ordered bounds on CPU and GPU. Minimum framing checks the common footprint even after large rotations. A centred 481 × 301 pair a quarter turn apart has about 301 × 301 pixels in common. The old fallback kept all 481 columns. On the synthetic pair the new crop was 299 × 301 after fitting the transform to detected stars. Mosaic drizzle now applies the same 64-pixel edge weighting as regular mosaics. This can change the edges of overlapping panels.
 
 The M31 and M42 reference stacks were byte-identical to the previous algorithm, with zero changed pixels. The [memory comparison](performance.md#sizing-the-frame-cache-to-the-machine) used the default Metal ring. Existing version 3 stack records cause one restack. Reconnect the original drives for that run.
+
+### Coverage framing
+
+A few shifted subs can narrow the crop for a whole night. The optional [coverage framing](tuning.md#preview-the-crop-and-frame-selection) allows up to three partial frames while at least 95% of the selection covers the entire rectangle. Every selected exposure still contributes where it overlaps and passes rejection.
+
+On M42 the new mode kept all 703 selected subs and gained 11.67% in area. On M31 it kept 1,178 and gained 1.41%. In the area common to both framings M31 was pixel-identical. On M42 the wider field changed the global brightness scale by up to 0.0000195 on a 0–1 scale. See the [measurements](performance.md#framing-preview). The default remains `min`. Existing stacks need no rebuild unless the framing setting changes.

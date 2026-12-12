@@ -51,7 +51,7 @@ The stack record identifies the selected calibration inputs by path and content.
 
 | Key | Default | Meaning |
 |---|---|---|
-| `framing` | `min` | `min`, `cog` or `max` (see [tuning](tuning.md#framing)) |
+| `framing` | `min` | `min`, `coverage`, `cog` or `max` (see [tuning](tuning.md#framing)) |
 | `keep_fwhm` | 90 | percent of frames kept, sharpest first (weighted FWHM) |
 | `keep_round` | 90 | percent of frames kept, roundest stars first |
 | `keep_bkg` | 100 (off) | percent of frames kept, darkest sky first |
@@ -71,7 +71,9 @@ For a single field at 1×, `darkroom stack --report-only` previews the selection
 
 Drizzle helps most when the stars are small, about 2 pixels across or less. Seestar stars are about 4 pixels across, so the gain is small. I tried it on M81 and M42 on 10 December 2026. At the same image size, drizzle made the stars a little smaller and the sky a little smoother. It showed no new detail, M81's arms came out softer, and the run took three times as long (2 min 4 s against 37 s on M81). Most of that extra time is in `denoise` and StarNet.
 
-With `mosaic = true`, the framing is always `max`. If `framing` has another value, darkroom ignores it with a warning. Both regular stacking and 2× drizzle taper the contribution of each panel over the outer 64 source pixels to soften seams.
+Use `framing = "coverage"` for a single field at 1× to keep the [wider candidate](tuning.md#preview-the-crop-and-frame-selection) while using every selected exposure where it overlaps. At most three frames and at most 5% of the selected set can have partial coverage. If no wider candidate qualifies, darkroom uses the verified full-coverage crop. If neither crop exists, the stack stops with an error. Combining `coverage` with a mosaic or 2× drizzle gives an error.
+
+With `mosaic = true`, darkroom uses `max` for any other framing setting. Both regular stacking and 2× drizzle taper the contribution of each panel over the outer 64 source pixels to soften seams.
 
 `mosaic_crop` (flag `--mosaic-crop`) decides that crop:
 

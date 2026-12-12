@@ -77,6 +77,7 @@ pub(crate) enum Cmd {
         bias: Option<String>,
         #[arg(long)]
         flats: Option<String>,
+        /// min (default), coverage (at least 95%, single field at 1x), cog, or max
         #[arg(long)]
         framing: Option<String>,
         #[arg(long)]
