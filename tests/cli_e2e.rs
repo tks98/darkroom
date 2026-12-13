@@ -636,6 +636,10 @@ fn coverage_crop_uses_the_full_canvas_and_preserves_default_records() {
     let b = read_fits(&work.join("trial.fit")).unwrap();
     assert!(a.header.width * a.header.height > b.header.width * b.header.height);
     assert_eq!(a.data.len(), read_fits(&maps.join("coverage.fit")).unwrap().data.len());
+    fs::write(&config, "[stack]\ncrop_coverage = \"auto\"\n").unwrap();
+    assert!(run_stack(&work, &args).contains("auto coverage:"));
+    assert_eq!(params()["params"]["request"]["crop_coverage"], "auto");
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
     set(95);
     assert!(run_stack(&work, &args).contains("coverage crop:"));
     set(0);

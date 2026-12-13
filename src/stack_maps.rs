@@ -17,7 +17,12 @@ const MAPS: [(&str, &str); 4] = [
     ("effective.fit", "Effective frame count per channel, sum(w)^2 / sum(w^2)"),
 ];
 
+// Odd stride avoids sampling just one Bayer phase.
+const SAMPLE_STEP: usize = 67;
+
 pub(crate) struct MapWriter {
+    auto: bool,
+    samples: Vec<f32>,
     tmp: PathBuf,
     files: Vec<(File, u64)>,
     pixels: usize,
@@ -30,20 +35,22 @@ pub(crate) struct MapWriter {
 impl MapWriter {
     fn empty(pixels: usize) -> Self {
         Self {
-            tmp: PathBuf::new(), files: Vec::new(), pixels, written: 0,
+            auto: false, samples: Vec::new(), tmp: PathBuf::new(), files: Vec::new(), pixels, written: 0,
             plane: Vec::new(), coverage: None,
         }
     }
 
     pub fn for_stack(
-        stack: &Path, width: usize, height: usize, frames: usize, save: bool, crop: bool,
+        stack: &Path, width: usize, height: usize, frames: usize, save: bool, percent: Option<u8>,
     ) -> Result<Option<Self>> {
+        let crop = percent != Some(0);
         if !save && !crop { return Ok(None); }
         let mut writer = if save {
             Self::new(stack, width, height, frames)?
         } else {
             Self::empty(width * height)
         };
+        writer.auto = percent.is_none();
         if crop {
             writer.coverage = Some(Vec::with_capacity(writer.pixels));
         }
@@ -70,6 +77,12 @@ impl MapWriter {
         // A failed shared upload can restart at zero with staged uploads.
         if (offset != 0 && offset != self.written) || offset + strip.len() > self.pixels {
             return Err(StageError::new("unexpected diagnostic strip offset"));
+        }
+        if self.auto {
+            self.samples.truncate(offset.div_ceil(SAMPLE_STEP));
+            let start = offset.next_multiple_of(SAMPLE_STEP) - offset;
+            self.samples.extend(strip.iter().skip(start).step_by(SAMPLE_STEP)
+                .map(|pixel| pixel.iter().map(|channel| channel[3]).fold(f32::INFINITY, f32::min)));
         }
         if let Some(depth) = &mut self.coverage {
             depth.truncate(offset);
@@ -113,6 +126,45 @@ impl MapWriter {
         Ok(CoverageCrop { x, y, w, h, peak, floor, percent })
     }
 
+    pub fn auto_crop(
+        &mut self, width: usize, height: usize, green: &[f32], log: &mut impl FnMut(&str),
+    ) -> Result<CoverageCrop> {
+        use rayon::prelude::*;
+        let depth = self.coverage.take().ok_or_else(|| StageError::new("missing coverage data"))?;
+        if depth.len() != width * height || green.len() != depth.len() {
+            return Err(StageError::new("incomplete coverage data"));
+        }
+        let peak = depth.iter().copied().max().unwrap_or(0);
+        let mut levels = Vec::new();
+        for percent in (1..=20u8).rev().map(|n| n * 5) {
+            let floor = (u64::from(peak) * u64::from(percent)).div_ceil(100) as u32;
+            if floor > 0 && levels.last().map(|&(_, f)| f) != Some(floor) {
+                levels.push((percent, floor));
+            }
+        }
+        // Exact masks, independent row histograms. Keep the strictest threshold on ties.
+        let candidates: Vec<_> = levels.par_iter().map(|&(percent, floor)| {
+            let (y, x, h, w) = crate::mosaic::largest_rectangle_by(width, height, 2, |i| depth[i] >= floor);
+            CoverageCrop { x, y, w, h, peak, floor, percent }
+        }).collect();
+        let widest = candidates.iter().map(|c| c.w * c.h).max().unwrap_or(0);
+        let mut best = None;
+        for c in candidates {
+            let area = c.w * c.h;
+            if area == 0 || area < widest.div_ceil(2) { continue; }
+            let (noise, scatter) = c.edge_cost(width, &self.samples, green);
+            log(&format!("auto coverage: {}% {}x{} edge noise estimate {:.3}x, green variation {:.3}x",
+                c.percent, c.w, c.h, noise, scatter));
+            if noise <= 1.10 && scatter <= 1.15
+                && best.as_ref().is_none_or(|b: &CoverageCrop| area > b.w * b.h) {
+                best = Some(c);
+            }
+        }
+        best.ok_or_else(|| StageError::new(
+            "no reliable automatic crop. Inspect the maps and set --crop-coverage explicitly or use 0 to disable it"
+        ))
+    }
+
     pub fn full_path(&self) -> PathBuf {
         self.tmp.join("full.fit")
     }
@@ -152,6 +204,46 @@ pub(crate) struct CoverageCrop {
 }
 
 impl CoverageCrop {
+    // Compare effective depth with the core so gradual falloff cannot hide in
+    // the adjacent band. Compare green variation locally to avoid bright cores.
+    fn edge_cost(&self, width: usize, samples: &[f32], green: &[f32]) -> (f32, f32) {
+        let band = (self.w.min(self.h) / 12).clamp(1, 160);
+        let mut depth = [Vec::new(), Vec::new()];
+        let mut diff = [Vec::new(), Vec::new()];
+        for (j, &effective) in samples.iter().enumerate() {
+            let i = j * SAMPLE_STEP;
+            let (x, y) = (i % width, i / width);
+            if x < self.x || y < self.y || x >= self.x + self.w || y >= self.y + self.h { continue; }
+            let distance = (x - self.x).min(self.x + self.w - 1 - x)
+                .min(y - self.y).min(self.y + self.h - 1 - y);
+            let k = distance / band;
+            if k == 0 { depth[0].push(effective); }
+            if k >= 2 {
+                depth[1].push(effective);
+                continue;
+            }
+            let other = if x + 1 < self.x + self.w { i + 1 } else { i - 1 };
+            diff[k].push((green[i] - green[other]).abs());
+        }
+        if depth.iter().chain(&diff).any(|v| v.len() < 32) {
+            return (f32::INFINITY, f32::INFINITY);
+        }
+        let quantile = |v: &mut Vec<f32>, divisor: usize| {
+            let idx = v.len() / divisor;
+            *v.select_nth_unstable_by(idx, f32::total_cmp).1
+        };
+        let mut noise = 0.0_f32;
+        for divisor in [2, 10] {
+            let edge = quantile(&mut depth[0], divisor);
+            let inner = quantile(&mut depth[1], divisor);
+            if edge <= 0. || inner <= 0. { return (f32::INFINITY, 1.); }
+            noise = noise.max((inner / edge).sqrt());
+        }
+        let edge = quantile(&mut diff[0], 2);
+        let inner = quantile(&mut diff[1], 2);
+        (noise, if edge == inner { 1. } else { edge / inner })
+    }
+
     /// Copy rows towards the front of the original allocation. No interpolation.
     pub fn apply(&self, planes: [&mut Vec<f32>; 3], width: usize, header: &mut crate::fits::FitsHeader) {
         for plane in planes {
@@ -179,6 +271,45 @@ impl Drop for MapWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn automatic_crop_avoids_low_effective_edges_and_survives_retries() {
+        let (w, h) = (300, 240);
+        let mut writer = MapWriter::empty(w * h);
+        writer.auto = true;
+        writer.coverage = Some(Vec::new());
+        let mut pixels = vec![[[100., 0., 0., 100.]; 3]; w * h];
+        writer.write_strip(0, &pixels[..5000]).unwrap();
+        for (i, pixel) in pixels.iter_mut().enumerate() {
+            if i % w < 20 || i % w >= w - 20 {
+                pixel[2] = [75., 0., 0., 45.];
+            }
+        }
+        for (i, strip) in pixels.chunks(751).enumerate() {
+            writer.write_strip(i * 751, strip).unwrap();
+        }
+        assert_eq!(writer.samples.len(), (w * h).div_ceil(SAMPLE_STEP));
+        let crop = writer.auto_crop(w, h, &vec![0.; w * h], &mut |_| {}).unwrap();
+        assert_eq!((crop.x, crop.w, crop.percent), (20, 260, 100));
+    }
+
+    #[test]
+    fn automatic_crop_detects_gradual_falloff_and_refuses_tiny_fields() {
+        let mut writer = MapWriter::empty(300 * 300);
+        writer.auto = true;
+        writer.coverage = Some(Vec::new());
+        let pixels: Vec<_> = (0..300usize * 300).map(|i| {
+            let (x, y) = (i % 300, i / 300);
+            let distance = x.min(299 - x).min(y).min(299 - y);
+            let n = if distance < 25 { 65. } else if distance < 50 { 75. } else { 100. };
+            [[100., 0., 0., n]; 3]
+        }).collect();
+        writer.write_strip(0, &pixels).unwrap();
+        assert!(writer.auto_crop(300, 300, &vec![0.; pixels.len()], &mut |_| {}).is_err());
+        writer.coverage = Some(vec![1; 4]);
+        writer.samples = vec![1.];
+        assert!(writer.auto_crop(2, 2, &[0.; 4], &mut |_| {}).is_err());
+    }
 
     #[test]
     fn crop_counts_rejected_samples_but_never_invents_a_missing_colour() {

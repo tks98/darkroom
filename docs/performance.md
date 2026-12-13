@@ -184,6 +184,23 @@ I compared 32 × 32 sky tiles entirely inside the new strips with tiles in the o
 
 A 64-sub M42 sample exercised the mosaic plate-solving path on a single pointing and, separately, 2× drizzle with `pixfrac = 0.8`. Both retained 55 frames. The mosaic crop at 95% kept 1695 × 3449 pixels and preserved the shifted WCS. This did not test separate mosaic pointings. In drizzle the weakest colour peaked at 32 samples. At 25% every pixel in the 3692 × 7393 crop had at least eight samples per colour before clipping. At 95% no 2 × 2 patch qualified. The command returned an error and left the previous FITS intact.
 
+#### Automatic coverage prototype
+
+The optional `--crop-coverage auto` evaluates up to 20 thresholds on one integrated canvas. The exact rectangle searches run in parallel over the same coverage buffer. Only one extra effective frame count per 67 pixels survives strip processing. [Selection rules](tuning.md#crop-by-measured-coverage) explain the two edge checks.
+
+One release run per mode on a 32 GiB M1 Max, Metal shared uploads, no saved maps. The baseline used the manual-crop build with cropping off. These are stack times and macOS process footprints in decimal GB. Run-to-run variation and the cost of integrating the larger canvas both affect timings.
+
+| Field | Kept / input | Auto | Dimensions | Area gain | Default → auto | Peak GB |
+| --- | ---: | ---: | --- | ---: | --- | --- |
+| M31 | 1178 / 1467 | 70% | 2013 × 3546 | 23.36% | 16.0 → 23.5 s | 8.86 → 8.86 |
+| M42 | 703 / 816 | 70% | 1851 × 3632 | 28.84% | 8.3 → 12.6 s | 8.99 → 8.81 |
+| M42 2× drizzle | 55 / 64 | 25% | 3692 × 7393 | 28.14% | 0.9 → 2.1 s | 2.53 → 3.50 |
+
+All retained the default rectangle. The added-sky tile measurement above rose 5.0% for M31 and 2.0% for M42. The dark library was warmer than the lights by 9.4 and 11.9 °C respectively, held constant across variants. The drizzle sample used `pixfrac = 0.8`. Its 15% candidate looked acceptable against the adjacent band but implied a 22.8% edge noise increase against the core. The final choice lowered that estimate to 7.3% and retained at least eight pre-clipping samples per colour.
+
+Default and manual FITS files and skip records matched the previous build byte for byte on all three inputs. Repeat automatic runs matched with and without maps, with every pixel identical to its full-canvas source. These checks cover single pointings. The thresholds remain experimental.
+
+
 ### AI models
 
 A strength-only M42 denoise rerun took 1.68 s using the saved prediction and 9.22 s with fresh CoreML inference. The target and sky FITS files were byte-identical.

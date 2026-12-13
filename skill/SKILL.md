@@ -118,7 +118,9 @@ To test a crop based on actual sample counts, use
 `darkroom stack --work WORK --crop-coverage 95 --out trial`. It integrates
 the full canvas, then takes an upright crop. Inspect its dimensions and
 corners before adopting it. Sparse drizzle and mosaics can need a much
-lower percentage. With `--maps` the matching full canvas is `full.fit`
+lower percentage. Try `--crop-coverage auto` to compare thresholds after a
+single stack. Inspect the logged edge estimates and the weakest corner.
+With `--maps` the matching full canvas is `full.fit`
 inside the snapshot. See [measured coverage](../docs/tuning.md#crop-by-measured-coverage).
 
 For suspected trails or thin edges, add `--maps` to an actual stack.

@@ -177,6 +177,10 @@ The percentage is relative to the highest such count on the canvas, rounded up t
 
 This crop preserves the pixel values of the normalised full canvas. It does no rotation or interpolation. The full canvas costs more to stack and its brightness scale can differ from a smaller framing. [Performance measurements](performance.md#measured-coverage-crop) include the variation in the added sky.
 
+For an experimental automatic choice, try `darkroom stack --work m42 --crop-coverage auto --out trial_auto` or set `crop_coverage = "auto"`. The default stays off. Auto tests 5% to 100% in five-point steps after one integration. It takes the largest qualifying rectangle, preferring the stricter threshold on a tie. It ignores rectangles smaller than half the largest candidate and stops before saving if none passes. A manual percentage gives you control when the subject is off centre.
+
+Auto samples every 67th pixel and compares the outer twelfth of the short side (at most 160 pixels) with the interior beyond two such bands. It uses the weakest colour's effective frame count after rejection. At both the median and the tenth percentile, the square root of the interior-to-edge count ratio must be at most 1.10. This estimates the noise cost under equal frame noise. It also limits the median absolute horizontal green difference to 1.15 times the neighbouring inner band's value. Each comparison needs at least 32 samples. These limits describe whole bands. An individual corner can be noisier, and real sky structure can affect the green measurement. Inspect the result before adopting it.
+
 **Mosaics and 2× drizzle** can need a much lower percentage. Overlapping panels can give a high peak, and Bayer drizzle can leave red or blue samples sparse. Check the logged peak, minimum count and output dimensions. A strict setting can select only a small patch. If no 2 × 2 patch qualifies, darkroom stops before writing the image. Lower the percentage or set it to 0. For a diagonal mosaic, the default rotating crop may keep more of the target.
 
 ### Coverage and rejection maps

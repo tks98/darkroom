@@ -52,7 +52,7 @@ The stack record identifies the selected calibration inputs by path and content.
 | Key | Default | Meaning |
 |---|---|---|
 | `framing` | `min` | `min`, `coverage`, `cog` or `max` (see [tuning](tuning.md#framing)) |
-| `crop_coverage` | 0 (off) | Minimum percentage of peak per-pixel RGB coverage, integer 1–100. Uses the full canvas and an upright crop, overriding `framing` and `mosaic_crop`. See [coverage crop](tuning.md#crop-by-measured-coverage) (flag `--crop-coverage`). |
+| `crop_coverage` | 0 (off) | Minimum percentage of peak per-pixel RGB coverage, integer 1–100 or `"auto"` to compare area, effective frame counts and edge variation. Uses the full canvas and an upright crop, overriding `framing` and `mosaic_crop`. See [coverage crop](tuning.md#crop-by-measured-coverage) (flag `--crop-coverage`). |
 | `keep_fwhm` | 90 | percent of frames kept, sharpest first (weighted FWHM) |
 | `keep_round` | 90 | percent of frames kept, roundest stars first |
 | `keep_bkg` | 100 (off) | percent of frames kept, darkest sky first |

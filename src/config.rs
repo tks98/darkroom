@@ -315,7 +315,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "target", key: "look", typ: Str, default: Val::None, doc: "look preset name, or the path of a look .toml" },
         // [stack]
         SchemaEntry { section: "stack", key: "framing", typ: Str, default: Val::Str("min".into()), doc: "min (area common to all frames) | coverage (at least 95%, single field at 1x) | cog (centre of gravity) | max (bounding box)" },
-        SchemaEntry { section: "stack", key: "crop_coverage", typ: Int, default: Val::Int(0), doc: "upright crop from the full canvas at a percentage of peak RGB coverage (1 to 100, 0 off)" },
+        SchemaEntry { section: "stack", key: "crop_coverage", typ: AutoNum, default: Val::AutoNum(crate::config::AutoNum::Num(0.0)), doc: "upright crop from the full canvas at a percentage of peak RGB coverage (auto, 1 to 100, 0 off)" },
         SchemaEntry { section: "stack", key: "keep_fwhm", typ: Float, default: Val::Float(90.0), doc: "percent of frames kept by weighted FWHM" },
         SchemaEntry { section: "stack", key: "keep_round", typ: Float, default: Val::Float(90.0), doc: "percent of frames kept by roundness" },
         SchemaEntry { section: "stack", key: "keep_bkg", typ: Float, default: Val::Float(100.0), doc: "percent of frames kept by background level, darkest first (100 = no filter; lower it to drop cloud)" },
@@ -729,9 +729,10 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
             FRAMINGS.join(", ")
         )));
     }
-    let coverage = get(values, "stack", "crop_coverage").as_i64();
-    if !(0..=100).contains(&coverage) {
-        return Err(StageError::new("[stack] crop_coverage must be 0 (off) or 1 to 100 percent"));
+    if let AutoNum::Num(n) = get(values, "stack", "crop_coverage").as_auto_num() {
+        if !(0.0..=100.0).contains(&n) || n.fract() != 0.0 {
+            return Err(StageError::new("[stack] crop_coverage must be auto, 0 (off) or 1 to 100 percent"));
+        }
     }
     let mcrop = get(values, "stack", "mosaic_crop").as_str().unwrap().to_string();
     if !MOSAIC_CROPS.contains(&mcrop.as_str()) {
@@ -749,7 +750,7 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
         }
     }
     let drizzle = get(values, "stack", "drizzle").as_i64();
-    if coverage == 0 && framing == "coverage" && (drizzle != 1 || get(values, "stack", "mosaic").as_bool()) {
+    if get(values, "stack", "crop_coverage").as_auto_num().as_num() == Some(0.0) && framing == "coverage" && (drizzle != 1 || get(values, "stack", "mosaic").as_bool()) {
         return Err(StageError::new("coverage framing requires a single field at 1x (no mosaic or drizzle)"));
     }
     if drizzle != 1 && drizzle != 2 {
