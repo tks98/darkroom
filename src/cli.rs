@@ -200,6 +200,9 @@ pub(crate) enum Cmd {
         ghs_b: Option<f64>,
         #[arg(long)]
         ghs_hp: Option<f64>,
+        /// Reserve highlight headroom using linear brightness (0 to 1)
+        #[arg(long)]
+        highlights: Option<f64>,
         #[arg(long)]
         ghs_sp: Option<String>,
         #[arg(long)]
@@ -242,6 +245,9 @@ pub(crate) enum Cmd {
         black: Option<f64>,
         #[arg(long)]
         black_knee: Option<f64>,
+        /// Smooth colour noise while retaining brightness detail (0 to 1)
+        #[arg(long)]
+        chroma: Option<f64>,
         #[arg(long)]
         hdr: Option<f64>,
         #[arg(long)]
@@ -618,7 +624,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             run_single_stage(&work, "deconv", &s, None, true, || run_stage_deconv(&work, &s))
         }
         Cmd::Stretch {
-            work, config, asinh, shadows, target_bg, sat, method, ghs_d, ghs_b, ghs_hp, ghs_sp,
+            work, config, asinh, shadows, target_bg, sat, method, ghs_d, ghs_b, ghs_hp, highlights, ghs_sp,
             balance, sky_strength,
         } => {
             let mut ov = HashMap::new();
@@ -629,6 +635,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(v) = method { ov.insert(("stretch".into(), "method".into()), Val::Str(v)); }
             if let Some(v) = ghs_d { ov.insert(("stretch".into(), "ghs_d".into()), Val::Float(v)); }
             if let Some(v) = ghs_b { ov.insert(("stretch".into(), "ghs_b".into()), Val::Float(v)); }
+            if let Some(v) = highlights { ov.insert(("stretch".into(), "highlights".into()), Val::Float(v)); }
             if let Some(v) = ghs_hp { ov.insert(("stretch".into(), "ghs_hp".into()), Val::Float(v)); }
             if let Some(v) = ghs_sp { ov.insert(("stretch".into(), "ghs_sp".into()), parse_auto_num_flag(&v)?); }
             if let Some(v) = balance { ov.insert(("stretch".into(), "balance".into()), Val::Str(v)); }
@@ -644,7 +651,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Finish {
             work, config, gamma, star_strength, mid, sat, yb, core, sharpen, sharpen_radius,
-            black, black_knee, hdr, green, erode, blue_shift, core_white, palette, no_neutral, crop, crop_center, crop_scale,
+            black, black_knee, chroma, hdr, green, erode, blue_shift, core_white, palette, no_neutral, crop, crop_center, crop_scale,
             stars, out,
         } => {
             pipeline::validate_stem(&out, "final")?;
@@ -658,6 +665,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if let Some(v) = sharpen { ov.insert(("finish".into(), "sharpen".into()), Val::Float(v)); }
             if let Some(v) = sharpen_radius { ov.insert(("finish".into(), "sharpen_radius".into()), Val::Float(v)); }
             if let Some(v) = black { ov.insert(("finish".into(), "black".into()), Val::Float(v)); }
+            if let Some(v) = chroma { ov.insert(("finish".into(), "chroma".into()), Val::Float(v)); }
             if let Some(v) = black_knee { ov.insert(("finish".into(), "black_knee".into()), Val::Float(v)); }
             if let Some(v) = hdr { ov.insert(("finish".into(), "hdr".into()), Val::Float(v)); }
             if let Some(v) = green { ov.insert(("finish".into(), "green".into()), Val::Float(v)); }

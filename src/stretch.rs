@@ -330,6 +330,20 @@ pub fn sky_level_planes(r: &[f32], g: &[f32], b: &[f32], w: usize, h: usize, bal
     Ok(median_f32(&mut vals) as f64)
 }
 
+// Smoothly roll off the brightest part of the display curve. The linear
+// peak separates highlights even when the display peak has reached one.
+// One scale per pixel keeps RGB ratios fixed. At the knee the slope is one.
+fn highlight_scale(peak: f32, linear: f32, strength: f32) -> f32 {
+    let width = 0.38 * strength;
+    let knee = 1.0 - width;
+    if peak <= knee {
+        return 1.0;
+    }
+    let x = (peak - knee) / width;
+    let shoulder = x / (1.0 + x) + 0.48 * x * x * linear.clamp(0.0, 1.0).cbrt();
+    (knee + width * shoulder) / peak
+}
+
 pub struct StretchParams {
     pub asinh: f64,
     pub shadows: f64,
@@ -339,6 +353,7 @@ pub struct StretchParams {
     pub ghs_d: f64,
     pub ghs_b: f64,
     pub ghs_hp: f64,
+    pub highlights: f64,
     pub ghs_sp: AutoNum,
     pub balance: String,
 }
@@ -440,6 +455,20 @@ fn stretch_one<F: FnMut(&str)>(
         apply_saturation_above(&mut r, &mut g, &mut b, p.sat, sat_floor);
     }
     let curve = Curve { ghs_sp, clip, mid, sat_floor };
+    if p.highlights > 0.0 {
+        let balance = [bal[0] as f32, bal[1] as f32, bal[2] as f32];
+        r.par_iter_mut().zip(&mut g).zip(&mut b).enumerate()
+            .for_each(|(i, ((rv, gv), bv))| {
+                let peak = (*rv).max(*gv).max(*bv);
+                let linear = (img.data[i] * balance[0])
+                    .max(img.data[i + npix] * balance[1])
+                    .max(img.data[i + 2 * npix] * balance[2]);
+                let scale = highlight_scale(peak, linear, p.highlights as f32);
+                *rv *= scale;
+                *gv *= scale;
+                *bv *= scale;
+            });
+    }
     check_finite(&r, "stretch")?;
     check_finite(&g, "stretch")?;
     check_finite(&b, "stretch")?;
@@ -581,4 +610,22 @@ pub fn run_stretch<F: FnMut(&str)>(
         "[darkroom] blended after the stretch: mask mean {mean_m:.3}, {pct_hi:.1}% above 0.5 (preview stretched_mask.jpg)"
     ));
     Ok(())
+}
+
+#[test]
+fn highlights_preserve_shadows_and_separate_display_whites() {
+    for strength in [0.25, 0.55, 1.] {
+        let mut previous = 0.;
+        for i in 0..=1000 {
+            let peak = i as f32 / 1000.;
+            let scale = highlight_scale(peak, 0.5, strength);
+            if peak <= 0.62 {
+                assert_eq!(scale, 1.);
+            }
+            assert!(peak * scale >= previous && scale <= 1.);
+            previous = peak * scale;
+        }
+        assert!(highlight_scale(1., 0.1, strength) < highlight_scale(1., 0.9, strength));
+        assert!(highlight_scale(1., 1., strength) < 1.);
+    }
 }

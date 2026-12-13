@@ -301,3 +301,7 @@ Before these changes, the first PC runs had the subs and the work folder on a SA
 - `DARKROOM_STACK_RAM_GB` and `DARKROOM_STACK_OVERFLOW` change the RAM budget and what happens beyond it.
 - On macOS, `sample <pid>` shows where a running `darkroom` spends its time. The changes in tks98/darkroom#46 came from it.
 - For `denoise` and `deconv`, compare the time per tile in the stage log. A model that falls back to the CPU still says CoreML or DirectML in the log. Each tile then takes 10 or more times as long.
+
+### Optional colour smoothing
+
+With `[finish] chroma` enabled, the filter works on the cropped image and holds three extra float32 values per pixel, about 53 MB for the 1714 × 2571 M31 export. It visits at most 81 neighbours per pixel. On the M1 Max one release finish run on M31 took 1.2 s at 0.6, compared with 1.1 s with the filter off. These are single runs including export. At zero the allocation and filtering are skipped.

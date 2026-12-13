@@ -145,6 +145,7 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
         sharpen_radius: s.get_f64("finish", "sharpen_radius"),
         black: s.get_f64("finish", "black"),
         black_knee: s.get_f64("finish", "black_knee"),
+        chroma: s.get_f64("finish", "chroma"),
         hdr: s.get_f64("finish", "hdr"),
         green: s.get_f64("finish", "green"),
         erode: s.get_i64("finish", "erode").max(0) as usize,
@@ -633,6 +634,7 @@ pub fn run_stage_stretch(work: &Path, s: &Settings) -> Result<()> {
         ghs_d: s.get_f64("stretch", "ghs_d"),
         ghs_b: s.get_f64("stretch", "ghs_b"),
         ghs_hp: s.get_f64("stretch", "ghs_hp"),
+        highlights: s.get_f64("stretch", "highlights"),
         ghs_sp: s.get_auto_num("stretch", "ghs_sp"),
         balance: s.get_str("stretch", "balance").unwrap_or("1,1,1").to_string(),
     };
@@ -886,6 +888,10 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
         "stretch" => {
             let method = s.get_str("stretch", "method").unwrap_or("asinh");
             let mut m = serde_json::Map::new();
+            let highlights = s.get_f64("stretch", "highlights");
+            if highlights != 0.0 {
+                m.insert("highlights".into(), serde_json::json!(highlights));
+            }
             m.insert("shadows".into(), serde_json::json!(s.get_f64("stretch", "shadows")));
             m.insert("target_bg".into(), serde_json::json!(s.get_f64("stretch", "target_bg")));
             m.insert("sat".into(), serde_json::json!(s.get_f64("stretch", "sat")));
@@ -944,7 +950,7 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             if knee != 0.0 {
                 v["black_knee"] = serde_json::json!(knee);
             }
-            for key in ["hdr", "green"] {
+            for key in ["hdr", "green", "chroma"] {
                 let x = s.get_f64("finish", key);
                 if x != 0.0 {
                     v[key] = serde_json::json!(x);

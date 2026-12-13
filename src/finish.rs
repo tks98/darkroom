@@ -24,6 +24,7 @@ pub struct FinishParams {
     pub black: f64,
     /// Width of a soft knee at `black` (0 = hard clip).
     pub black_knee: f64,
+    pub chroma: f64,
     pub erode: usize,
     pub neutral: bool,
     pub crop: CropSpec,
@@ -54,6 +55,7 @@ impl Default for FinishParams {
             sharpen_radius: 2.0,
             black: 0.02,
             black_knee: 0.0,
+            chroma: 0.0,
             erode: 0,
             neutral: true,
             crop: CropSpec::None,
@@ -484,6 +486,56 @@ pub fn recolour(img: &mut RgbImage, blue_shift: f64, core_white: f64) {
     });
 }
 
+// Bilateral smoothing of colour differences, guided by display luma.
+// Keep edges (especially stellar cores) sharp and avoid bleeding a strong
+// colour boundary into a neighbouring region of similar brightness.
+fn smooth_chroma(img: &mut RgbImage, amount: f32) {
+    let w = img.width;
+    let h = img.height;
+    let samples: Vec<[f32; 3]> = img.data.par_chunks_exact(3).map(|p| {
+        let y = 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+        [y, p[0] - p[1], p[2] - p[1]]
+    }).collect();
+    // Gaussian spatial weights at sigma 2 px, truncated at two sigma.
+    const SPACE: [f32; 5] = [1., 0.8825, 0.6065, 0.3247, 0.1353];
+    const RADIUS: usize = SPACE.len() - 1;
+    img.data.par_chunks_mut(3 * w).enumerate().for_each(|(y, row)| {
+        for (x, pixel) in row.chunks_exact_mut(3).enumerate() {
+            let [luma, rg, bg] = samples[y * w + x];
+            let (mut sum, mut red, mut blue) = (0., 0., 0.);
+            for sy in y.saturating_sub(RADIUS)..=(y + RADIUS).min(h - 1) {
+                let line = &samples[sy * w..(sy + 1) * w];
+                for sx in x.saturating_sub(RADIUS)..=(x + RADIUS).min(w - 1) {
+                    let [l, r, b] = line[sx];
+                    let dl = (l - luma) * 12.;
+                    let dr = (r - rg) * 4.5;
+                    let db = (b - bg) * 4.5;
+                    let range = 1. + dl * dl + dr * dr + db * db;
+                    let weight = SPACE[sy.abs_diff(y)] * SPACE[sx.abs_diff(x)] / (range * range);
+                    red += weight * (r - rg);
+                    blue += weight * (b - bg);
+                    sum += weight;
+                }
+            }
+            // Keep the weighted RGB sum fixed. Shorten the entire correction
+            // to fit the gamut without clipping channels independently.
+            let green = -0.2126 * red - 0.0722 * blue;
+            let delta = [green + red, green, green + blue];
+            let mut scale = amount / sum;
+            for (&v, d) in pixel.iter().zip(delta) {
+                if v + scale * d < 0. {
+                    scale = -v / d;
+                } else if v + scale * d > 1. {
+                    scale = (1. - v) / d;
+                }
+            }
+            for (v, d) in pixel.iter_mut().zip(delta) {
+                *v = (*v + scale * d).clamp(0., 1.);
+            }
+        }
+    });
+}
+
 pub fn run_finish<F: FnMut(&str)>(
     original_path: &Path,
     starless_path: Option<&Path>,
@@ -662,6 +714,9 @@ pub fn run_finish<F: FnMut(&str)>(
         remove_green(&mut out_img.data, p.green);
     }
 
+    if p.chroma > 0.0 {
+        smooth_chroma(&mut out_img, p.chroma as f32);
+    }
     check_finite(&out_img.data, "finish")?;
     let tif_dst = Path::new(&format!("{}.tif", out_base.display())).to_path_buf();
     let jpg_dst = Path::new(&format!("{}.jpg", out_base.display())).to_path_buf();
@@ -678,4 +733,21 @@ pub fn run_finish<F: FnMut(&str)>(
         out_img.width
     ));
     Ok(())
+}
+
+#[test]
+fn chroma_preserves_luma_edges_and_gamut() {
+    let luma = |p: &[f32]| 0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2];
+    let mut data = [0.2, 0.2, 0.2].repeat(25);
+    data[0..3].copy_from_slice(&[1., 0., 0.]);
+    data[36..39].copy_from_slice(&[0.24, 0.19, 0.2]);
+    data[72..75].copy_from_slice(&[0.9, 0.92, 1.]);
+    let mut img = RgbImage::new(5, 5, data.clone());
+    smooth_chroma(&mut img, 1.);
+    assert!((img.data[36] - img.data[37]).abs() < 0.02);
+    assert!(img.data[74] > 0.999);
+    for (src, dst) in data.chunks_exact(3).zip(img.data.chunks_exact(3)) {
+        assert!((luma(src) - luma(dst)).abs() < 1e-6);
+        assert!(dst.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
 }
