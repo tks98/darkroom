@@ -39,7 +39,7 @@ Current limits include a beginner import path aimed at original S30 and S30 Pro 
 
 ### Alpha 9 · Shared engine and agent access — in progress
 
-The [first working preview](agent-workflow.md) covers one explicitly selected snapshot, the six regional controls, measurements, previews, experiments and manual version handoff. Library discovery, automatic handoff and pipeline jobs remain open.
+The [working preview](agent-workflow.md) covers opt-in project discovery, automatic updates, six regional controls, matched inspection sheets, background comparisons and a proposal inbox in Versions. Standalone snapshots still work. Raw processing jobs, richer provenance, cross-client history and durable job recovery remain open.
 
 **Acceptance task** — Find an authorised M31 project, inspect the current edit and masks, try three dust-lane treatments, compare identical areas, explain the choice and save a candidate the photographer can open in the native Versions menu. No screenshots, UI scripting or writes to the source photographs.
 

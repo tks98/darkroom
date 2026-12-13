@@ -57,3 +57,9 @@ Keep the snapshot private. It contains uncropped image pixels. A remote
 agent can receive previews unless you launch the bundled darkroom-cli with
 --metrics-only. Import a proposed JSON file with File → Import Agent Proposal
 while the original edit is active. Find the candidate under Versions.
+
+To keep sharing selected projects, choose File → Share Project with Agents.
+Check the name and privacy notice. File → Copy Agent Configuration provides
+a local MCP configuration. It lets agents receive image previews and suggest
+edits. Keep its paths private. Review suggestions under Versions. Stop
+sharing from File to remove the shared copy and its pending proposal.

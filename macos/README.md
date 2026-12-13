@@ -45,7 +45,9 @@ The first colour calibration for a field can take longer while Darkroom download
 
 ## Agent editing preview in Alpha 9
 
-Use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
+Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Configuration** provides local MCP settings. Review incoming candidates under **Versions**. Stop sharing from File to revoke access and remove the shared copy.
+
+For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
 
 ## Selective edits in Alpha 8
 

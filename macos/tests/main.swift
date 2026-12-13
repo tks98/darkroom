@@ -527,3 +527,34 @@ changedAgentSession.values["skyLight"] = 0.5
 let changedSnapshot = try AgentSnapshot(changedAgentSession)
 precondition((try? changedSnapshot.validate(proposalData)) == nil)
 print("Agent handoff, version persistence and stale edit checks passed")
+
+// One explicit grant follows this edit only. The app owns the version inbox.
+let shared = AgentAccess(cropped)
+try shared.publish(snap,title:"Test field",parent:AgentSnapshot.parent(cropped))
+precondition(shared.grant?.revision == snap.revision)
+let incoming = Process()
+incoming.executableURL = root.appendingPathComponent("darkroom-cli")
+incoming.arguments = ["agent","--library",AgentAccess.root.path,"--allow-proposals"]
+let incomingPipe = Pipe()
+incoming.standardInput = incomingPipe
+incoming.standardOutput = FileHandle.nullDevice
+try incoming.run()
+let sharedCall: [String:Any] = ["name":"darkroom_propose","arguments":[
+    "project":shared.folder.lastPathComponent,"name":"Gentle sky","settings":["skyColor":-0.3],"revision":snap.revision] as [String:Any]]
+try incomingPipe.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:sharedCall))
+incomingPipe.fileHandleForWriting.closeFile()
+incoming.waitUntilExit()
+precondition(incoming.terminationStatus == 0 && shared.pending?.name == "Gentle sky")
+versionButton.library = agentLibrary
+versionButton.menuNeedsUpdate(versionMenu)
+guard let offer = versionMenu.items.firstIndex(where:{ $0.title.contains("Gentle sky") }) else { fatalError("No shared proposal") }
+versionMenu.performActionForItem(at:offer)
+wait { !agentLibrary.busy }
+precondition(agentLibrary.current?.values == cropped.values && shared.pending == nil)
+precondition(agentLibrary.current?.history.versions?.first?.settings["skyColor"] == -0.3)
+agentLibrary.edit(proposedValues)
+wait { agentLibrary.canExport && shared.grant?.revision != snap.revision }
+agentLibrary.stopSharing([shared.folder])
+wait { !agentLibrary.busy }
+precondition(shared.grant == nil && !FileManager.default.fileExists(atPath:shared.folder.appendingPathComponent("base.tif").path))
+print("Agent sharing, Versions inbox, refresh and revocation passed")

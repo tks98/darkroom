@@ -156,6 +156,7 @@ final class Library: ObservableObject {
         projects = indexFile.flatMap { try? Data(contentsOf:$0) }
             .flatMap { try? PropertyListDecoder().decode(ProjectIndex.self,from:$0) } ?? ProjectIndex()
     }
+    let agentQueue = DispatchQueue(label:"Darkroom.agent",qos:.utility)
     let previewQueue = DispatchQueue(label:"Darkroom.preview", qos:.userInitiated)
     var pending: DispatchWorkItem?
     var previewHandle: OperationHandle?

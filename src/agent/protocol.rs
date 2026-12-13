@@ -1,7 +1,8 @@
+use super::library::Router;
 use super::*;
 use std::io::BufRead;
 
-fn tools(session: &Session) -> Vec<Value> {
+fn tools(session: &Router) -> Vec<Value> {
     let fields: serde_json::Map<_, _> = KEYS
         .iter()
         .map(|key| {
@@ -28,10 +29,33 @@ fn tools(session: &Session) -> Vec<Value> {
         list.push(tool("darkroom_preview","Render the photograph or a white-on-black weight mask. Native crop or scaled overview. Measurements cover the entire visible photograph.",json!({"settings":settings,"mask":{"type":"string","enum":["subject","stars","background"]},"size":{"type":"integer","minimum":64,"maximum":1536,"default":1024},"crop":crop}),vec![]));
         batch["size"] = json!({"type":"integer","minimum":64,"maximum":768,"default":640});
         batch["crop"] = crop;
+        batch["inspect"] = json!({"type":"boolean","description":"Matched sheets with overview above 1:1 bright, high-contrast and quiet patches, left to right. Omit size and crop."});
     }
-    list.push(tool("darkroom_experiment","Compare the current edit followed by up to three independent variants. Same crop and scale for every image. Full visible image metrics.",batch,vec!["variants"]));
-    if session.proposal.is_some() {
+    list.push(tool("darkroom_experiment","Compare the current edit followed by up to three independent variants. Same crop and scale for every image. Full visible image metrics.",batch.clone(),vec!["variants"]));
+    if session.mcp {
+        list.push(tool("darkroom_start_experiment","Run a comparison in the background. Collect its result with darkroom_job before starting other work.",batch,vec!["variants"]));
+    }
+    if session.proposals {
         list.push(tool("darkroom_propose","Write one new candidate for human review at the configured destination. Leaves the active version unchanged.",json!({"revision":{"type":"string"},"name":{"type":"string","minLength":1,"maxLength":80},"settings":settings}),vec!["revision","name","settings"]));
+    }
+    if session.library.is_some() {
+        for entry in &mut list {
+            let schema = &mut entry["inputSchema"];
+            schema["properties"]["project"] = json!({"type":"string","pattern":"^[0-9a-f]{64}$","description":"ID from darkroom_list_projects"});
+            schema["required"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!("project"));
+        }
+        list.push(tool(
+            "darkroom_list_projects",
+            "List only projects explicitly shared from Darkroom.",
+            json!({}),
+            vec![],
+        ));
+    }
+    if session.mcp {
+        list.push(tool("darkroom_job","Check, pause, resume or cancel the current comparison. Pause takes effect between renders. The final response contains the comparison once.",json!({"job":{"type":"string"},"action":{"type":"string","enum":["status","pause","resume","cancel"]}}),vec!["job","action"]));
     }
     list
 }
@@ -40,7 +64,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0","id":id,"error":{"code":code,"message":message}})
 }
 
-fn call(session: &mut Session, params: &Value) -> Result<Value> {
+fn call(session: &mut Router, params: &Value) -> Result<Value> {
     let name = params["name"]
         .as_str()
         .ok_or_else(|| invalid("Expected tool name"))?;
@@ -59,7 +83,7 @@ enum State {
     Waiting,
     Ready,
 }
-fn rpc(session: &mut Session, state: &mut State, msg: Value) -> Option<Value> {
+fn rpc(session: &mut Router, state: &mut State, msg: Value) -> Option<Value> {
     let id = &msg["id"];
     let method = msg["method"].as_str();
     if msg["jsonrpc"] != "2.0"
@@ -100,7 +124,7 @@ fn rpc(session: &mut Session, state: &mut State, msg: Value) -> Option<Value> {
 }
 
 pub(super) fn serve(
-    mut session: Session,
+    mut session: Router,
     mut input: impl BufRead,
     mut output: impl Write,
     mcp: bool,

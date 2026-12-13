@@ -18,10 +18,18 @@ let library = Library(indexFile:ProjectIndex.file)
 // otherwise only available while that menu is open on Sonoma.
 final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(copyConfig) { return true }
+        if item.action == #selector(revokeAll) {
+            return !library.busy && NSApp.modalWindow == nil && FileManager.default.fileExists(atPath:AgentAccess.root.path)
+        }
         guard library.current != nil, library.setup == nil, library.job == nil,
               !library.comparingStacks, !library.selecting, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
               NSApp.modalWindow == nil else { return false }
         switch item.action {
+        case #selector(agentAccess):
+            let shared = library.current.map { AgentAccess($0).grant != nil } ?? false
+            item.title = shared ? "Stop Sharing This Project" : "Share Project with Agents…"
+            return shared || library.canExport
         case #selector(addNight): return library.canExport && library.current?.info.nativeProject == true
         case #selector(compareNights): return library.canExport && !library.relatedStacks.isEmpty
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
@@ -34,6 +42,9 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     }
     @objc func addNight() { library.addObservations() }
     @objc func compareNights() { library.comparingStacks = true }
+    @objc func agentAccess() { library.shareWithAgents() }
+    @objc func copyConfig() { library.copyAgentConfiguration() }
+    @objc func revokeAll() { library.stopAllSharing() }
     @objc func snapshot() { library.agentSnapshot(importing:false) }
     @objc func proposal() { library.agentSnapshot(importing:true) }
     @objc func selective() { library.selecting = true }
@@ -76,6 +87,9 @@ let commands = WorkspaceCommands()
 commands.add("File", [
     ("Add Observations…",#selector(WorkspaceCommands.addNight),"a",true),
     ("Compare Nights…",#selector(WorkspaceCommands.compareNights),"y",false),
+    ("Share Project with Agents…",#selector(WorkspaceCommands.agentAccess),"",false),
+    ("Copy Agent Configuration",#selector(WorkspaceCommands.copyConfig),"",false),
+    ("Stop All Agent Sharing…",#selector(WorkspaceCommands.revokeAll),"",false),
     ("Create Agent Snapshot…",#selector(WorkspaceCommands.snapshot),"",false),
     ("Import Agent Proposal…",#selector(WorkspaceCommands.proposal),"",false),
     ("Save Version…",#selector(WorkspaceCommands.saveVersion),"s",false),

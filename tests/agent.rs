@@ -137,3 +137,86 @@ fn verify_snapshot_and_never_replace_a_proposal() {
         .status
         .success());
 }
+
+#[test]
+fn shared_projects_are_opt_in_and_revocable() {
+    use std::io::{BufRead, BufReader};
+    let f = Fixture::new();
+    let id = "b".repeat(64);
+    let dir = f.0.join(&id);
+    fs::create_dir(&dir).unwrap();
+    for file in ["base.tif", "session.json"] {
+        fs::copy(f.0.join(file), dir.join(file)).unwrap();
+    }
+    let revision = sha256_file(&dir.join("session.json")).unwrap();
+    let marker = dir.join("access.json");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_darkroom"))
+        .args(["mcp", "--library"])
+        .arg(&f.0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    writeln!(input,"{}",json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})).unwrap();
+    let mut line = String::new();
+    reader.read_line(&mut line).unwrap();
+    writeln!(
+        input,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    let mut call = |name: &str, args: Value| {
+        writeln!(input,"{}",json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
+        serde_json::from_str::<Value>(&line).unwrap()
+    };
+    assert_eq!(
+        call("darkroom_list_projects", json!({}))["result"]["structuredContent"]["projects"],
+        json!([])
+    );
+    fs::write(
+        &marker,
+        json!({"title":"Test","revision":revision}).to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        call("darkroom_list_projects", json!({}))["result"]["structuredContent"]["projects"][0]
+            ["project"],
+        id
+    );
+    assert_eq!(
+        call("darkroom_project", json!({"project":"../"}))["result"]["isError"],
+        true
+    );
+    assert_eq!(
+        call("darkroom_project", json!({"project":id}))["result"]["structuredContent"]
+            ["canPropose"],
+        false
+    );
+    let batch = json!({"project":id,"variants":[{"skyLight":0.2}],"inspect":true});
+    let sheets = call("darkroom_experiment", batch.clone());
+    assert_eq!(sheets["result"]["content"].as_array().unwrap().len(), 3);
+    assert!(sheets["result"]["structuredContent"]["regions"]["quiet"].is_array());
+    let start = call("darkroom_start_experiment", batch.clone());
+    let job = &start["result"]["structuredContent"]["job"];
+    assert!(job.is_string());
+    let cancel = call("darkroom_job", json!({"job":job,"action":"cancel"}));
+    assert_eq!(cancel["result"]["structuredContent"]["state"], "cancelled");
+    let start = call("darkroom_start_experiment", batch.clone());
+    let job = &start["result"]["structuredContent"]["job"];
+    fs::remove_file(marker).unwrap();
+    assert_eq!(
+        call("darkroom_job", json!({"job":job,"action":"status"}))["result"]["isError"],
+        true
+    );
+    assert_eq!(
+        call("darkroom_project", json!({"project":id}))["result"]["isError"],
+        true
+    );
+    drop(input);
+    assert!(child.wait().unwrap().success());
+}

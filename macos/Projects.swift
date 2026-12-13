@@ -112,6 +112,7 @@ extension Library {
 
     func updateThumbnail() {
         guard let item = current, item.values == (item.rendered ?? item.initial) else { return }
+        publishAgentEdit(item)
         let id = item.id, pixels = item.preview ?? item.original, history = item.historyFile.lastPathComponent
         projectQueue.async {
             guard let data = RecentProject.thumbnail(CGImageSourceCreateWithData(pixels as CFData,nil)) else { return }

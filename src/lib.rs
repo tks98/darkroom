@@ -32,6 +32,7 @@ pub mod get_starnet;
 pub mod gpu;
 pub mod image_io;
 pub mod inspect;
+mod inspection;
 pub mod models;
 pub mod mosaic;
 pub mod onnx;

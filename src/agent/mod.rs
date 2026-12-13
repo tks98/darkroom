@@ -1,4 +1,6 @@
 //! Desktop adapters for a single user-selected snapshot. Tool arguments never carry paths.
+mod jobs;
+mod library;
 mod protocol;
 use crate::{
     analysis,
@@ -21,8 +23,14 @@ use tiff::decoder::{Decoder, DecodingResult};
 #[derive(clap::Args)]
 pub(crate) struct Options {
     /// Private directory containing session.json and base.tif
-    #[arg(long)]
-    session: PathBuf,
+    #[arg(long, required_unless_present = "library", conflicts_with = "library")]
+    session: Option<PathBuf>,
+    /// Folder of approved snapshots managed by the Mac app
+    #[arg(long, conflicts_with = "proposal")]
+    library: Option<PathBuf>,
+    /// Allow a pending candidate in each shared project's Versions menu
+    #[arg(long, requires = "library")]
+    allow_proposals: bool,
     /// Suppress all image responses
     #[arg(long)]
     metrics_only: bool,
@@ -66,8 +74,8 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 }
 
 impl Session {
-    fn open(options: Options) -> Result<Self> {
-        let manifest = read(&options.session.join("session.json"), 16384)?;
+    fn open(directory: &Path, metrics_only: bool, proposal: Option<PathBuf>) -> Result<Self> {
+        let manifest = read(&directory.join("session.json"), 16384)?;
         let info: Snapshot =
             serde_json::from_slice(&manifest).map_err(|_| invalid("Invalid session.json"))?;
         if info.settings.len() != KEYS.len()
@@ -77,7 +85,7 @@ impl Session {
         {
             return Err(invalid("Invalid snapshot version or parent"));
         }
-        let bytes = read(&options.session.join("base.tif"), 128 << 20)?;
+        let bytes = read(&directory.join("base.tif"), 128 << 20)?;
         if hex::encode(Sha256::digest(&bytes)) != info.sha256 {
             return Err(invalid("Snapshot checksum mismatch"));
         }
@@ -103,8 +111,8 @@ impl Session {
         Ok(Self {
             edit: Experiment::new(base, info.settings, info.crop)?,
             revision: hex::encode(Sha256::digest(manifest)),
-            metrics_only: options.metrics_only,
-            proposal: options.proposal,
+            metrics_only,
+            proposal,
         })
     }
 }
@@ -120,6 +128,8 @@ struct View {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Batch {
+    #[serde(default)]
+    inspect: bool,
     variants: Vec<Controls>,
     crop: Option<[usize; 4]>,
     size: Option<usize>,
@@ -159,7 +169,7 @@ fn preview(image: &RgbImage, crop: Option<[usize; 4]>, size: usize) -> Result<Va
 }
 
 impl Session {
-    fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+    fn run(&mut self, name: &str, args: Value, progress: Option<&jobs::Progress>) -> Result<Value> {
         let mut images = Vec::new();
         let mut result = json!({"revision":self.revision,"dimensions":self.edit.dimensions()});
         match name {
@@ -171,13 +181,18 @@ impl Session {
             }
             "darkroom_preview" | "darkroom_analyze" | "darkroom_experiment" => {
                 let batch = name == "darkroom_experiment";
-                let (variants, crop, size, mask) = if batch {
+                let (variants, crop, size, mask, inspect) = if batch {
                     let mut b: Batch = decode(args)?;
+                    if b.inspect && (b.crop.is_some() || b.size.is_some() || self.metrics_only) {
+                        return Err(invalid(
+                            "Inspection requires image access and uses fixed framing",
+                        ));
+                    }
                     if !(1..=3).contains(&b.variants.len()) {
                         return Err(invalid("Supply one to three variants"));
                     }
                     b.variants.insert(0, Controls::new());
-                    (b.variants, b.crop, b.size.unwrap_or(640), None)
+                    (b.variants, b.crop, b.size.unwrap_or(640), None, b.inspect)
                 } else {
                     let v: View = decode(args)?;
                     if name == "darkroom_analyze"
@@ -185,7 +200,13 @@ impl Session {
                     {
                         return Err(invalid("Analysis accepts only settings"));
                     }
-                    (vec![v.settings], v.crop, v.size.unwrap_or(1024), v.mask)
+                    (
+                        vec![v.settings],
+                        v.crop,
+                        v.size.unwrap_or(1024),
+                        v.mask,
+                        false,
+                    )
                 };
                 if !(64..=if batch { 768 } else { 1536 }).contains(&size) {
                     return Err(invalid("Invalid preview size"));
@@ -196,16 +217,31 @@ impl Session {
                     return Err(invalid("Image access disabled"));
                 }
                 let mut rows = Vec::new();
+                let mut layout = None;
                 for patch in variants {
+                    if let Some(p) = progress {
+                        p.checkpoint(rows.len())?
+                    }
                     let frame = self.edit.render(&patch, mask)?;
                     let mut row = json!({"settings":self.edit.settings(&patch)?});
                     if mask.is_none() {
                         row["metrics"] = json!(analysis::measure(&frame))
                     }
                     if name != "darkroom_analyze" && !self.metrics_only {
-                        images.push(preview(&frame, crop, size)?)
+                        if inspect {
+                            let grid = layout.get_or_insert_with(|| {
+                                crate::inspection::Inspection::locate(&frame)
+                            });
+                            result["regions"] = json!({"bright":grid.regions[0],"contrast":grid.regions[1],"quiet":grid.regions[2]});
+                            images.push(preview(&grid.sheet(&frame)?, None, 1024)?)
+                        } else {
+                            images.push(preview(&frame, crop, size)?)
+                        }
                     }
                     rows.push(row);
+                }
+                if let Some(p) = progress {
+                    p.checkpoint(rows.len())?
                 }
                 result["renders"] = json!(rows);
             }
@@ -248,6 +284,6 @@ impl Session {
 }
 
 pub(crate) fn run(options: Options, mcp: bool) -> Result<()> {
-    let session = Session::open(options)?;
+    let session = library::Router::new(options, mcp)?;
     protocol::serve(session, io::stdin().lock(), io::stdout().lock(), mcp)
 }

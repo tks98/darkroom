@@ -430,6 +430,15 @@ struct VersionPicker: NSViewRepresentable {
             let save = menu.addItem(withTitle:"Save Version…",action:#selector(saveVersion),keyEquivalent:"")
             save.target = self
             save.isEnabled = library.canExport
+            if let proposal = AgentAccess(item).pending {
+                menu.addItem(.separator())
+                let add = menu.addItem(withTitle:"Save Agent Version · " + proposal.name,action:#selector(acceptAgent),keyEquivalent:"")
+                add.target = self
+                add.isEnabled = library.canExport
+                let discard = menu.addItem(withTitle:"Discard Agent Proposal",action:#selector(discardAgent),keyEquivalent:"")
+                discard.target = self
+                discard.isEnabled = library.canExport
+            }
             guard let versions = item.history.versions, !versions.isEmpty else { return }
             menu.addItem(.separator())
             for version in versions {
@@ -445,6 +454,17 @@ struct VersionPicker: NSViewRepresentable {
             // control focused can trap Sonoma in key-view traversal when
             // keyboard navigation is switched off inside the SwiftUI host.
             if window?.firstResponder === self { window?.makeFirstResponder(nil) }
+        }
+
+        @objc private func acceptAgent() {
+            guard let library, let item = library.current else { return }
+            library.receiveAgentProposal(AgentAccess(item).inbox,item:item,shared:true)
+        }
+
+        @objc private func discardAgent() {
+            guard let library, let item = library.current else { return }
+            do { try FileManager.default.removeItem(at:AgentAccess(item).inbox) }
+            catch { library.error = "Couldn’t discard the proposal." }
         }
 
         @objc private func saveVersion() {
