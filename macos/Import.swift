@@ -1,0 +1,260 @@
+import SwiftUI
+
+struct Scan: Decodable {
+    let target, camera, filter, digest, look, reason: String
+    let exposure: Double
+    let count, flagged: Int
+    let dark: String?
+    let darkDelta: Double?
+    let starNet: Bool
+}
+
+struct ImportRequest: Encodable {
+    let subs: String
+    var library, work, digest, look: String?
+    var separate: Bool?
+}
+
+struct ImportJob {
+    var request: ImportRequest
+    var scan: Scan?
+    var stage: String?
+    var destination: URL
+    var look = "galaxy"
+    var separate = false
+    var stages: [(String, String)] {
+        var steps = [("stack","Aligning and combining exposures"), ("bge","Removing sky gradients"),
+                     ("color","Calibrating colour with Gaia stars"), ("denoise","Reducing noise"),
+                     ("stretch","Revealing faint detail")]
+        if separate && look != "cluster" { steps.append(("starnet","Separating stars")) }
+        return steps + [("finish","Finishing the image")]
+    }
+}
+
+extension Engine {
+    // Only explicit helper records drive the UI. Other lines are bounded diagnostics.
+    static func run(_ request: ImportRequest, onStage: @escaping (String) -> Void) throws -> Scan? {
+        let process = Process()
+        process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
+        process.arguments = ["--session"]
+        let input = Pipe(), output = Pipe()
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = output
+        let data = try JSONEncoder().encode(request)
+        try process.run()
+        input.fileHandleForWriting.write(data)
+        input.fileHandleForWriting.closeFile()
+        var pending = Data(), result: Data?
+        var diagnostic = ""
+        while true {
+            let bytes = output.fileHandleForReading.availableData
+            if bytes.isEmpty { break }
+            pending.append(bytes)
+            while let newline = pending.firstIndex(of: 10) {
+                let line = String(decoding: pending[..<newline], as: UTF8.self)
+                pending.removeSubrange(...newline)
+                if line.hasPrefix("@stage ") { onStage(String(line.dropFirst(7))) }
+                else if line.hasPrefix("@scan ") { result = Data(line.dropFirst(6).utf8) }
+                else if !line.isEmpty { diagnostic = String(line.suffix(800)) }
+            }
+            if pending.count > 65536 { pending.removeAll() }
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            throw NSError(domain:"Darkroom", code:1, userInfo:[NSLocalizedDescriptionKey:
+                diagnostic.isEmpty ? "Processing stopped. Check disk space and the project logs." : diagnostic])
+        }
+        if request.work != nil { return nil }
+        return try JSONDecoder().decode(Scan.self, from: result ?? Data())
+    }
+}
+
+extension Library {
+    func chooseFolder(_ prompt: String) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = false
+        panel.message = prompt
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    func chooseExposures() {
+        if let url = chooseFolder("Choose a single Seestar target folder with FITS exposures.") { startImport(url) }
+    }
+
+    func startImport(_ url: URL) {
+        guard !busy else { return }
+        guard (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true else {
+            error = "Choose a folder of exposures, not a single file."
+            return
+        }
+        let folder = url.resolvingSymlinksInPath()
+        let fm = FileManager.default
+        if fm.fileExists(atPath: folder.appendingPathComponent("final.tif").path) &&
+            fm.fileExists(atPath: folder.appendingPathComponent("darkroom.toml").path) {
+            job = nil
+            add(folder)
+            return
+        }
+        let dark = [folder, folder.deletingLastPathComponent()].map { $0.appendingPathComponent("darklibrary") }
+            .first { fm.fileExists(atPath:$0.path) }
+        let pictures = fm.urls(for:.picturesDirectory, in:.userDomainMask)[0]
+        let destination = pictures.appendingPathComponent("Darkroom", isDirectory:true)
+        job = ImportJob(request:ImportRequest(subs:folder.path, library:dark?.path), destination:destination)
+        inspect()
+    }
+
+    func inspect() {
+        guard let request = job?.request, !busy else { return }
+        busy = true
+        job?.scan = nil
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result = Result { try Engine.run(request) { _ in } }
+            DispatchQueue.main.async {
+                self.busy = false
+                do {
+                    guard let scan = try result.get() else { throw CocoaError(.fileReadCorruptFile) }
+                    self.job?.scan = scan
+                    self.job?.look = scan.look
+                    self.job?.separate = scan.starNet
+                } catch {
+                    self.job = nil
+                    self.error = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func process() {
+        guard let job, let scan = job.scan, !busy else { return }
+        let slug = String(scan.target.filter { $0.isLetter || $0.isNumber }.prefix(32))
+        let folder = job.destination.appendingPathComponent((slug.isEmpty ? "Session" : slug) + "-" + UUID().uuidString.prefix(8), isDirectory:true)
+        var request = job.request
+        request.digest = scan.digest
+        request.work = folder.path
+        request.look = job.look
+        request.separate = job.separate && job.look != "cluster"
+        busy = true
+        self.job?.stage = "prepare"
+        let payload = request
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result = Result {
+                _ = try Engine.run(payload) { stage in
+                    DispatchQueue.main.async { self.job?.stage = stage }
+                }
+                return try Session(folder)
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                do {
+                    let session = try result.get()
+                    self.items.append(session)
+                    self.select(self.items.count - 1)
+                    self.job = nil
+                } catch {
+                    self.job?.stage = nil
+                    self.error = error.localizedDescription + "\n\nProject destination: " + folder.path
+                }
+            }
+        }
+    }
+}
+
+struct ImportView: View {
+    @ObservedObject var library: Library
+    var body: some View {
+        VStack(spacing: 18) {
+            if let job = library.job {
+                if let scan = job.scan {
+                    if let stage = job.stage {
+                        ProgressView().controlSize(.large)
+                        Text("Processing " + scan.target).font(.title.bold())
+                        let index = job.stages.firstIndex { $0.0 == stage } ?? -1
+                        VStack(alignment:.leading, spacing:14) {
+                            ForEach(job.stages.indices, id: \.self) { i in
+                                Label(job.stages[i].1, systemImage: i < index ? "checkmark.circle.fill" : i == index ? "circle.inset.filled" : "circle")
+                                    .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
+                            }
+                        }.padding()
+                        Text("Your original exposures stay in place. Keep Darkroom open.").foregroundStyle(.secondary)
+                    } else {
+                        review(job, scan)
+                    }
+                } else {
+                    ProgressView().controlSize(.large)
+                    Text("Checking your exposures…").font(.title2.bold())
+                    Text("Reading camera settings, measuring stars and checking calibration.").foregroundStyle(.secondary)
+                }
+            } else {
+                Image(systemName:"moon.stars").font(.system(size:52)).foregroundStyle(.blue)
+                Text("Drop a Seestar folder here").font(.largeTitle.bold())
+                Text("Choose one target’s folder of Light FITS files. Darkroom will check the exposures and suggest a starting look.")
+                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:420)
+                Button("Choose exposures…") { library.chooseExposures() }.controlSize(.large).buttonStyle(.borderedProminent)
+                Button("Open a processed session…") { library.open() }.buttonStyle(.plain).foregroundStyle(.blue)
+            }
+        }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
+    }
+
+    func review(_ job: ImportJob, _ scan: Scan) -> some View {
+        ScrollView {
+            VStack(alignment:.leading,spacing:18) {
+                Text(scan.target).font(.largeTitle.bold())
+                Text(scan.camera + "   ·   " + scan.filter + "   ·   " + String(format:"%d × %g s",scan.count,scan.exposure))
+                    .foregroundStyle(.secondary)
+                Label(scan.flagged == 0 ? "No quality warnings" : "\(scan.flagged) flagged for quality. Stacking selects the best frames.",
+                      systemImage:scan.flagged == 0 ? "checkmark.circle" : "info.circle")
+                Divider()
+                Text("Recommended look").font(.headline)
+                Picker("Look",selection:Binding(get:{ job.look },set:{ library.job?.look = $0 })) {
+                    ForEach(["galaxy","nebula","cluster"],id:\.self) { key in
+                        Text(key.capitalized + (key == scan.look ? " ★" : "")).tag(key)
+                    }
+                }.labelsHidden().pickerStyle(.segmented)
+                Text(job.look == scan.look ? scan.reason : "Using your selected look.").foregroundStyle(.secondary)
+                if job.look != "cluster" {
+                    Toggle("Separate stars with StarNet", isOn:Binding(get:{ job.separate },set:{ library.job?.separate = $0 }))
+                        .disabled(!scan.starNet)
+                    if !scan.starNet { Text("StarNet is unavailable. Stars will stay in the image.").foregroundStyle(.secondary) }
+                }
+                Divider()
+                HStack {
+                    Label(scan.dark == nil ? "No matching dark. Processing without calibration." : "Master dark selected",
+                          systemImage:scan.dark == nil ? "exclamationmark.triangle" : "checkmark.circle")
+                    Spacer()
+                    if scan.dark != nil {
+                        Button("Skip") { library.job?.request.library = nil; library.inspect() }
+                    }
+                    Button("Choose library…") {
+                        if let url = library.chooseFolder("Choose the Seestar darklibrary folder.") {
+                            library.job?.request.library = url.path
+                            library.inspect()
+                        }
+                    }
+                }
+                if let dark = scan.dark { Text(dark).font(.caption).foregroundStyle(.secondary) }
+                if let delta = scan.darkDelta, delta > 5 {
+                    Text(String(format:"The nearest dark differs by %.1f °C. A closer match may reduce residual noise.",delta))
+                        .foregroundStyle(.orange).font(.callout)
+                }
+                HStack {
+                    Label(job.destination.path(percentEncoded:false).replacingOccurrences(of:NSHomeDirectory(),with:"~"),systemImage:"folder")
+                        .lineLimit(1).truncationMode(.middle)
+                    Spacer()
+                    Button("Change…") {
+                        if let url = library.chooseFolder("Choose where to create the new project.") { library.job?.destination = url }
+                    }
+                }
+                Text("A new project will hold the edits and final image. Darkroom may download models and star catalogues. Your photos stay on this Mac.")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
+                HStack {
+                    Button("Cancel") { library.job = nil }
+                    Spacer()
+                    Button("Process") { library.process() }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+                }
+            }.frame(maxWidth:490).padding(32).background(Color(white:0.135), in:RoundedRectangle(cornerRadius:18)).padding(24)
+        }
+    }
+}

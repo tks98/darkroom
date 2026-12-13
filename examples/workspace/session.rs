@@ -1,0 +1,191 @@
+use darkroom::{config::{self, Val}, darks, fits, inspect, paths, pipeline, starnet};
+use serde::Deserialize;
+use serde_json::json;
+use std::{collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}};
+
+type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+#[derive(Deserialize)]
+struct Request {
+    subs: PathBuf,
+    library: Option<PathBuf>,
+    work: Option<PathBuf>,
+    digest: Option<String>,
+    look: Option<String>,
+    separate: Option<bool>,
+}
+
+fn object_key(name: &str) -> String {
+    let key = name.to_ascii_uppercase().replace(' ', "");
+    match key.as_str() {
+        "NGC3031" => "M81".into(),
+        "NGC224" => "M31".into(),
+        "NGC1976" => "M42".into(),
+        "NGC6205" => "M13".into(),
+        _ => key,
+    }
+}
+
+fn recommend(object: &str, filter: &str) -> (&'static str, &'static str) {
+    match object_key(object).as_str() {
+        "M13" | "M3" | "M5" | "M15" | "M45" | "M92" =>
+            ("cluster", "Keep the stars intact for this cluster."),
+        "M42" | "M43" | "M8" | "M16" | "M17" | "M20" | "M27" | "M57" | "NGC7000" | "NGC2244" =>
+            ("nebula", "Bring out faint gas around this nebula."),
+        "M31" | "M33" | "M51" | "M81" | "M82" | "M101" | "M110" =>
+            ("galaxy", "Preserve the bright centre and bring out faint structure."),
+        _ if filter == "LP" => ("nebula", "The dual-band filter suggests an emission nebula. Check the look."),
+        _ => ("galaxy", "Target type unknown. Choose the look that fits your subject."),
+    }
+}
+
+fn recipe(look: &str, object: &str, filter: &str, separate: bool) -> HashMap<(String, String), Val> {
+    let mut values = HashMap::new();
+    let mut set = |section: &str, key: &str, value| {
+        values.insert((section.to_owned(), key.to_owned()), value);
+    };
+    if !separate || look == "cluster" {
+        set("finish", "stars", Val::Str("keep".into()));
+    }
+    if look != "cluster" {
+        set("stretch", "method", Val::Str("ghs".into()));
+        set("finish", "chroma", Val::Float(0.6));
+        set("finish", "hdr", Val::Float(if look == "nebula" { 0.5 } else { 0.3 }));
+        if look == "nebula" && object_key(object) == "M42" {
+            set("stretch", "highlights", Val::Float(0.55));
+            set("denoise", "sky_strength", Val::Float(0.9));
+            set("finish", "green", Val::Float(0.8));
+            if separate && filter == "IRCUT" {
+                for (key, value) in [("mid", 0.38), ("black", 0.13), ("sat", 2.0),
+                    ("sharpen", 0.8), ("sharpen_radius", 25.0), ("core", 0.5)] {
+                    set("finish", key, Val::Float(value));
+                }
+            }
+        }
+    }
+    values
+}
+
+fn star_ready() -> bool {
+    starnet::resolve_starnet_dir(None).ok().and_then(|dir| starnet::detect(&dir))
+        .is_some_and(|backend| starnet::require_runnable(&backend).is_ok())
+}
+
+fn fresh_work(work: &Path, subs: &Path, library: Option<&Path>) -> Result<PathBuf> {
+    if !work.is_absolute() || work.components().any(|c| c == std::path::Component::ParentDir) {
+        return Err("Choose an absolute destination outside your exposures.".into());
+    }
+    if fs::symlink_metadata(work).is_ok() {
+        return Err("Choose a new project directory.".into());
+    }
+    let dest = paths::resolve_path(work);
+    if dest.starts_with(subs) || library.is_some_and(|p| dest.starts_with(p)) {
+        return Err("Choose a destination outside your exposures and calibration library.".into());
+    }
+    fs::create_dir_all(dest.parent().ok_or("Missing project parent")?)?;
+    fs::create_dir(&dest)?;
+    Ok(dest)
+}
+
+pub fn execute() -> Result<()> {
+    let q: Request = serde_json::from_reader(std::io::stdin())?;
+    let subs = q.subs.canonicalize()?;
+    let every = darks::list_subs(&subs, "*.fit");
+    let lights = darks::list_subs(&subs, "Light_*.fit");
+    let first = lights.first().or_else(|| every.first()).ok_or("No FITS exposures found. Choose a Seestar target folder containing Light files.")?;
+    let mut presets = BTreeMap::new();
+    for name in config::camera_preset_names().into_iter().filter(|s| s.starts_with("seestar-")) {
+        presets.insert(name.to_string(), config::load_camera(name, None)?.1);
+    }
+    let camera = darks::detect_camera(first, &presets)?.ok_or("Choose original Seestar S30 or S30 Pro FITS exposures.")?;
+    let meta = &presets[&camera];
+    let (files, matched) = pipeline::select_subs(&subs, &meta.sub_glob);
+    let sv = darks::survey(&files)?;
+    let object = sv.object.as_deref().unwrap_or("Unknown target");
+    let filter = sv.filters.first().ok_or("Missing filter information in the exposures.")?;
+    if !meta.filters.contains_key(filter) {
+        return Err("Unrecognised filter. Use the CLI to configure colour calibration.".into());
+    }
+    let exposure = sv.exposure().filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or("Select exposures of one duration.")?;
+    let target = sv.object.as_deref().map(object_key);
+    for file in &files {
+        let h = fits::read_header(file)?;
+        if h.get_str("OBJECT").map(str::trim).filter(|s| !s.is_empty()).map(object_key) != target
+            || h.get_str("FILTER").map(str::trim) != Some(filter.as_str())
+            || darks::exposure_of(&h) != Some(exposure) || h.get_f64("GAIN") != sv.gain()
+            || h.get_str("CREATOR").map(str::trim) != meta.match_text.as_deref()
+            || h.get_str("BAYERPAT").map(str::trim) != meta.bayer.as_deref()
+        {
+            return Err("Choose one target with matching filter, camera, Bayer pattern, exposure and gain.".into());
+        }
+    }
+    let library = q.library.map(|p| p.canonicalize()).transpose()?;
+    let dark = library.as_ref().and_then(|p| darks::select_dark(p, meta, Some(exposure), sv.gain(),
+        sv.temp_median, Some(&sv), |_| {}).ok());
+    let mut selected = files.clone();
+    selected.extend(dark.iter().cloned());
+    let digest = pipeline::selection_digest(&selected);
+    if let Some(work) = q.work {
+        if q.digest.as_deref() != Some(&digest) {
+            return Err("The selection or calibration changed. Scan the folder again.".into());
+        }
+        let look = q.look.filter(|s| matches!(s.as_str(), "galaxy" | "nebula" | "cluster"))
+            .ok_or("Choose a supported look.")?;
+        let separate = q.separate.unwrap_or(false) && look != "cluster";
+        if separate && !star_ready() { return Err("StarNet is unavailable. Turn off star separation.".into()); }
+        let work = fresh_work(&work, &subs, library.as_deref())?;
+        let settings = recipe(&look, object, filter, separate);
+        pipeline::run_init_with_recipe(&pipeline::InitArgs {
+            work: work.clone(), subs, no_dark: dark.is_none(), dark, dark_library: None,
+            bias: None, flats: None, camera: Some(camera), look, name: None, force: false,
+        }, settings)?;
+        let resolved = config::resolve(&work, None, &HashMap::new(), true)?;
+        pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
+            |stage| println!("@stage {stage}"))?;
+    } else {
+        let glob = if matched { &meta.sub_glob } else { "*.fit" };
+        let report = inspect::inspect_subs(&subs, Some(glob), dark.as_deref())?;
+        if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
+        let (look, reason) = recommend(object, filter);
+        let dark_delta = dark.as_deref().and_then(|p| darks::read_dark(p, &meta.darks_filename).ok())
+            .and_then(|d| d.temp.zip(sv.temp_median)).map(|(a,b)| (a-b).abs());
+        println!("@scan {}", json!({
+            "target": object, "camera": meta.name, "filter": filter, "exposure": exposure,
+            "count": sv.count, "flagged": report.flagged_count, "digest": digest,
+            "look": look, "reason": reason, "starNet": star_ready(),
+            "darkDelta": dark_delta,
+            "dark": dark.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+        }));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn work_must_be_new_and_outside_inputs() {
+        let dir = std::env::temp_dir().join(format!("darkroom-import-{}", std::process::id()));
+        fs::create_dir(&dir).unwrap();
+        let dir = dir.canonicalize().unwrap();
+        assert!(fresh_work(&dir.join("inside"), &dir, None).is_err());
+        assert!(!dir.join("inside").exists());
+        assert!(fresh_work(&dir, Path::new("raw"), None).is_err());
+        assert!(fresh_work(&dir.join("project"), Path::new("raw"), Some(&dir)).is_err());
+        fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn recommendations() {
+        assert_eq!(object_key("NGC 3031"), object_key("M 81"));
+        assert_ne!(object_key("M 81"), object_key("M 82"));
+        assert_eq!(recommend("M 42", "IRCUT").0, "nebula");
+        assert_eq!(recommend("NGC 3031", "IRCUT").0, "galaxy");
+        assert_eq!(recommend("M13", "LP").0, "cluster");
+        assert_eq!(recommend("Unknown", "LP").0, "nebula");
+        let settings = recipe("nebula", "M 42", "IRCUT", false);
+        assert!(matches!(settings.get(&("finish".into(),"stars".into())), Some(Val::Str(s)) if s=="keep"));
+        assert!(settings.contains_key(&("stretch".into(), "highlights".into())));
+    }
+}

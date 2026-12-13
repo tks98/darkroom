@@ -12,8 +12,11 @@ appItem.submenu = application
 app.mainMenu = menu
 
 let library = Library()
-for path in CommandLine.arguments.dropFirst() where !path.hasPrefix("-") {
-    library.add(URL(fileURLWithPath: path, isDirectory: true))
+let paths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
+if paths.count == 1, let path = paths.first {
+    library.startImport(URL(fileURLWithPath: path, isDirectory: true))
+} else {
+    for path in paths { library.add(URL(fileURLWithPath: path, isDirectory: true)) }
 }
 if !library.items.isEmpty { library.select(0) }
 let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1360, height: 880)
@@ -27,6 +30,24 @@ window.isReleasedWhenClosed = false
 let host = NSHostingView(rootView: Workspace(library:library))
 window.contentView = host
 window.center()
+// Keep the helper and the UI together until the current file operation completes.
+final class Lifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    func windowShouldClose(_ sender: NSWindow) -> Bool { canQuit() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        canQuit() ? .terminateNow : .terminateCancel
+    }
+    private func canQuit() -> Bool {
+        guard library.busy else { return true }
+        let alert = NSAlert()
+        alert.messageText = "Darkroom is still working"
+        alert.informativeText = "Wait for this operation to finish before closing the project."
+        alert.runModal()
+        return false
+    }
+}
+let lifecycle = Lifecycle()
+app.delegate = lifecycle
+window.delegate = lifecycle
 window.makeKeyAndOrderFront(nil)
 app.activate(ignoringOtherApps: true)
 NotificationCenter.default.addObserver(forName:NSWindow.willCloseNotification,object:window,queue:.main) { _ in app.terminate(nil) }

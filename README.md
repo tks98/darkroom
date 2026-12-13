@@ -32,6 +32,8 @@ An optional `deconv` stage sharpens the linear image with GraXpert's deconvoluti
 
 ## Quick start
 
+On a Mac with Xcode, the optional [native workspace prototype](macos/README.md) can import Seestar S30 and S30 Pro folders, recommend a look and export JPEG or TIFF. Build it locally with `bash macos/build.sh` after installing Rust. The release downloads below contain the CLI.
+
 The [releases page](https://github.com/tks98/darkroom/releases) has ready-built programs for macOS on Apple Silicon, Windows and Linux (see [install](docs/install.md#download-a-release)). To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
 
 ```sh

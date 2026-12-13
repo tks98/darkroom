@@ -1128,6 +1128,14 @@ pub fn run_pipeline(
     force: bool,
     from_explicit: bool,
 ) -> Result<()> {
+    run_pipeline_observed(work, s, from, to, force, from_explicit, |_| {})
+}
+
+/// Notify front ends only for stages that actually run.
+pub fn run_pipeline_observed(
+    work: &Path, s: &Settings, from: &str, to: &str, force: bool,
+    from_explicit: bool, mut started: impl FnMut(&str),
+) -> Result<()> {
     let work = resolve_path(work);
     fs::create_dir_all(&work)?;
     let i = STAGES
@@ -1189,6 +1197,7 @@ pub fn run_pipeline(
             starnet_checked = true;
         }
         forget_params(&work, stage);
+        started(stage);
         println!("== {stage}");
         let t0 = Instant::now();
         match stage {
@@ -1237,6 +1246,11 @@ pub struct InitArgs {
 }
 
 pub fn run_init(a: &InitArgs) -> Result<()> {
+    run_init_with_recipe(a, HashMap::new())
+}
+
+/// Save front-end processing choices alongside the detected session settings.
+pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>) -> Result<()> {
     let work = resolve_path(&a.work);
     let dest = work.join(CONFIG_NAME);
     if dest.exists() && !a.force {
@@ -1357,6 +1371,12 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
         }
     }
 
+    for ((section, key), value) in recipe {
+        if !matches!(section.as_str(), "stretch" | "finish" | "denoise") {
+            return Err(StageError::new("unexpected recipe section"));
+        }
+        explicit.insert((section, key), value);
+    }
     let effective = resolve(&work, None, &explicit, false)?;
     let exp_str = match (sv.exposure(), sv.total_seconds()) {
         (Some(e), Some(tot)) => format!("{e} s each, {} in total", darks::format_duration(tot)),

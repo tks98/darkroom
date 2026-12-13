@@ -68,24 +68,33 @@ struct Workspace: View {
     @State var advanced = false
     @State var zoom = 0.0
     @State var sidebar = true
+    @State var hovering = false
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 18) {
                 Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle sessions")
                 Text("Darkroom").font(.headline)
                 Spacer()
-                if let item = library.current {
+                Button { library.chooseExposures() } label: { Label("Import", systemImage:"plus") }
+                    .keyboardShortcut("i").disabled(library.busy)
+                if let item = library.current, library.job == nil {
                     Button { library.saved.toggle(); library.display() } label: {
                         Label(library.saved ? "Show edit" : "Compare", systemImage:"rectangle.split.2x1")
                     }.disabled(item.preview == nil).keyboardShortcut("b", modifiers: [])
                     Divider().frame(height: 18)
-                    Button { library.export() } label: { Label("Export TIFF", systemImage:"square.and.arrow.up") }
-                        .keyboardShortcut("e").disabled(library.busy || (!library.saved && item.values != (item.rendered ?? item.initial)))
+                    Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:item.id.path) } label: {
+                        Image(systemName:"folder")
+                    }.help("Show project in Finder")
+                    Menu {
+                        Button("JPEG for sharing…") { library.export(jpeg:true) }.keyboardShortcut("e")
+                        Button("16-bit TIFF…") { library.export(jpeg:false) }
+                    } label: { Label("Export", systemImage:"square.and.arrow.up") }
+                        .fixedSize().disabled(library.busy || (!library.saved && item.values != (item.rendered ?? item.initial)))
                 }
             }.buttonStyle(.plain).padding(.leading, 86).padding(.trailing,20).frame(height:52)
             Divider()
             HStack(spacing: 0) {
-                if sidebar {
+                if sidebar && library.job == nil && library.current != nil {
                     VStack(alignment:.leading, spacing: 10) {
                         Text("Sessions").font(.headline).foregroundStyle(secondary).padding(.leading,10)
                         ScrollView {
@@ -121,7 +130,7 @@ struct Workspace: View {
                     }.padding(.horizontal,10).padding(.top,18).padding(.bottom,6).frame(width:222)
                     Divider()
                 }
-                if let image = library.shown, let item = library.current {
+                if library.job == nil, let image = library.shown, let item = library.current {
                     VStack(spacing:0) {
                         HStack {
                             Text(item.title).font(.headline)
@@ -138,22 +147,24 @@ struct Workspace: View {
                             Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
                             Text("·   TIFF")
                             Spacer()
-                            if library.busy { ProgressView().controlSize(.small); Text("Rendering…") }
+                            if library.busy { ProgressView().controlSize(.small); Text("Working…") }
                             else { Text(zoom == 0 ? "Double-click to zoom" : "Drag to pan") }
                         }.font(.caption).foregroundStyle(secondary).padding(.horizontal,16).frame(height:32)
                     }.background(Color(white:0.095))
                     Divider()
                     inspector(item, image)
                 } else {
-                    VStack(spacing:16) {
-                        Image(systemName:"moon.stars").font(.system(size:44)).foregroundStyle(accent)
-                        Text("Open a processed session").font(.title2.bold())
-                        Text("Choose a darkroom work folder with a finished TIFF.").foregroundStyle(secondary)
-                        Button("Open work folder…") { library.open() }.buttonStyle(.borderedProminent)
-                    }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.07))
+                    ImportView(library:library)
                 }
             }
         }.background(panel).ignoresSafeArea(.container, edges: .top).preferredColorScheme(.dark).tint(accent)
+        .overlay { if hovering { RoundedRectangle(cornerRadius:14).stroke(.blue,lineWidth:4).allowsHitTesting(false) } }
+        .dropDestination(for:URL.self) { urls, _ in
+            guard !library.busy, let url = urls.first, url.isFileURL else { return false }
+            guard urls.count == 1 else { library.error = "Drop one target folder at a time."; return false }
+            library.startImport(url)
+            return true
+        } isTargeted: { hovering = $0 && !library.busy }
         .alert("Darkroom", isPresented: Binding(get:{ library.error != nil },set:{ if !$0 { library.error = nil } })) {
             Button("OK") { library.error = nil }
         } message: { Text(library.error ?? "") }

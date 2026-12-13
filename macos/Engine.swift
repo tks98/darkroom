@@ -24,6 +24,20 @@ struct Engine {
         return data
     }
 
+    static func jpeg(_ tiff: Data) throws -> Data {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try tiff.write(to: folder.appendingPathComponent("input.tif"), options:.withoutOverwriting)
+        let process = Process()
+        process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
+        process.arguments = ["--jpeg", folder.path]
+        try process.run()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
+        return try Data(contentsOf: folder.appendingPathComponent("share.jpg"))
+    }
+
     static func render(_ work: URL, edits: Settings) throws -> Data {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -36,7 +50,7 @@ struct Engine {
 
 struct Info: Decodable {
     let values: Settings
-    let target, camera, look: String?
+    let target, camera, look, subs: String?
     let count, exposure: Double?
 }
 
@@ -58,6 +72,7 @@ struct Session: Identifiable {
     var rendered: Settings?
     var name: String {
         guard let target = info.target, !target.isEmpty else { return id.lastPathComponent }
+        if target.uppercased().replacingOccurrences(of:" ",with:"") == "NGC3031" { return "M81" }
         return target.hasPrefix("M ") ? "M" + target.dropFirst(2) : target
     }
     var title: String {
@@ -76,6 +91,7 @@ struct Session: Identifiable {
 }
 
 final class Library: ObservableObject {
+    @Published var job: ImportJob?
     @Published var items = [Session]()
     @Published var selected = 0
     @Published var busy = false
@@ -121,13 +137,32 @@ final class Library: ObservableObject {
             }
         }
     }
-    func export() {
+    func export(jpeg: Bool) {
         guard let item = current else { return }
         let panel = NSSavePanel()
-        panel.allowedContentTypes = [.tiff]
-        panel.nameFieldStringValue = item.name + "-edit.tif"
+        panel.allowedContentTypes = jpeg ? [.jpeg] : [.tiff]
+        panel.nameFieldStringValue = item.name.replacingOccurrences(of:"/", with:"-") + (jpeg ? "-edit.jpg" : "-edit.tif")
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do { try (saved ? item.original : item.preview ?? item.original).write(to: url, options: .withoutOverwriting) }
-        catch { self.error = error.localizedDescription }
+        let destination = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+        for path in items.compactMap({ $0.info.subs }) where !path.isEmpty {
+            let raw = URL(fileURLWithPath:path).resolvingSymlinksInPath().standardizedFileURL
+            if destination.pathComponents.starts(with:raw.pathComponents) {
+                self.error = "Save the export outside the raw exposure folder."
+                return
+            }
+        }
+        let pixels = saved ? item.original : item.preview ?? item.original
+        busy = true
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result = Result {
+                let data = jpeg ? try Engine.jpeg(pixels) : pixels
+                try data.write(to:url, options:.withoutOverwriting)
+            }
+            DispatchQueue.main.async {
+                self.busy = false
+                if case let .failure(error) = result { self.error = error.localizedDescription }
+                else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
+        }
     }
 }
