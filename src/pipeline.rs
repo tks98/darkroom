@@ -170,7 +170,7 @@ pub struct StackTable {
     pub dark_candidates: Vec<(f64, PathBuf)>,
     pub sub_glob: String,
     pub framing: Framing,
-    pub crop_coverage: u8,
+    pub crop_coverage: Option<u8>,
     pub keep_fwhm: f64,
     pub keep_round: f64,
     pub keep_bkg: f64,
@@ -304,8 +304,8 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
 
     let mosaic_on = s.get_bool("stack", "mosaic");
     let framing_s = s.get_str("stack", "framing").unwrap_or("min");
-    let crop_coverage = s.get_i64("stack", "crop_coverage") as u8;
-    let framing = if mosaic_on || crop_coverage > 0 {
+    let crop_coverage = s.get_auto_num("stack", "crop_coverage").as_num().map(|n| n as u8);
+    let framing = if mosaic_on || crop_coverage != Some(0) {
         Framing::Max
     } else {
         Framing::parse(framing_s).unwrap_or(Framing::Min)
@@ -491,7 +491,7 @@ pub(crate) fn stack_with_report(
         summary.backend,
         summary.total_secs
     ));
-    if table.mosaic && table.crop_coverage == 0 && table.mosaic_crop != "none" {
+    if table.mosaic && table.crop_coverage == Some(0) && table.mosaic_crop != "none" {
         let full = work.join(format!("{out_stem}_full.fit"));
         mosaic::crop_to_data(&stacked, &full, &table.mosaic_crop, |m| slog.log(m))?;
     }
@@ -705,7 +705,7 @@ pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Re
 // Offline reuse must never mask a typo, a setting change or a failed re-stack.
 fn stack_request(s: &Settings) -> serde_json::Value {
     let mut request = serde_json::Map::new();
-    let crop = s.get_i64("stack", "crop_coverage") > 0;
+    let crop = s.get_auto_num("stack", "crop_coverage").as_num() != Some(0.0);
     for ((section, key), value) in &s.values {
         // Preserve old records when disabled. The active crop fixes framing and orientation.
         if section == "stack" && ((!crop && key == "crop_coverage")
@@ -716,6 +716,8 @@ fn stack_request(s: &Settings) -> serde_json::Value {
             || (section == "color" && matches!(key.as_str(), "focal" | "pixel") && s.get_bool("stack", "mosaic"))
         {
             let v = match value {
+                Val::AutoNum(config::AutoNum::Auto) => serde_json::json!("auto"),
+                Val::AutoNum(config::AutoNum::Num(n)) if key == "crop_coverage" => serde_json::json!(*n as u8),
                 Val::Bool(b) => serde_json::json!(b),
                 Val::Int(i) => serde_json::json!(i),
                 Val::Float(f) => serde_json::json!(f),
@@ -807,7 +809,7 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             }
             if t.mosaic {
                 m.insert("mosaic".into(), serde_json::json!(true));
-                if t.crop_coverage == 0 {
+                if t.crop_coverage == Some(0) {
                     m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
                 }
                 m.insert("focal".into(), serde_json::json!(t.focal));

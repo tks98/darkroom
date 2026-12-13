@@ -80,9 +80,9 @@ pub(crate) enum Cmd {
         /// min (default), coverage (at least 95%, single field at 1x), cog, or max
         #[arg(long)]
         framing: Option<String>,
-        /// Crop the full canvas to a minimum percentage of peak RGB coverage (1-100, 0 off)
+        /// Crop the full canvas to a minimum percentage of peak RGB coverage (auto, 1-100, 0 off)
         #[arg(long)]
-        crop_coverage: Option<i64>,
+        crop_coverage: Option<String>,
         #[arg(long)]
         keep_fwhm: Option<f64>,
         #[arg(long)]
@@ -556,7 +556,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             }
             if let Some(b) = bias { ov.insert(("target".into(), "bias".into()), Val::Str(b)); }
             if let Some(f) = flats { ov.insert(("target".into(), "flats".into()), Val::Str(f)); }
-            if let Some(v) = crop_coverage { ov.insert(("stack".into(), "crop_coverage".into()), Val::Int(v)); }
+            if let Some(v) = crop_coverage { ov.insert(("stack".into(), "crop_coverage".into()), parse_auto_num_flag(&v)?); }
             if let Some(fr) = framing { ov.insert(("stack".into(), "framing".into()), Val::Str(fr)); }
             if let Some(v) = keep_fwhm { ov.insert(("stack".into(), "keep_fwhm".into()), Val::Float(v)); }
             if let Some(v) = keep_round { ov.insert(("stack".into(), "keep_round".into()), Val::Float(v)); }
