@@ -63,9 +63,9 @@ pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
     let every = darks::list_subs(subs, "*.fit");
     let chosen = darks::list_subs(subs, sub_glob);
     if !chosen.is_empty() {
-        (chosen, true)
+        (darks::unique_lights(chosen), true)
     } else {
-        (every, false)
+        (darks::unique_lights(every), false)
     }
 }
 

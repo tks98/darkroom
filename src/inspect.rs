@@ -109,7 +109,7 @@ pub fn inspect_subs(
 ) -> Result<InspectSummary> {
     let t0 = Instant::now();
     let glob = sub_glob.unwrap_or("*.fit*");
-    let files = darks::list_subs(subs_dir, glob);
+    let files = darks::unique_lights(darks::list_subs(subs_dir, glob));
     if files.is_empty() {
         return Err(StageError::new(format!(
             "no FITS files matching '{glob}' in {}",

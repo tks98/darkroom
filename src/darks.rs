@@ -115,6 +115,50 @@ pub fn list_subs(dir: &Path, glob: &str) -> Vec<PathBuf> {
     out
 }
 
+/// Keep the first sorted path to each exposure. Only read the whole file for
+/// potential Seestar copies with the same size and initial FITS block.
+/// Leave unreadable files in the selection so the normal input checks report them.
+pub fn unique_lights(mut files: Vec<PathBuf>) -> Vec<PathBuf> {
+    use std::collections::{HashMap, HashSet};
+    use std::io::Read;
+    use sha2::{Digest, Sha256};
+
+    #[cfg(unix)]
+    let mut identities = HashSet::new();
+    let mut candidates = HashMap::new();
+    let mut hashes = HashSet::new();
+    files.retain(|path| {
+        let Ok(meta) = fs::metadata(path) else { return true };
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if meta.ino() != 0 && !identities.insert((meta.dev(), meta.ino())) {
+                return false;
+            }
+        }
+        let mut header = [0u8; 2880];
+        if fs::File::open(path).and_then(|mut f| f.read_exact(&mut header)).is_err()
+            || !header.chunks_exact(80).any(|c| c.starts_with(b"CREATOR ") &&
+                c.windows(7).any(|w| w.eq_ignore_ascii_case(b"seestar"))) {
+            return true;
+        }
+        let key = (meta.len(), Sha256::digest(header));
+        match candidates.entry(key) {
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(Some(path.clone()));
+                true
+            }
+            std::collections::hash_map::Entry::Occupied(mut e) => {
+                if let Some(first) = e.get_mut().take() {
+                    if let Ok(hash) = crate::models::sha256_file(&first) { hashes.insert(hash); }
+                }
+                crate::models::sha256_file(path).map(|hash| hashes.insert(hash)).unwrap_or(true)
+            }
+        }
+    });
+    files
+}
+
 pub fn exposure_of(h: &FitsHeader) -> Option<f64> {
     h.get_f64("EXPTIME").or_else(|| h.get_f64("EXPOSURE"))
 }
@@ -372,7 +416,7 @@ fn walk_files(root: &Path, out: &mut Vec<PathBuf>) {
         if name_s.starts_with('.') {
             continue;
         }
-        if p.is_dir() {
+        if p.is_dir() && !p.is_symlink() {
             walk_files(&p, out);
         } else if p.is_file() {
             out.push(p);
