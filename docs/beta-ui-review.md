@@ -17,7 +17,7 @@ December 2026 · Builds 17 and 18
 
 ## Coverage
 
-- **Sonoma 14.6.1 guest.** Verified the build 17 disk image and signature, reopened M31, switched looks, zoomed, undid an edit and exported a separate JPEG. Tested the build 18 File menu and parent-folder scan using the guest's 60-light M31 sample.
+- **Sonoma 14.6.1 guest.** Verified the build 17 disk image and signature, reopened M31, switched looks, zoomed, undid an edit and exported a separate JPEG. In build 18, opened the parent folder from the File menu and processed M31 with the live preview visible. The stack used 50 of 60 frames (25 minutes). Both export buttons and Continue Editing were visible without scrolling. Exported a new JPEG and verified it opened in Finder Quick Look.
 - **Native host.** Inspected rendered SwiftUI screens at short and wide sizes with a real M42 project, exposure groups, a simulated first launch and an interrupted library entry. Checked frame review, the sidebar, Looks, crop, guided finishing, selective edits, curves, sky labels and night comparison. The comparison used two M42 projects to exercise the layout. The previous build 17 processing run also checked the output TIFF against build 16.
 - **Automated.** The existing macOS CI step runs `bash macos/test.sh`. It now mounts the editor offscreen with synthetic pixels. It checks the canvas, Versions and zoom geometry at 980, 1100 and 1360 points, including the sidebar and the extra custom zoom segment. Replaying the layout check against build 16 failed on the Versions and zoom collision. The same check passed on build 18. State tests cover import routing, selection protection, preview cancellation, undo, history recovery, snapshots, sharing and export safeguards.
 
