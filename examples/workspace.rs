@@ -4,7 +4,7 @@ mod session;
 use darkroom::{config, finish, pipeline};
 use std::{collections::HashMap, path::PathBuf};
 
-const KEYS: &[&str] = &["mid", "black", "hdr", "sat", "chroma", "green", "sharpen", "gamma"];
+const KEYS: &[&str] = &["mid", "black", "hdr", "sat", "chroma", "green", "sharpen", "gamma", "yb", "sharpen_radius", "core_white"];
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
@@ -28,9 +28,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let output = args.next().map(PathBuf::from);
     let mut overrides = HashMap::new();
+    let mut crop = [0usize; 4];
     if output.is_some() {
         let changes: HashMap<String, f64> = serde_json::from_reader(std::io::stdin())?;
         for (key, value) in changes {
+            if let Some(i) = ["cropX", "cropY", "cropW", "cropH"].iter().position(|&k| key == k) {
+                if value.fract() != 0.0 || !(0.0..=u32::MAX as f64).contains(&value) {
+                    return Err("Invalid crop coordinate".into());
+                }
+                crop[i] = value as usize;
+                continue;
+            }
             if !KEYS.contains(&key.as_str()) {
                 return Err(format!("unsupported control {key}").into());
             }
@@ -50,9 +58,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &params,
             |_| {},
         )?;
+        if crop != [0; 4] {
+            let file = dir.join("preview.tif");
+            let image = darkroom::image_io::read_tiff_rgb(&file)?;
+            let [x, y, w, h] = crop;
+            let clipped = finish::crop_rgb(&image, x, y, w, h)?;
+            darkroom::image_io::write_tiff_u16_rgb(&file, &clipped)?;
+        }
     } else {
         let values: HashMap<_, _> = KEYS.iter()
-            .filter(|&&key| starless.is_some() || !matches!(key, "gamma" | "sharpen"))
+            .filter(|&&key| starless.is_some() || !matches!(key, "gamma" | "sharpen" | "yb" | "sharpen_radius"))
             .map(|&key| (key, settings.get_f64("finish", key)))
             .collect();
         let header = darkroom::fits::read_header(&work.join("stack.fit")).ok();

@@ -66,11 +66,13 @@ struct History: Codable {
 
     static func load(_ file: URL, initial: Settings) -> History {
         guard let data = try? Data(contentsOf:file),
-              let restored = try? JSONDecoder().decode(History.self, from:data),
+              var restored = try? JSONDecoder().decode(History.self, from:data),
               restored.entries.count <= 101, restored.entries.indices.contains(restored.index),
-              restored.entries.allSatisfy({ $0.keys == initial.keys }) else {
+              restored.entries.allSatisfy({ $0.keys == initial.keys ||
+                  Set($0.keys) == Set(initial.keys).subtracting(newKeys) }) else {
             return History(entries:[initial])
         }
+        restored.entries = restored.entries.map { initial.merging($0) { _, value in value } }
         return restored
     }
 

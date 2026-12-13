@@ -9,6 +9,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 struct Request {
     subs: PathBuf,
     library: Option<PathBuf>,
+    remembered: Option<PathBuf>,
+    skip_dark: Option<bool>,
     work: Option<PathBuf>,
     digest: Option<String>,
     look: Option<String>,
@@ -87,6 +89,20 @@ fn fresh_work(work: &Path, subs: &Path, library: Option<&Path>) -> Result<PathBu
     Ok(dest)
 }
 
+fn library_candidates(subs: &Path, q: &Request) -> Vec<PathBuf> {
+    if q.skip_dark == Some(true) {
+        return Vec::new();
+    }
+    if let Some(path) = &q.library {
+        return vec![path.clone()];
+    }
+    subs.ancestors().take(3)
+        .map(|p| p.join("darklibrary"))
+        .chain(q.remembered.iter().cloned())
+        .filter(|p| p.is_dir())
+        .collect()
+}
+
 pub fn execute() -> Result<()> {
     let q: Request = serde_json::from_reader(std::io::stdin())?;
     let subs = q.subs.canonicalize()?;
@@ -120,9 +136,31 @@ pub fn execute() -> Result<()> {
             return Err("Choose one target with matching filter, camera, Bayer pattern, exposure and gain.".into());
         }
     }
-    let library = q.library.map(|p| p.canonicalize()).transpose()?;
-    let dark = library.as_ref().and_then(|p| darks::select_dark(p, meta, Some(exposure), sv.gain(),
-        sv.temp_median, Some(&sv), |_| {}).ok());
+    let candidates = library_candidates(&subs, &q);
+    let mut issue = None;
+    let mut best = None;
+    let mut seen = std::collections::HashSet::new();
+    for candidate in candidates {
+        let Ok(dir) = candidate.canonicalize() else {
+            issue = Some("The selected library is unavailable. Reconnect the drive or choose another folder.".to_string());
+            continue;
+        };
+        if !seen.insert(dir.clone()) { continue; }
+        match darks::select_dark(&dir, meta, Some(exposure), sv.gain(), sv.temp_median, Some(&sv), |_| {}) {
+            Ok(path) => {
+                let delta = darks::read_dark(&path, &meta.darks_filename)?.temp.zip(sv.temp_median)
+                    .map(|(a,b)| (a-b).abs()).unwrap_or(f64::INFINITY);
+                if best.as_ref().is_none_or(|&(old, _, _)| delta < old) {
+                    best = Some((delta, dir, path));
+                }
+            }
+            Err(e) => issue = Some(e.to_string()),
+        }
+    }
+    let (library, dark) = if let Some((_, dir, path)) = best {
+        issue = None;
+        (Some(dir), Some(path))
+    } else { (None, None) };
     let mut selected = files.clone();
     selected.extend(dark.iter().cloned());
     let digest = pipeline::selection_digest(&selected);
@@ -152,6 +190,8 @@ pub fn execute() -> Result<()> {
             .and_then(|d| d.temp.zip(sv.temp_median)).map(|(a,b)| (a-b).abs());
         println!("@scan {}", json!({
             "target": object, "camera": meta.name, "filter": filter, "exposure": exposure,
+            "duplicates": (if matched { lights.len() } else { every.len() }).saturating_sub(files.len()),
+            "library": library, "issue": issue,
             "count": sv.count, "flagged": report.flagged_count, "digest": digest,
             "look": look, "reason": reason, "starNet": star_ready(),
             "darkDelta": dark_delta,
@@ -174,6 +214,25 @@ mod tests {
         assert!(fresh_work(&dir, Path::new("raw"), None).is_err());
         assert!(fresh_work(&dir.join("project"), Path::new("raw"), Some(&dir)).is_err());
         fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn discovery_respects_manual_selection_and_skip() {
+        let root = std::env::temp_dir().join(format!("darkroom-library-{}", std::process::id()));
+        let subs = root.join("target/night");
+        let library = root.join("darklibrary");
+        let other = root.join("external");
+        fs::create_dir(&root).unwrap();
+        fs::create_dir_all(&subs).unwrap();
+        fs::create_dir(&library).unwrap();
+        fs::create_dir(&other).unwrap();
+        let mut q: Request = serde_json::from_value(json!({"subs":subs,"remembered":other})).unwrap();
+        assert_eq!(library_candidates(&subs, &q), [library, other.clone()]);
+        q.library = Some(other.clone());
+        assert_eq!(library_candidates(&subs, &q), [other]);
+        q.skip_dark = Some(true);
+        assert!(library_candidates(&subs, &q).is_empty());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -112,4 +112,38 @@ try child.run()
 handle.attach(child)
 child.waitUntilExit()
 precondition(child.terminationReason == .uncaughtSignal)
+restored.edit(session.initial)
+restored.openLooks()
+wait { restored.thumbnails.count == 3 }
+let natural = Look.natural.settings(session)
+restored.edit(natural)
+wait { restored.canFrame }
+restored.beginCrop()
+var framing = Framing(restored.cropImage!.size,natural)
+framing.resize(2.0/3,1)
+framing.box = framing.moved(CGSize(width:500,height:-500))
+precondition(framing.box == CGRect(x:32,y:0,width:64,height:96))
+restored.applyCrop(framing.box)
+wait { restored.canFrame }
+precondition(restored.shown?.size == framing.box.size)
+let cropped = try Session(work)
+precondition(cropped.values == restored.current!.values)
+precondition(Look.dramatic.settings(cropped)["cropX"] == 32)
+restored.beginCrop()
+wait { !restored.busy }
+precondition(restored.cropImage?.size == session.image.size)
+restored.cropImage = nil
+restored.step(-1)
+wait { restored.canFrame }
+precondition(restored.shown?.size == session.image.size)
+restored.step(1)
+wait { restored.canFrame }
+precondition(restored.shown?.size == framing.box.size)
+restored.closeLooks()
+let after = try Data(contentsOf:work.appendingPathComponent("final.tif"))
+precondition(after == original)
+let legacy = session.initial.filter { !newKeys.contains($0.key) }
+try History(entries:[legacy,legacy.merging(["sat":1.7]) { _,v in v }],index:1).save(session.historyFile)
+let migrated = try Session(work)
+precondition(migrated.values["sat"] == 1.7 && migrated.values["cropW"] == 0)
 print("Workspace checks passed")

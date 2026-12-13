@@ -3,7 +3,8 @@ import SwiftUI
 struct Scan: Decodable {
     let target, camera, filter, digest, look, reason: String
     let exposure: Double
-    let count, flagged: Int
+    let count, flagged, duplicates: Int
+    let library, issue: String?
     let dark: String?
     let darkDelta: Double?
     let starNet: Bool
@@ -11,8 +12,8 @@ struct Scan: Decodable {
 
 struct ImportRequest: Encodable {
     let subs: String
-    var library, work, digest, look: String?
-    var separate: Bool?
+    var remembered, library, work, digest, look: String?
+    var separate, skip_dark: Bool?
 }
 
 struct ImportJob {
@@ -87,7 +88,7 @@ extension Library {
     }
 
     func drop(_ urls: [URL]) -> Bool {
-        guard !busy, let url = urls.first, url.isFileURL else { return false }
+        guard cropImage == nil, !busy, let url = urls.first, url.isFileURL else { return false }
         guard urls.count == 1 else { error = "Drop one target folder at a time."; return false }
         startImport(url)
         return true
@@ -107,11 +108,11 @@ extension Library {
             add(folder)
             return
         }
-        let dark = [folder, folder.deletingLastPathComponent()].map { $0.appendingPathComponent("darklibrary") }
-            .first { fm.fileExists(atPath:$0.path) }
+        closeLooks()
+        let remembered = UserDefaults.standard.string(forKey:"darkLibrary")
         let pictures = fm.urls(for:.picturesDirectory, in:.userDomainMask)[0]
         let destination = pictures.appendingPathComponent("Darkroom", isDirectory:true)
-        job = ImportJob(request:ImportRequest(subs:folder.path, library:dark?.path), destination:destination)
+        job = ImportJob(request:ImportRequest(subs:folder.path, remembered:remembered), destination:destination)
         inspect()
     }
 
@@ -128,6 +129,7 @@ extension Library {
         busy = true
         let handle = OperationHandle()
         importing = handle
+        let firstScan = job?.scan == nil
         job?.scan = nil
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try Engine.run(request, handle:handle) { _ in } }
@@ -139,8 +141,11 @@ extension Library {
                 do {
                     guard let scan = try result.get() else { throw CocoaError(.fileReadCorruptFile) }
                     self.job?.scan = scan
-                    self.job?.look = scan.look
-                    self.job?.separate = scan.starNet
+                    if firstScan {
+                        self.job?.look = scan.look
+                        self.job?.separate = scan.starNet
+                    } else if !scan.starNet { self.job?.separate = false }
+                    if let folder = scan.library { UserDefaults.standard.set(folder, forKey:"darkLibrary") }
                 } catch {
                     self.job = nil
                     self.error = error.localizedDescription
@@ -154,6 +159,8 @@ extension Library {
         let slug = String(scan.target.filter { $0.isLetter || $0.isNumber }.prefix(32))
         let folder = job.destination.appendingPathComponent((slug.isEmpty ? "Session" : slug) + "-" + UUID().uuidString.prefix(8), isDirectory:true)
         var request = job.request
+        request.library = scan.library
+        request.skip_dark = scan.dark == nil
         request.digest = scan.digest
         request.work = folder.path
         request.look = job.look
@@ -183,10 +190,12 @@ extension Library {
                     return
                 }
                 do {
-                    let session = try result.get()
+                    var session = try result.get()
+                    session.scan = scan
                     self.items.append(session)
                     self.select(self.items.count - 1)
                     self.job = nil
+                    self.openLooks()
                 } catch {
                     self.job?.stage = nil
                     self.error = error.localizedDescription + "\n\nProject destination: " + folder.path
@@ -265,7 +274,10 @@ struct ImportView: View {
                 Text(scan.target).font(.largeTitle.bold())
                 Text(scan.camera + "   ·   " + scan.filter + "   ·   " + String(format:"%d × %g s",scan.count,scan.exposure))
                     .foregroundStyle(.secondary)
-                Label(scan.flagged == 0 ? "No quality warnings" : "\(scan.flagged) flagged for quality. Stacking selects the best frames.",
+                if scan.duplicates > 0 {
+                    Label("Skipped \(scan.duplicates) duplicate exposures. Originals untouched.", systemImage:"doc.on.doc")
+                }
+                Label(scan.flagged == 0 ? "No quality warnings" : "\(scan.flagged) quality warnings. Final selection happens during stacking.",
                       systemImage:scan.flagged == 0 ? "checkmark.circle" : "info.circle")
                 Divider()
                 Text("Recommended look").font(.headline)
@@ -282,20 +294,29 @@ struct ImportView: View {
                 }
                 Divider()
                 HStack {
-                    Label(scan.dark == nil ? "No matching dark. Processing without calibration." : "Master dark selected",
+                    Label(scan.dark != nil ? "Master dark selected" : job.request.skip_dark == true ? "Dark calibration skipped" :
+                          scan.issue == nil ? "No dark library found" : "No compatible dark found",
                           systemImage:scan.dark == nil ? "exclamationmark.triangle" : "checkmark.circle")
                     Spacer()
                     if scan.dark != nil {
-                        Button("Skip") { library.job?.request.library = nil; library.inspect() }
+                        Button("Skip") { library.job?.request.skip_dark = true; library.inspect() }
+                    }
+                    if job.request.skip_dark == true {
+                        Button("Restore") { library.job?.request.skip_dark = false; library.inspect() }
                     }
                     Button("Choose library…") {
                         if let url = library.chooseFolder("Choose the Seestar darklibrary folder.") {
+                            library.job?.request.skip_dark = false
                             library.job?.request.library = url.path
                             library.inspect()
                         }
                     }
                 }
                 if let dark = scan.dark { Text(dark).font(.caption).foregroundStyle(.secondary) }
+                if scan.dark == nil {
+                    Text("Processing will continue without a dark to correct sensor noise.").foregroundStyle(.secondary)
+                        .help(scan.issue ?? "")
+                }
                 if let delta = scan.darkDelta, delta > 5 {
                     Text(String(format:"The nearest dark differs by %.1f °C. A closer match may reduce residual noise.",delta))
                         .foregroundStyle(.orange).font(.callout)

@@ -75,7 +75,7 @@ struct Workspace: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 18) {
-                if library.current != nil && library.job == nil {
+                if library.current != nil && library.job == nil && !library.showingLooks {
                     Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle sessions")
                 }
                 Text("Darkroom").font(.headline)
@@ -86,6 +86,11 @@ struct Workspace: View {
                     Divider().frame(height:18)
                 }
                 if let item = library.current, library.job == nil {
+                    Button { library.showingLooks ? library.closeLooks() : library.openLooks() } label: {
+                        Label(library.showingLooks ? "Edit" : "Looks", systemImage:"photo.on.rectangle")
+                    }
+                    Button { zoom = 0; library.beginCrop() } label: { Label("Crop", systemImage:"crop") }
+                        .disabled(!library.canFrame)
                     Button { library.step(-1) } label: { Image(systemName:"arrow.uturn.backward") }
                         .help("Undo").keyboardShortcut("z").disabled(!item.history.canUndo || library.busy)
                     Button { library.step(1) } label: { Image(systemName:"arrow.uturn.forward") }
@@ -106,10 +111,10 @@ struct Workspace: View {
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden)
                         .fixedSize().disabled(library.busy || library.previewing || (!library.saved && item.values != (item.rendered ?? item.initial)))
                 }
-            }.buttonStyle(.plain).padding(.leading, 86).padding(.trailing,20).frame(height:52)
+            }.disabled(library.cropImage != nil).buttonStyle(.plain).padding(.leading, 86).padding(.trailing,20).frame(height:52)
             Divider()
             HStack(spacing: 0) {
-                if sidebar && library.job == nil && library.current != nil {
+                if sidebar && !library.showingLooks && library.cropImage == nil && library.job == nil && library.current != nil {
                     VStack(alignment:.leading, spacing: 10) {
                         HStack {
                             Text("Sessions").font(.headline)
@@ -151,38 +156,43 @@ struct Workspace: View {
                     Divider()
                 }
                 if library.job == nil, let image = library.shown, let item = library.current {
-                    VStack(spacing:0) {
-                        HStack {
-                            Text(item.title).font(.headline).lineLimit(1)
-                            let draft = library.draft != nil
-                            Text(draft ? "Live draft" : library.saved || item.preview == nil ? "Original" : "Edited")
-                                .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
-                                .padding(.horizontal,8).padding(.vertical,3)
-                                .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
-                                .help(draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
-                            Spacer()
-                            Picker("Zoom", selection:$zoom) {
-                                Text("Fit").tag(0.0)
-                                Text("Fill").tag(-1.0)
-                                Text("100%").tag(1.0)
-                                Text("200%").tag(2.0)
-                            }.pickerStyle(.segmented).labelsHidden().frame(width:204)
-                        }.padding(.horizontal,17).frame(height:46)
-                        FrameView(image:library.draft ?? image,zoom:$zoom).id(item.id).background(Color(white:0.035))
-                        HStack {
-                            Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
-                            Text("·   TIFF")
-                            Spacer()
-                            if library.previewing {
-                                ProgressView().controlSize(.small)
-                                Text(library.draft == nil ? "Updating preview…" : "Rendering full detail…")
-                                Button("Cancel") { library.stopPreview() }
-                            } else if library.busy { ProgressView().controlSize(.small); Text("Working…") }
-                            else { Text(zoom == 0 ? "Double-click to zoom" : "Drag to pan") }
-                        }.font(.caption).foregroundStyle(secondary).padding(.horizontal,16).frame(height:32)
-                    }.background(Color(white:0.095))
-                    Divider()
-                    inspector(item, image)
+                    if let full = library.cropImage {
+                        CropEditor(library:library, image:full, settings:item.values)
+                    } else {
+                        VStack(spacing:0) {
+                            HStack {
+                                Text(item.title).font(.headline).lineLimit(1)
+                                let draft = library.draft != nil
+                                Text(draft ? "Live draft" : library.saved || item.preview == nil ? "Processed" : "Edited")
+                                    .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
+                                    .padding(.horizontal,8).padding(.vertical,3)
+                                    .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
+                                    .help(draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
+                                Spacer()
+                                Picker("Zoom", selection:$zoom) {
+                                    Text("Fit").tag(0.0)
+                                    Text("Fill").tag(-1.0)
+                                    Text("100%").tag(1.0)
+                                    Text("200%").tag(2.0)
+                                }.pickerStyle(.segmented).labelsHidden().frame(width:204)
+                            }.padding(.horizontal,17).frame(height:46)
+                            FrameView(image:library.draft ?? image,zoom:$zoom).id(item.id).background(Color(white:0.035))
+                            HStack {
+                                Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
+                                Text("·   TIFF")
+                                Spacer()
+                                if library.previewing {
+                                    ProgressView().controlSize(.small)
+                                    Text(library.draft == nil ? "Updating preview…" : "Rendering full detail…")
+                                    Button("Cancel") { library.stopPreview() }
+                                } else if library.busy { ProgressView().controlSize(.small); Text("Working…") }
+                                else { Text(zoom == 0 ? "Double-click to zoom" : "Drag to pan") }
+                            }.font(.caption).foregroundStyle(secondary).padding(.horizontal,16).frame(height:32)
+                        }.background(Color(white:0.095))
+                        Divider()
+                        if library.showingLooks { ResultPanel(library:library, item:item) }
+                        else { inspector(item, image) }
+                    }
                 } else {
                     ImportView(library:library)
                 }
@@ -281,7 +291,7 @@ struct Workspace: View {
 }
 
 
-private extension Session {
+extension Session {
     var integration: String? {
         guard let count = info.count, let seconds = info.exposure else { return nil }
         let minutes = (count * seconds / 60).rounded()

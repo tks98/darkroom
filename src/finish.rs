@@ -405,8 +405,9 @@ pub fn aspect_box(
     (x0, y0, w, h)
 }
 
-fn crop_rgb(img: &RgbImage, x0: usize, y0: usize, w: usize, h: usize) -> Result<RgbImage> {
-    if w == 0 || h == 0 || x0 + w > img.width || y0 + h > img.height {
+pub fn crop_rgb(img: &RgbImage, x0: usize, y0: usize, w: usize, h: usize) -> Result<RgbImage> {
+    if w == 0 || h == 0 || x0.checked_add(w).is_none_or(|x| x > img.width)
+        || y0.checked_add(h).is_none_or(|y| y > img.height) {
         return Err(StageError::new(format!(
             "crop {x0},{y0},{w},{h} does not fit in the {}x{} image",
             img.width, img.height

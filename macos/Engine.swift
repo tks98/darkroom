@@ -63,6 +63,7 @@ func pixelImage(_ data: Data) -> NSImage? {
 }
 
 struct Session: Identifiable {
+    var scan: Scan?
     let info: Info
     let id: URL
     let original: Data
@@ -88,14 +89,20 @@ struct Session: Identifiable {
         guard let loaded = pixelImage(original) else { throw CocoaError(.fileReadCorruptFile) }
         image = loaded
         info = try JSONDecoder().decode(Info.self, from: Engine.request(work))
-        initial = info.values
-        historyFile = try History.location(work:id, original:original, initial:initial)
+        initial = info.values.merging(noCrop) { a,_ in a }
+        historyFile = try History.location(work:id, original:original, initial:info.values.filter { !newKeys.contains($0.key) })
         history = History.load(historyFile, initial:initial)
         values = history.values
     }
 }
 
 final class Library: ObservableObject {
+    @Published var showingLooks = false
+    @Published var thumbnails = [Look:NSImage]()
+    let thumbnailQueue = DispatchQueue(label:"Darkroom.looks", qos:.utility)
+    @Published var thumbnailFailed = Set<Look>()
+    var lookHandle: OperationHandle?
+    @Published var cropImage: NSImage?
     @Published var job: ImportJob?
     @Published var items = [Session]()
     @Published var selected = 0
@@ -126,6 +133,8 @@ final class Library: ObservableObject {
     func select(_ index: Int) {
         finishGesture()
         stopPreview()
+        closeLooks()
+        cropImage = nil
         selected = index
         saved = false
         display()
@@ -145,7 +154,7 @@ final class Library: ObservableObject {
         if panel.runModal() == .OK { panel.urls.forEach(add) }
     }
     func export(jpeg: Bool) {
-        guard !busy, !previewing, let item = current,
+        guard cropImage == nil, !busy, !previewing, let item = current,
               saved || item.values == (item.rendered ?? item.initial) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = jpeg ? [.jpeg] : [.tiff]
@@ -154,7 +163,7 @@ final class Library: ObservableObject {
         writeExport(to:url, jpeg:jpeg)
     }
     func writeExport(to url: URL, jpeg: Bool, reveal: Bool = true) {
-        guard !busy, !previewing, let item = current,
+        guard cropImage == nil, !busy, !previewing, let item = current,
               saved || item.values == (item.rendered ?? item.initial) else { return }
         let destination = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
         for path in items.compactMap({ $0.info.subs }) where !path.isEmpty {
