@@ -3,7 +3,7 @@ import AppKit
 typealias Settings = [String: Double]
 
 struct Engine {
-    static func request(_ work: URL, output: URL? = nil, edits: Settings = [:]) throws -> Data {
+    static func request(_ work: URL, output: URL? = nil, edits: Settings = [:], handle: OperationHandle? = nil) throws -> Data {
         let process = Process()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
         process.arguments = [work.path] + (output.map { [$0.path] } ?? [])
@@ -15,6 +15,7 @@ struct Engine {
         try process.run()
         if output != nil { input.fileHandleForWriting.write(payload) }
         input.fileHandleForWriting.closeFile()
+        handle?.attach(process)
         let data = response.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
@@ -38,12 +39,12 @@ struct Engine {
         return try Data(contentsOf: folder.appendingPathComponent("share.jpg"))
     }
 
-    static func render(_ work: URL, edits: Settings) throws -> Data {
+    static func render(_ work: URL, edits: Settings, handle: OperationHandle? = nil) throws -> Data {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let render = folder.appendingPathComponent("render")
-        _ = try request(work, output: render, edits: edits)
+        _ = try request(work, output: render, edits: edits, handle:handle)
         return try Data(contentsOf: render.appendingPathComponent("preview.tif"))
     }
 }
@@ -67,6 +68,8 @@ struct Session: Identifiable {
     let original: Data
     let image: NSImage
     let initial: Settings
+    let historyFile: URL
+    var history: History
     var values: Settings
     var preview: Data?
     var rendered: Settings?
@@ -79,14 +82,16 @@ struct Session: Identifiable {
         ["M42":"Orion Nebula", "M31":"Andromeda", "M81":"Bode’s Galaxy", "M110":"Messier 110"][name] ?? name
     }
     init(_ work: URL) throws {
-        id = work
+        id = work.resolvingSymlinksInPath().standardizedFileURL
         let file = work.appendingPathComponent("final.tif")
         original = try Data(contentsOf: file)
         guard let loaded = pixelImage(original) else { throw CocoaError(.fileReadCorruptFile) }
         image = loaded
         info = try JSONDecoder().decode(Info.self, from: Engine.request(work))
         initial = info.values
-        values = initial
+        historyFile = try History.location(work:id, original:original, initial:initial)
+        history = History.load(historyFile, initial:initial)
+        values = history.values
     }
 }
 
@@ -94,6 +99,13 @@ final class Library: ObservableObject {
     @Published var job: ImportJob?
     @Published var items = [Session]()
     @Published var selected = 0
+    let previewQueue = DispatchQueue(label:"Darkroom.preview", qos:.userInitiated)
+    var pending: DispatchWorkItem?
+    var previewHandle: OperationHandle?
+    var importing: OperationHandle?
+    var dragging = false
+    @Published var previewing = false
+    @Published var stopping = false
     @Published var busy = false
     @Published var error: String?
     @Published var saved = false
@@ -104,12 +116,15 @@ final class Library: ObservableObject {
         shown = saved ? item.image : (item.preview.flatMap(pixelImage) ?? item.image)
     }
     func select(_ index: Int) {
+        finishGesture()
+        stopPreview()
         selected = index
         saved = false
         display()
+        if let item = current, item.values != (item.rendered ?? item.initial) { schedulePreview() }
     }
     func add(_ url: URL) {
-        if let i = items.firstIndex(where: { $0.id == url }) { select(i); return }
+        if let i = items.firstIndex(where: { $0.id == url.resolvingSymlinksInPath().standardizedFileURL }) { select(i); return }
         do { items.append(try Session(url)); select(items.count - 1) }
         catch { self.error = error.localizedDescription }
     }
@@ -121,28 +136,18 @@ final class Library: ObservableObject {
         panel.message = "Choose processed darkroom work folders containing final.tif."
         if panel.runModal() == .OK { panel.urls.forEach(add) }
     }
-    func render() {
-        guard let item = current, !busy else { return }
-        busy = true
-        let index = selected
-        DispatchQueue.global(qos: .userInitiated).async {
-            let result = Result { try Engine.render(item.id, edits: item.values) }
-            DispatchQueue.main.async {
-                self.busy = false
-                do {
-                    self.items[index].preview = try result.get()
-                    self.items[index].rendered = item.values
-                    if self.selected == index { self.saved = false; self.display() }
-                } catch { self.error = error.localizedDescription }
-            }
-        }
-    }
     func export(jpeg: Bool) {
-        guard let item = current else { return }
+        guard !busy, !previewing, let item = current,
+              saved || item.values == (item.rendered ?? item.initial) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = jpeg ? [.jpeg] : [.tiff]
         panel.nameFieldStringValue = item.name.replacingOccurrences(of:"/", with:"-") + (jpeg ? "-edit.jpg" : "-edit.tif")
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        writeExport(to:url, jpeg:jpeg)
+    }
+    func writeExport(to url: URL, jpeg: Bool, reveal: Bool = true) {
+        guard !busy, !previewing, let item = current,
+              saved || item.values == (item.rendered ?? item.initial) else { return }
         let destination = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
         for path in items.compactMap({ $0.info.subs }) where !path.isEmpty {
             let raw = URL(fileURLWithPath:path).resolvingSymlinksInPath().standardizedFileURL
@@ -161,7 +166,7 @@ final class Library: ObservableObject {
             DispatchQueue.main.async {
                 self.busy = false
                 if case let .failure(error) = result { self.error = error.localizedDescription }
-                else { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                else if reveal { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
         }
     }

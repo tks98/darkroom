@@ -78,9 +78,13 @@ struct Workspace: View {
                 Button { library.chooseExposures() } label: { Label("Import", systemImage:"plus") }
                     .keyboardShortcut("i").disabled(library.busy)
                 if let item = library.current, library.job == nil {
+                    Button { library.step(-1) } label: { Image(systemName:"arrow.uturn.backward") }
+                        .help("Undo").keyboardShortcut("z").disabled(!item.history.canUndo || library.busy)
+                    Button { library.step(1) } label: { Image(systemName:"arrow.uturn.forward") }
+                        .help("Redo").keyboardShortcut("z", modifiers:[.command,.shift]).disabled(!item.history.canRedo || library.busy)
                     Button { library.saved.toggle(); library.display() } label: {
                         Label(library.saved ? "Show edit" : "Compare", systemImage:"rectangle.split.2x1")
-                    }.disabled(item.preview == nil).keyboardShortcut("b", modifiers: [])
+                    }.disabled(item.preview == nil || library.previewing).keyboardShortcut("b", modifiers: [])
                     Divider().frame(height: 18)
                     Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:item.id.path) } label: {
                         Image(systemName:"folder")
@@ -89,7 +93,7 @@ struct Workspace: View {
                         Button("JPEG for sharing…") { library.export(jpeg:true) }.keyboardShortcut("e")
                         Button("16-bit TIFF…") { library.export(jpeg:false) }
                     } label: { Label("Export", systemImage:"square.and.arrow.up") }
-                        .fixedSize().disabled(library.busy || (!library.saved && item.values != (item.rendered ?? item.initial)))
+                        .fixedSize().disabled(library.busy || library.previewing || (!library.saved && item.values != (item.rendered ?? item.initial)))
                 }
             }.buttonStyle(.plain).padding(.leading, 86).padding(.trailing,20).frame(height:52)
             Divider()
@@ -147,7 +151,11 @@ struct Workspace: View {
                             Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
                             Text("·   TIFF")
                             Spacer()
-                            if library.busy { ProgressView().controlSize(.small); Text("Working…") }
+                            if library.previewing {
+                                ProgressView().controlSize(.small)
+                                Text("Updating preview…")
+                                Button("Cancel") { library.stopPreview() }
+                            } else if library.busy { ProgressView().controlSize(.small); Text("Working…") }
                             else { Text(zoom == 0 ? "Double-click to zoom" : "Drag to pan") }
                         }.font(.caption).foregroundStyle(secondary).padding(.horizontal,16).frame(height:32)
                     }.background(Color(white:0.095))
@@ -160,10 +168,7 @@ struct Workspace: View {
         }.background(panel).ignoresSafeArea(.container, edges: .top).preferredColorScheme(.dark).tint(accent)
         .overlay { if hovering { RoundedRectangle(cornerRadius:14).stroke(.blue,lineWidth:4).allowsHitTesting(false) } }
         .dropDestination(for:URL.self) { urls, _ in
-            guard !library.busy, let url = urls.first, url.isFileURL else { return false }
-            guard urls.count == 1 else { library.error = "Drop one target folder at a time."; return false }
-            library.startImport(url)
-            return true
+            library.drop(urls)
         } isTargeted: { hovering = $0 && !library.busy }
         .alert("Darkroom", isPresented: Binding(get:{ library.error != nil },set:{ if !$0 { library.error = nil } })) {
             Button("OK") { library.error = nil }
@@ -174,7 +179,7 @@ struct Workspace: View {
             HStack {
                 Text("Adjustments").font(.title3.bold())
                 Spacer()
-                Button("Reset") { library.items[library.selected].values = item.initial }
+                Button("Reset") { library.edit(item.initial) }
                     .buttonStyle(.plain).foregroundStyle(accent)
             }
             Picker("Mode",selection:$advanced) {
@@ -202,10 +207,10 @@ struct Workspace: View {
                 }.padding(.horizontal,2).padding(.bottom,8)
             }
             Divider()
-            Text("Preview edits without changing the saved image.").font(.caption).foregroundStyle(secondary).fixedSize(horizontal:false,vertical:true)
+            Text(item.values != (item.rendered ?? item.initial) && !library.previewing ? "Preview paused. Render to see and export your edits." : "Edits are saved on this Mac. The original stays unchanged.").font(.caption).foregroundStyle(secondary).fixedSize(horizontal:false,vertical:true)
             Button { library.render() } label: {
-                Text(library.busy ? "Rendering…" : "Render preview").frame(maxWidth:.infinity)
-            }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers:.command)
+                Text(library.previewing ? "Updating…" : "Render preview").frame(maxWidth:.infinity)
+            }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.return, modifiers:.command).disabled(library.previewing)
         }.disabled(library.busy).padding(18).frame(width:290)
     }
     @ViewBuilder func control(_ key:String,_ name:String,_ range:ClosedRange<Double>) -> some View {
@@ -217,8 +222,14 @@ struct Workspace: View {
                     Text(String(format:"%.2f",value)).monospacedDigit().foregroundStyle(secondary)
                 }
                 Slider(value: Binding(get:{ library.current?.values[key] ?? value },
-                    set:{ library.items[library.selected].values[key] = ($0 * 100).rounded() / 100 }),
-                    in: min(range.lowerBound,value)...max(range.upperBound,value)).accessibilityLabel(name)
+                    set:{ next in
+                        guard var values = library.current?.values else { return }
+                        values[key] = (next * 100).rounded() / 100
+                        library.edit(values)
+                    }), in: min(range.lowerBound,value)...max(range.upperBound,value),
+                    onEditingChanged: { active in
+                        if active { library.dragging = true } else { library.finishGesture() }
+                    }).accessibilityLabel(name)
             }
         }
     }

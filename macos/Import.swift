@@ -19,6 +19,7 @@ struct ImportJob {
     var request: ImportRequest
     var scan: Scan?
     var stage: String?
+    var partial: URL?
     var destination: URL
     var look = "galaxy"
     var separate = false
@@ -33,7 +34,7 @@ struct ImportJob {
 
 extension Engine {
     // Only explicit helper records drive the UI. Other lines are bounded diagnostics.
-    static func run(_ request: ImportRequest, onStage: @escaping (String) -> Void) throws -> Scan? {
+    static func run(_ request: ImportRequest, handle: OperationHandle, onStage: @escaping (String) -> Void) throws -> Scan? {
         let process = Process()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
         process.arguments = ["--session"]
@@ -45,6 +46,7 @@ extension Engine {
         try process.run()
         input.fileHandleForWriting.write(data)
         input.fileHandleForWriting.closeFile()
+        handle.attach(process)
         var pending = Data(), result: Data?
         var diagnostic = ""
         while true {
@@ -84,6 +86,13 @@ extension Library {
         if let url = chooseFolder("Choose a single Seestar target folder with FITS exposures.") { startImport(url) }
     }
 
+    func drop(_ urls: [URL]) -> Bool {
+        guard !busy, let url = urls.first, url.isFileURL else { return false }
+        guard urls.count == 1 else { error = "Drop one target folder at a time."; return false }
+        startImport(url)
+        return true
+    }
+
     func startImport(_ url: URL) {
         guard !busy else { return }
         guard (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true else {
@@ -106,14 +115,27 @@ extension Library {
         inspect()
     }
 
+    func cancelImport() {
+        guard let importing else { return }
+        stopping = true
+        importing.cancel()
+    }
+
     func inspect() {
         guard let request = job?.request, !busy else { return }
+        finishGesture()
+        stopPreview()
         busy = true
+        let handle = OperationHandle()
+        importing = handle
         job?.scan = nil
         DispatchQueue.global(qos:.userInitiated).async {
-            let result = Result { try Engine.run(request) { _ in } }
+            let result = Result { try Engine.run(request, handle:handle) { _ in } }
             DispatchQueue.main.async {
                 self.busy = false
+                self.importing = nil
+                self.stopping = false
+                if handle.cancelled { self.job = nil; return }
                 do {
                     guard let scan = try result.get() else { throw CocoaError(.fileReadCorruptFile) }
                     self.job?.scan = scan
@@ -137,17 +159,29 @@ extension Library {
         request.look = job.look
         request.separate = job.separate && job.look != "cluster"
         busy = true
+        let handle = OperationHandle()
+        importing = handle
         self.job?.stage = "prepare"
         let payload = request
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
-                _ = try Engine.run(payload) { stage in
+                _ = try Engine.run(payload, handle:handle) { stage in
                     DispatchQueue.main.async { self.job?.stage = stage }
                 }
+                if handle.cancelled { throw CancellationError() }
                 return try Session(folder)
             }
             DispatchQueue.main.async {
                 self.busy = false
+                self.importing = nil
+                self.stopping = false
+                if handle.cancelled {
+                    self.job?.stage = nil
+                    if FileManager.default.fileExists(atPath:folder.path) {
+                        self.job?.partial = folder
+                    }
+                    return
+                }
                 do {
                     let session = try result.get()
                     self.items.append(session)
@@ -179,12 +213,14 @@ struct ImportView: View {
                             }
                         }.padding()
                         Text("Your original exposures stay in place. Keep Darkroom open.").foregroundStyle(.secondary)
+                        cancelButton
                     } else {
                         review(job, scan)
                     }
                 } else {
                     ProgressView().controlSize(.large)
                     Text("Checking your exposures…").font(.title2.bold())
+                    cancelButton
                     Text("Reading camera settings, measuring stars and checking calibration.").foregroundStyle(.secondary)
                 }
             } else {
@@ -198,9 +234,19 @@ struct ImportView: View {
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
     }
 
+    var cancelButton: some View {
+        Button(library.stopping ? "Stopping…" : "Cancel") { library.cancelImport() }
+            .keyboardShortcut(.cancelAction).disabled(library.stopping)
+    }
+
     func review(_ job: ImportJob, _ scan: Scan) -> some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
+                if let partial = job.partial {
+                    Button("Processing cancelled. Show the retained project in Finder") {
+                        NSWorkspace.shared.activateFileViewerSelecting([partial])
+                    }
+                }
                 Text(scan.target).font(.largeTitle.bold())
                 Text(scan.camera + "   ·   " + scan.filter + "   ·   " + String(format:"%d × %g s",scan.count,scan.exposure))
                     .foregroundStyle(.secondary)

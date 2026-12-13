@@ -1,0 +1,87 @@
+// Offline integration checks with a synthetic RGB TIFF, no models or external tools.
+import SwiftUI
+
+let app = NSApplication.shared
+let root = URL(fileURLWithPath:CommandLine.arguments[1], isDirectory:true)
+let work = root.appendingPathComponent("Work Ω")
+try FileManager.default.createDirectory(at:work, withIntermediateDirectories:false)
+let bitmap = NSBitmapImageRep(bitmapDataPlanes:nil, pixelsWide:96, pixelsHigh:96, bitsPerSample:8,
+    samplesPerPixel:3, hasAlpha:false, isPlanar:false, colorSpaceName:.deviceRGB,
+    bytesPerRow:288, bitsPerPixel:24)!
+for i in 0..<(96 * 288) { bitmap.bitmapData![i] = UInt8((i * 17) % 193 + 20) }
+let original = bitmap.representation(using:.tiff, properties:[:])!
+for name in ["stretched.tif", "final.tif"] {
+    try original.write(to:work.appendingPathComponent(name))
+}
+try "[finish]\nstars = \"keep\"\n".write(to:work.appendingPathComponent("darkroom.toml"), atomically:true, encoding:.utf8)
+func wait(_ done: () -> Bool) {
+    let limit = Date().addingTimeInterval(15)
+    while !done() {
+        precondition(Date() < limit, "Timed out waiting for workspace")
+        RunLoop.current.run(until:Date().addingTimeInterval(0.02))
+    }
+}
+
+let library = Library()
+precondition(!library.drop([work, work]))
+library.error = nil
+precondition(library.drop([work]))
+guard let session = library.current else { fatalError(library.error ?? "Open failed") }
+defer { try? FileManager.default.removeItem(at:session.historyFile) }
+var values = session.initial
+library.dragging = true
+for i in 1...11 {
+    values["sat"] = Double(i) / 10
+    library.edit(values)
+}
+library.finishGesture()
+precondition(library.current!.history.index == 1)
+values["sat"] = 1.95
+library.edit(values)
+wait { !library.previewing }
+let direct = try Engine.render(work, edits:values)
+precondition(library.current?.preview == direct)
+library.step(-1)
+library.step(-1)
+precondition(library.current!.values == session.initial && library.current!.preview == nil)
+
+let restored = Library()
+restored.add(work)
+precondition(restored.current!.history.canRedo)
+restored.step(1)
+restored.step(1)
+wait { !restored.previewing }
+precondition(restored.current?.preview == direct)
+for jpeg in [true,false] {
+    let dest = root.appendingPathComponent(jpeg ? "image.jpg" : "image.tif")
+    restored.writeExport(to:dest,jpeg:jpeg,reveal:false)
+    wait { !restored.busy }
+    let bytes = try Data(contentsOf:dest)
+    precondition(jpeg ? pixelImage(bytes) != nil : bytes == direct)
+    restored.writeExport(to:dest,jpeg:jpeg,reveal:false)
+    wait { !restored.busy }
+    precondition(restored.error != nil)
+    restored.error = nil
+}
+restored.step(-1)
+values["sat"] = 0.8
+restored.edit(values)
+precondition(!restored.current!.history.canRedo)
+restored.stopPreview()
+RunLoop.current.run(until:Date().addingTimeInterval(0.3))
+precondition(!restored.previewing && restored.current!.preview == direct)
+let untouched = try Data(contentsOf:work.appendingPathComponent("final.tif"))
+precondition(untouched == original)
+var history = History(entries:[session.initial])
+for i in 0..<130 { history.record(["mid": Double(i)]) }
+precondition(history.entries.count == 101 && history.index == 100)
+let handle = OperationHandle()
+handle.cancel()
+let child = Process()
+child.executableURL = URL(fileURLWithPath:"/bin/sleep")
+child.arguments = ["10"]
+try child.run()
+handle.attach(child)
+child.waitUntilExit()
+precondition(child.terminationReason == .uncaughtSignal)
+print("Workspace checks passed")

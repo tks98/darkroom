@@ -37,11 +37,20 @@ final class Lifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
         canQuit() ? .terminateNow : .terminateCancel
     }
     private func canQuit() -> Bool {
-        guard library.busy else { return true }
+        library.finishGesture()
+        guard library.busy else {
+            library.stopPreview()
+            return true
+        }
         let alert = NSAlert()
         alert.messageText = "Darkroom is still working"
         alert.informativeText = "Wait for this operation to finish before closing the project."
-        alert.runModal()
+        if library.importing != nil {
+            alert.informativeText = "You can stop the operation. Any partial project will be kept."
+            alert.addButton(withTitle:"Keep working")
+            alert.addButton(withTitle:"Stop operation")
+            if alert.runModal() == .alertSecondButtonReturn { library.cancelImport() }
+        } else { alert.runModal() }
         return false
     }
 }

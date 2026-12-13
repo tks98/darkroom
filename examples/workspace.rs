@@ -10,6 +10,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let work = PathBuf::from(args.next().ok_or("missing work folder")?);
     if work == std::path::Path::new("--session") {
+        // Isolate optional child processes (StarNet) for whole-job cancellation.
+        #[cfg(target_os = "macos")]
+        // SAFETY: only query and set this process's own group before spawning children.
+        unsafe {
+            if libc::getpgrp() != libc::getpid() && libc::setpgid(0, 0) != 0 {
+                return Err(std::io::Error::last_os_error().into());
+            }
+        }
         return session::execute();
     }
     if work == std::path::Path::new("--jpeg") {
