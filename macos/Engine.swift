@@ -100,7 +100,10 @@ struct Info: Decodable {
     }
     var integration: String? {
         guard let count, let seconds = exposure else { return nil }
-        let duration = count * seconds
+        return Self.exposureTime(count * seconds)
+    }
+
+    static func exposureTime(_ duration: Double) -> String? {
         guard duration.isFinite, duration > 0, duration < 6e9 else { return nil }
         let total = Int(duration.rounded())
         if total == 0 { return "<1s" }

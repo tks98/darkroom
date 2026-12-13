@@ -130,6 +130,7 @@ extension Library {
 }
 
 struct ResultPanel: View {
+    @AccessibilityFocusState(for:.voiceOver) private var ready: Bool
     @State private var highlighted: Look?
     @ObservedObject var library: Library
     let item: Session
@@ -137,6 +138,9 @@ struct ResultPanel: View {
         ScrollView {
             VStack(alignment:.leading,spacing:14) {
                 Label("Your image is ready",systemImage:"checkmark.circle.fill").font(.title2.bold()).foregroundStyle(.mint)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($ready)
+                    .onAppear { if item.scan != nil { ready = true } }
                 if let count = item.info.count {
                     let total = item.scan.map { " of \($0.count + ($0.priorCount ?? 0))" } ?? ""
                     Text("\(Int(count))\(total) frames used  ·  \(item.integration ?? "")")
@@ -157,12 +161,14 @@ struct ResultPanel: View {
                             Button("Compare nights") { library.comparingStacks = true }
                         }
                     }.disabled(!library.canExport)
+                    Text("Add a night to compare results. This project and its edits stay saved.")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                 }
                 Button("Show project in Finder") { NSWorkspace.shared.open(item.id) }.buttonStyle(.link)
                 Text("Your original files are unchanged.").font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Choose a look").font(.headline)
-                Text("Click a look to apply it. Your crop stays in place.").font(.callout).foregroundStyle(.secondary)
+                Text("Click to apply. Undo restores the previous look. Your crop stays in place.").font(.callout).foregroundStyle(.secondary)
                 ForEach(Look.allCases,id:\.self) { look in
                     let values = look.settings(item)
                     let selected = item.values == values

@@ -62,7 +62,9 @@ struct UpdateSummary: View {
             Label("Add observations",systemImage:"moon.stars.fill").font(.headline).foregroundStyle(.mint)
             Text("\(existing) previous  +  \(added) new  =  \(existing + added) exposures")
                 .font(.title3.weight(.medium).monospacedDigit())
-            Text("Up to " + WorkProgress.elapsed(Double(existing+added)*scan.exposure) + " before registration and quality cuts.")
+            if let time = Info.exposureTime(Double(existing+added)*scan.exposure) {
+                Text("Up to " + time + " total exposure before registration and quality cuts.")
+            }
             if let others = scan.otherLights, others > 0 {
                 Text("\(others) incompatible lights skipped.").foregroundStyle(.secondary)
             }
@@ -73,7 +75,7 @@ struct UpdateSummary: View {
                     Toggle("Carry over compatible edits without the crop",isOn:Binding(
                         get:{ job.carryEdits },set:{ library.job?.carryEdits = $0 }))
                 } else {
-                    Text("Changing the look starts with fresh adjustments.").foregroundStyle(.secondary)
+                    Text("Changing the processing preset starts with fresh adjustments.").foregroundStyle(.secondary)
                 }
             }
         }.padding(12).frame(maxWidth:.infinity,alignment:.leading)

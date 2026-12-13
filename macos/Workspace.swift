@@ -199,7 +199,7 @@ struct Workspace: View {
                                             .frame(width: 52,height: 54).clipShape(RoundedRectangle(cornerRadius: 6))
                                         VStack(alignment:.leading,spacing: 4) {
                                             Text(item.title).fontWeight(.medium).lineLimit(1)
-                                            Text(item.details)
+                                            Text(item.revisionDetails)
                                                 .font(.caption).foregroundStyle(secondary).lineLimit(1)
                                         }
                                         Spacer(minLength:0)

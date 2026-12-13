@@ -12,6 +12,11 @@ struct RecentProject: Codable, Identifiable {
     var history: String?
     var sources, ancestors: [String]?
 
+    var revisionDetails: String {
+        guard let ancestors, !ancestors.isEmpty else { return details }
+        return "Revision " + String(ancestors.count + 1) + "  ·  " + details
+    }
+
     // Downsample directly from the TIFF. Only the rendered pixels enter the cache.
     static func thumbnail(_ source: CGImageSource?) -> Data? {
         let options = [kCGImageSourceCreateThumbnailFromImageAlways:true,
@@ -216,7 +221,7 @@ struct ProjectBrowser: View {
                         Text("Open a project or drop an image or Seestar folder here.").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Open folder…") { library.open() }
+                    Button("Open projects…") { library.open() }
                     Button { library.chooseExposures() } label: {
                         Label("Import…",systemImage:"plus")
                     }.buttonStyle(.borderedProminent)
@@ -226,11 +231,13 @@ struct ProjectBrowser: View {
                         Image(systemName:"pause.circle.fill").font(.largeTitle).foregroundStyle(.orange)
                         VStack(alignment:.leading,spacing:5) {
                             Text("Processing interrupted  ·  \(pending.scan.target)").font(.headline).lineLimit(1).truncationMode(.middle)
+                            Text(pending.sourceSummary).lineLimit(1).truncationMode(.middle).help(pending.request.subs)
                             Text("\(pending.status)  ·  \(pending.folder.lastPathComponent)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(pending.folder.path)
                             Text("Resume checks your files and reuses completed steps.").font(.callout)
                         }
                         Spacer()
                         Button("Resume processing") { library.resumeImport(pending) }.buttonStyle(.borderedProminent).fixedSize()
+                        .accessibilityLabel("Resume processing \(pending.scan.target), \(pending.sourceSummary)")
                         Menu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([pending.folder]) }
                             Button("Dismiss and keep files") { library.forgetImport(pending.id) }
@@ -247,7 +254,7 @@ struct ProjectBrowser: View {
                                     ProjectCover(project:project).aspectRatio(1.55,contentMode:.fit)
                                     VStack(alignment:.leading,spacing:5) {
                                         Text(project.title).font(.title3.bold()).lineLimit(1)
-                                        Text(project.details).foregroundStyle(.secondary).lineLimit(1)
+                                        Text(project.revisionDetails).foregroundStyle(.secondary).lineLimit(1)
                                         Text(project.id.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }.padding(14)
                                 }.contentShape(Rectangle())

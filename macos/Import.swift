@@ -37,6 +37,17 @@ struct InterruptedImport: Codable, Identifiable {
     var adjustments: Settings?
     var stage = "prepare"
 
+    var sourceSummary: String {
+        let source = URL(fileURLWithPath:request.subs, isDirectory:scan.imageFormat == nil)
+        let name = source.lastPathComponent
+        let location = source.pathComponents
+        let label = location.count > 3 && location[1] == "Volumes" ? location[2] + " / " + name : name
+        guard scan.imageFormat == nil else { return label }
+        let count = scan.count - (request.excluded?.count ?? 0)
+        let kind = request.parent == nil ? "selected" : "new"
+        return "\(label)  ·  \(count) \(kind) " + (count == 1 ? "exposure" : "exposures")
+    }
+
     func checkRecoveryFiles() throws {
         var required = [("source", request.subs), ("project", folder.path)]
         if let parent = request.parent { required.append(("previous project", parent)) }
@@ -111,6 +122,12 @@ struct ImportJob {
     var carryEdits = true
     var look = "galaxy"
     var separate = false
+    func spokenStep(_ i: Int, current: Int) -> String {
+        let title = i == current ? progress?.title ?? stages[i].1 : stages[i].1
+        let state = i < current ? "Complete" : i == current ? "In progress" : "Waiting"
+        return title + ", " + state
+    }
+
     var stages: [(String, String)] {
         var steps = [("stack","Aligning and combining exposures"), ("bge","Removing sky gradients"),
                      ("color","Calibrating colour with Gaia stars"), ("denoise","Reducing noise"),
@@ -489,7 +506,7 @@ struct ImportView: View {
                     .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.blue.opacity(0.45),
                         style:StrokeStyle(lineWidth:1.5,dash:[6,6])) }
                 Button { library.open() } label: {
-                    Label("Open folder…",systemImage:"folder.badge.gearshape")
+                    Label("Open existing projects…",systemImage:"folder.badge.gearshape")
                 }.buttonStyle(.plain).foregroundStyle(.blue)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
@@ -570,6 +587,7 @@ struct ImportView: View {
                         ForEach(job.stages.indices, id: \.self) { i in
                             Label(i == index ? job.progress?.title ?? job.stages[i].1 : job.stages[i].1,
                                   systemImage:i < index ? "checkmark.circle.fill" : i == index ? "circle.inset.filled" : "circle")
+                                .accessibilityLabel(job.spokenStep(i,current:index))
                                 .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
                         }
                         if stage == "color" {
@@ -613,8 +631,8 @@ struct ImportView: View {
                 Label(scan.flagged == 0 ? "No quality warnings" : warnings + ". Final selection happens during stacking.",
                       systemImage:scan.flagged == 0 ? "checkmark.circle" : "info.circle")
                 Divider()
-                Text("Recommended look").font(.headline)
-                Picker("Look",selection:Binding(get:{ job.look },set:{ library.job?.look = $0 })) {
+                Text("Processing preset").font(.headline)
+                Picker("Processing preset",selection:Binding(get:{ job.look },set:{ library.job?.look = $0 })) {
                     ForEach(["galaxy","nebula","cluster"],id:\.self) { key in
                         Text(key.capitalized + (key == scan.look ? " ★" : "")).tag(key)
                     }
@@ -667,8 +685,13 @@ struct ImportView: View {
             HStack {
                 Button("Cancel") { library.job = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Text("\(scan.count - job.excluded.count) selected · " + WorkProgress.elapsed(Double(scan.count - job.excluded.count)*scan.exposure))
-                    .font(.callout.monospacedDigit())
+                let selected = scan.count - job.excluded.count
+                VStack(alignment:.trailing,spacing:2) {
+                    Text(job.request.parent == nil ? "\(selected) selected" : "\(selected) new frames")
+                    if let time = Info.exposureTime(Double(selected)*scan.exposure) {
+                        Text("\(time) exposure").foregroundStyle(.secondary)
+                    }
+                }.font(.callout.monospacedDigit()).accessibilityElement(children:.combine)
                 Button(job.request.parent == nil ? "Process" : "Create revision") { library.process() }.disabled(job.excluded.count >= scan.count).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.controlSize(.large).frame(maxWidth:490).padding(14).frame(maxWidth:.infinity).background(.bar)
         }

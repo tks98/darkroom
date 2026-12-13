@@ -297,6 +297,12 @@ let missing = root.appendingPathComponent("Disconnected")
 let request = ImportRequest(subs:missing.path,work:work.path,digest:scan.digest,
                             look:scan.look,recovery_id:token.uuidString)
 let interrupted = InterruptedImport(id:token,folder:work,request:request,scan:scan,stage:"denoise")
+precondition(interrupted.sourceSummary == "Disconnected  ·  10 selected exposures")
+var addedNight = request
+addedNight.parent = work.path
+addedNight.excluded = Array(1...9)
+let updateJob = InterruptedImport(id:token,folder:work,request:addedNight,scan:scan)
+precondition(updateJob.sourceSummary.hasSuffix("1 new exposure"))
 remaining.projects.interrupted = [interrupted]
 remaining.projects.active = session.id
 precondition(remaining.persistProjects())
@@ -377,6 +383,7 @@ print("First-launch checks passed")
 
 let timed = Info(values:[:],target:"M42",camera:nil,look:nil,subs:nil,count:31,exposure:30)
 precondition(timed.integration == "15m 30s")
+precondition(Info.exposureTime(330) == "5m 30s" && Info.exposureTime(0) == nil)
 precondition(WorkProgress.elapsed(.infinity) == "—")
 precondition(WorkProgress.elapsed(0) == "0:00:00")
 precondition(WorkProgress.elapsed(3661) == "1:01:01")
@@ -384,6 +391,9 @@ for invalid in ["tiles 1 0", "tiles -1 5", "rows 8 7", "frames 2", "unknown 1 2"
     precondition(WorkProgress(invalid) == nil)
 }
 var processing = ImportJob(request:ImportRequest(subs:root.path),stage:"stack",destination:root)
+precondition(processing.spokenStep(0,current:3).hasSuffix(", Complete"))
+precondition(processing.spokenStep(3,current:3) == "Reducing noise, In progress")
+precondition(processing.spokenStep(4,current:3).hasSuffix(", Waiting"))
 processing.update(WorkProgress("frames 8 10")!)
 processing.update(WorkProgress("frames 6 10")!)
 precondition(processing.progress?.done == 8)
@@ -634,6 +644,7 @@ precondition(timeline.relatedStacks == [linked.id])
 let cold = Library(indexFile:lineageIndex)
 cold.activate(session)
 precondition(cold.relatedStacks == [linked.id])
+precondition(cold.projects.recent.first(where:{ $0.id == linked.id })?.revisionDetails.hasPrefix("Revision 2") == true)
 for directory in [earlierLights,laterLights] {
     do {
         try ExportDestination(cold).check(directory)

@@ -1,6 +1,6 @@
 # Beta 1 macOS interface review
 
-December 2026 · Builds 17–19
+December 2026 · Builds 17–20
 
 **Recommendation.** Stay in Beta 1. A beginner should be able to open the folder they have, understand the current step, recover a session and export a photograph. The next release decision needs observations of first-time users.
 
@@ -29,10 +29,28 @@ December 2026 · Builds 17–19
 - **Model installation.** An offline test sends an incomplete stream through the installer, forces an installation conflict, then retries with complete bytes. It checks cleanup and the installed content.
 - **Compact layouts.** Checked a 980 × 520 library and an 880 × 450 comparison sheet with five long names pointing at the same M42 project. Recovery puts the interruption status first. The comparison picker keeps the folder suffix visible. These are layout fixtures, not five independent stacks.
 
+## Build 20 beginner workflow on Sonoma 14.6.1
+
+A reviewer with no project context described actions from screenshots. A separate operator drove the VM. These results establish that the controls work. They cannot measure unassisted human success. The guest used an existing test account and installed models. Its first run opened the first folder by launch argument. The repeat used the Import panel.
+
+| Task | What happened | Change or check |
+|---|---|---|
+| Process a night | Recommended stacking used 9 of 11 M42 lights for 4m 30s. The reviewer read the selected exposure total as a possible wait estimate. | Label the exposure time and distinguish importing from reopening projects. |
+| Change and restore a look | VoiceOver activated Natural and then Balanced. The canvas returned from Edited to Processed. The reviewer was unsure how Nebula related to Balanced. | Call Nebula a processing preset. Explain how to undo a finishing look. |
+| Include a second night | The reviewer wanted to export the first image for safekeeping. Add Night produced revision 2 with 18 of 22 lights for 9m. Both revisions opened side by side again after relaunch. The first TIFF retained its checksum. | Explain preservation before adding a night and show the revision number for added nights in the library and sidebar. |
+| Share the preferred result | Exported the wider second revision to an empty folder and opened the 1,155 × 827 JPEG in Finder Quick Look. | Checked its dimensions and framing against the chosen revision. |
+| Recover a project | Stopped during denoise, detached the disposable source volume, tried Resume, then remounted it. Darkroom kept the job. The reviewer could follow the alert but found the project code ambiguous. | Identify the drive, folder and selected exposure count on the card and in the Resume button’s accessibility label. |
+
+**Test data.** Two sets of eleven 30-second lights from different nights, cropped to 768 × 896 at even Bayer offsets to keep virtual CPU inference practical. No matching dark was selected. No StarNet processing. These fixtures test interaction and recovery, not full-field quality or speed.
+
+**VoiceOver.** Used the guest’s actual VoiceOver Item Chooser, activation commands and caption panel. Before the fix an active step exposed only its title, and the cursor could fall back to Close after processing. Confirmed the updated exposure total, Complete, In progress, Waiting, the descriptive Resume button and focus on the result heading. This was a targeted screen-reader test without an audio assessment.
+
+**Volume recovery.** Used an HFS+ disk image mounted as a separate volume in the guest. Verified all 22 light checksums and the saved stack’s checksum, inode, modification time and size. Both recovered TIFFs matched the uninterrupted first-night TIFF byte for byte, including after quitting and reopening the final build before resuming. The source must return to the same path. Rebinding a moved source requires separate validation of its identity.
+
 ## Remaining release checks
 
 1. Run the first-time user session below and record observed problems.
-2. Physically reconnect an external drive during recovery and interrupt a real model transfer. The offline tests cover the failure states separately.
+2. Repeat with a physical external drive and interrupt a real model transfer. The guest volume tests do not exercise USB hardware or cable faults.
 3. Check the full keyboard path, VoiceOver, increased contrast and scaled displays on real hardware.
 
 Keep screenshot review for visual changes. Add a focused automated assertion when a workflow breaks. Avoid pixel-perfect golden images across macOS releases.
