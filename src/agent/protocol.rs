@@ -8,12 +8,16 @@ fn tools(session: &Router) -> Vec<Value> {
         .map(|key| {
             (
                 key.to_string(),
-                json!({"type":"number","minimum":-1,"maximum":1}),
+                match *key {
+                    "maskMode" => json!({"enum":[-1,0,1]}),
+                    "levelBlack" | "levelWhite" | "maskRX" | "maskRY" => json!({"type":"number","minimum":0,"maximum":1}),
+                    _ => json!({"type":"number","minimum":-1,"maximum":1}),
+                },
             )
         })
         .collect();
     let settings = json!({"type":"object","properties":fields,"additionalProperties":false,
-        "description":"Absolute values from -1 to 1. Omitted controls inherit the current edit. Light adjusts brightness, Color adjusts saturation. subjectDetail enhances extended structure above zero and smooths fine noise below zero. Start at 0.35 or -0.25 and inspect stars and sky."});
+        "description":"Absolute values. Curve knots 1/2/3 shift 25/50/75% by up to 12 points. levelBlack and levelWhite inset endpoints by up to 49%. maskMode 1 inside ellipse, -1 outside, 0 global for curves and levels. Uncropped maskX/Y -1 to 1 from top left, maskRX/RY fractional radii (zero defaults to 0.25), maskFeather -1 hard to 1 soft. Omitted controls inherit the current edit. Light adjusts brightness, Color adjusts saturation. subjectDetail enhances extended structure above zero and smooths fine noise below zero. Start at 0.35 or -0.25 and inspect stars and sky."});
     let crop = json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4,"description":"Native pixels [left,top,width,height] within the visible image. Both dimensions must fit size."});
     let tool = |name: &str, description: &str, properties: Value, required: Vec<&str>| {
         json!({
@@ -26,7 +30,7 @@ fn tools(session: &Router) -> Vec<Value> {
     ];
     let mut batch = json!({"variants":{"type":"array","items":settings,"minItems":1,"maxItems":3}});
     if !session.metrics_only {
-        list.push(tool("darkroom_preview","Render the photograph or a white-on-black weight mask. Native crop or scaled overview. Measurements cover the entire visible photograph.",json!({"settings":settings,"mask":{"type":"string","enum":["subject","stars","background"]},"size":{"type":"integer","minimum":64,"maximum":1536,"default":1024},"crop":crop}),vec![]));
+        list.push(tool("darkroom_preview","Render the photograph or a white-on-black weight mask. Native crop or scaled overview. Measurements cover the entire visible photograph.",json!({"settings":settings,"mask":{"type":"string","enum":["subject","stars","background","manual"]},"size":{"type":"integer","minimum":64,"maximum":1536,"default":1024},"crop":crop}),vec![]));
         batch["size"] = json!({"type":"integer","minimum":64,"maximum":768,"default":640});
         batch["crop"] = crop;
         batch["inspect"] = json!({"type":"boolean","description":"Matched sheets with overview above 1:1 bright, high-contrast and quiet patches, left to right. Omit size and crop."});

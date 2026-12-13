@@ -35,7 +35,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
         case #selector(addNight): return library.canExport && library.current?.info.nativeProject == true
         case #selector(compareNights): return library.canExport && !library.relatedStacks.isEmpty
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
-        case #selector(explore), #selector(snapshot), #selector(proposal), #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
+        case #selector(curves), #selector(explore), #selector(snapshot), #selector(proposal), #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
         case #selector(redoEdit): return library.current?.history.canRedo == true
         case #selector(reset): return library.current?.adjustmentCount != 0
@@ -49,7 +49,8 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     @objc func revokeAll() { library.stopAllSharing() }
     @objc func snapshot() { library.agentSnapshot(importing:false) }
     @objc func proposal() { library.agentSnapshot(importing:true) }
-    @objc func selective() { library.selecting = true }
+    @objc func selective() { library.openSelective() }
+    @objc func curves() { library.openSelective(curves:true) }
     @objc func explore() { library.exploring = true }
     @objc func analyze() { library.analyzing = true }
     @objc func saveVersion() { library.nameVersion() }
@@ -117,7 +118,8 @@ commands.add("View", [
     ("Toggle Full Screen",#selector(WorkspaceCommands.fullScreen),"f",false)
 ])
 menu.items.last?.submenu?.items.last?.keyEquivalentModifierMask = [.command,.control]
-commands.add("Looks", [("Selective Edits…",#selector(WorkspaceCommands.selective),"m",true),
+commands.add("Looks", [("Curves and Levels…",#selector(WorkspaceCommands.curves),"u",true),
+                      ("Selective Edits…",#selector(WorkspaceCommands.selective),"m",true),
                       ("Guided Finishing…",#selector(WorkspaceCommands.analyze),"j",false),
                        ("Show or Hide Presets",#selector(WorkspaceCommands.looks),"k",false)])
 if let presets = menu.items.last?.submenu {

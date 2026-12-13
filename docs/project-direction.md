@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Alpha 13, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Alpha 14, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -20,7 +20,7 @@ Polish the native Mac app first. Plan for a native Windows desktop client next, 
 
 ## Where we are
 
-The [Mac alpha](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions and automatic subject, star and background edits. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
+The [Mac alpha](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
 
 Current limits include a beginner import path aimed at original S30 and S30 Pro lights, controls split between Swift and Rust, per-render helper launches and Mac-only edit history. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
 
@@ -78,7 +78,20 @@ The [Detail control](../macos/README.md#detail-and-restoration-in-alpha-12) adds
 
 ### Alpha 14 · Advanced controls
 
-Keep brightness, colour, detail, background, stars and recommendations simple. Reveal histograms, stretch and RGB curves, black and white points, channel balance, manual masks, gradient and restoration controls, stage history, coverage and rejection maps, drizzle, mosaic options and reusable recipes on demand. Both modes edit the same document. Revisit heterogeneous sessions and normalization where comparisons show a visible benefit.
+[Curves and levels](../macos/README.md#curves-and-levels-in-alpha-14) adds an interactive sampled histogram, RGB and individual channel curves, black and white points and one feathered ellipse. The same Rust edits work in agent experiments. Basic controls and processing defaults stay unchanged.
+
+**Validation.** Re-rendered finished M31 and M42 projects from multi-night light samples and M81 and M110 projects from linear stacks. All four neutral TIFFs matched byte for byte. Inside and outside adjustments preserved protected pixels. The agent and Mac helper agreed on measured results. A deliberately lowered white point of 99.51% clipped 45 additional channel samples on M81 and 37 on M110. Keep the default at 100%. The Sonoma VM exercised M31 through reopen, comparison, undo, redo and TIFF export. Local Mac tests covered mouse drags on a synthetic image.
+
+### Review after Alpha 14
+
+The next milestone should be a reliable first session for a new smart telescope owner. Pause new editing surfaces, the personal atlas and additional stacking options until the following issues are addressed.
+
+1. **Keep edits recoverable.** [History.load](../macos/Editing.swift) silently returns defaults for an unreadable file or an unknown settings shape. A later save can replace the only copy. The history identifier includes the project path, so a move can also make versions appear to vanish. Preserve the original on failed migration, offer recovery and test moved folders, interrupted saves and upgrades. Never discard a named version silently.
+2. **Shorten the wait after a drag.** [The Mac helper](../examples/workspace.rs) reruns Finish, writes a TIFF and JPEG, reads the TIFF and writes it again for local edits. The Mac app reads only the TIFF. One M81 trial wrote a 47 MiB TIFF twice plus an unused 7.6 MiB JPEG. The four full renders took 0.36–0.42 seconds each on the development Mac, before the sheet's 160 ms debounce and display work. Measure drag-to-display latency and peak memory. Reuse a bounded, revision-keyed base through the existing [Rust experiment](../src/experiment.rs), preserve TIFF rounding, and require parity after cancellation, crop and export.
+3. **Keep one edit contract.** [Rust](../src/tone.rs), [Swift](../macos/Curves.swift) and [MCP](../src/agent/protocol.rs) each describe keys and ranges. Export a versioned control description from Rust and check names, defaults, units, bounds and migrations in CI. The current [workflow](../.github/workflows/tests.yml) runs Rust tests on a Mac but skips the native integration suite. Add native checks before taking on a second UI.
+4. **Check the automatic result first.** The M81 sample still shows uneven background colour and noise. Investigate the weak colour solution and residual gradients on independent sessions. Compare the automatic export with a carefully edited one at the same scale. A beginner should get a usable result without discovering curves or diagnosing a plate solution.
+
+**Exit test.** Observe new users importing one night, returning with another, recovering a cancelled job, comparing versions and exporting privately without guidance. Record where they stop, time to first image, mistakes and recovery. Prioritise repeated problems. Revisit advanced stretch, gradient tools, stage history, diagnostics, drizzle and reusable recipes only with a demonstrated user need.
 
 ### Beta and 1.0
 

@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 13
+Darkroom for Mac · Alpha 14
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -81,3 +81,7 @@ Check the name and privacy notice. File → Copy Agent Configuration provides
 a local MCP configuration. It lets agents receive image previews and suggest
 edits. Keep its paths private. Review suggestions under Versions. Stop
 sharing from File to remove the shared copy and its pending proposal.
+
+Choose Looks → Curves and Levels to adjust RGB or individual channels.
+Drag the orange markers to set the black and white points. Draw an ellipse
+to limit the adjustment. Review it at 100% before applying.

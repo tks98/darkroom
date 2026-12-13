@@ -1,4 +1,4 @@
-# Agent workflow · Alpha 13
+# Agent workflow · Alpha 14
 
 ## Process a new project
 
@@ -20,6 +20,20 @@ Each command authorizes one project, including writing the processed files. Only
 
 
 Use the shared library for ongoing work or a standalone snapshot for a single edit. In both modes, the Rust engine measures the image and renders selective adjustments. An agent can propose a version. You choose whether to keep it. These tools cannot run the raw processing pipeline or change the active edit.
+
+## Curves and masks in Alpha 14
+
+Use these absolute settings in previews, experiments, proposals and source exports. Unspecified values inherit the active edit. The default is zero for every new key.
+
+- `curveRGB1`, `curveRGB2` and `curveRGB3` adjust the output at 25%, 50% and 75% input. Values from −1 to 1 shift each knot by up to 12 percentage points. Replace RGB with Red, Green or Blue for individual channels. The renderer uses straight segments with fixed endpoints.
+- `levelBlack` and `levelWhite` range from 0 to 1 and move the respective endpoints inward by up to 49 percentage points. Levels apply first. A white setting of 0.01 puts the white point at 99.51%. Inspect bright stars and the background for clipping.
+- `maskMode` selects global (0), inside (1) or outside (−1) for levels and curves only. `maskX` and `maskY` locate the centre from −1 to 1 across the uncropped frame, left to right and top to bottom. `maskRX` and `maskRY` are fractions of full width and height from 0 to 1. Zero selects a quarter-frame radius. `maskFeather` varies from −1 (hard edge) to 1 (soft across the whole radius). Request `"mask":"manual"` in a preview to see the weights.
+
+Compare the same curve globally and inside a centred ellipse on a neutral session.
+
+```json
+{"name":"darkroom_experiment","arguments":{"inspect":true,"variants":[{"curveRGB1":0.2,"maskMode":0},{"curveRGB1":0.2,"maskMode":1,"maskRX":0.4,"maskRY":0.27}]}}
+```
 
 ## Detail experiments
 

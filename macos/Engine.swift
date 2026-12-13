@@ -136,6 +136,11 @@ final class Library: ObservableObject {
     @Published var hoveringLook: Look?
     @Published var comparingStacks = false
     @Published var exploring = false
+    var curves = false
+    func openSelective(curves:Bool = false) {
+        self.curves = curves
+        selecting = true
+    }
     @Published var selecting = false
     @Published var analyzing = false
     @Published var showingLooks = false

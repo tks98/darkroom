@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 13
+## Local Alpha 14
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 13. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 14. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -63,6 +63,17 @@ The app asks about FITS and TIFF because the file type alone cannot establish li
 Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Configuration** provides local MCP settings. Review incoming candidates under **Versions**. Stop sharing from File to revoke access and remove the shared copy.
 
 For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
+
+## Curves and levels in Alpha 14
+
+Choose **Looks → Curves and Levels** (Shift-Command-U), or open **Advanced → Curves, levels & mask**. The Basic controls are unchanged.
+
+- Start with RGB. Drag one of the three dots up to brighten or down to darken shadows, midtones or highlights. The points stay at 25%, 50% and 75% input. Use + and − for small steps. Switch to Red, Green or Blue to adjust one channel.
+- Drag the orange markers or use the Black and White sliders. Levels remap the input range before the RGB curve and individual channel curves. They operate after Finish and automatic selective edits. The graph shows the selected curve over a sampled logarithmic histogram of the preview. Small bright stars can disappear in the sample. Moving either endpoint inward can permanently clip detail in an exported copy. Check at 100%.
+- Choose **Draw ellipse** (D) and drag across the photograph. White in **Show mask** (M) receives the adjustment. Increase Feather to soften the edge. Use Inside (1), Outside (2) or Global (0). Invert (I) swaps inside and outside. One ellipse controls this set of curves and levels. Drawing another replaces it. It stays fixed on the original image through editor crops.
+- Turn off the mask, compare with B and choose Apply for a single undoable edit. Reset channel clears just that curve. Reset all clears the curves, levels and ellipse. Cancel discards the draft.
+
+Earlier histories load with neutral curves. Avoid editing an upgraded project with an older alpha. Older builds may discard settings they do not recognize.
 
 ## Explore the sky in Alpha 13
 

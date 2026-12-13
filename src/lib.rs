@@ -11,6 +11,7 @@
 
 pub mod analysis;
 mod detail;
+mod tone;
 pub mod selective;
 pub mod sky;
 pub mod experiment;

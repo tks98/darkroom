@@ -144,7 +144,23 @@ precondition(restored.shown?.size == framing.box.size)
 restored.closeLooks()
 let after = try Data(contentsOf:work.appendingPathComponent("final.tif"))
 precondition(after == original)
-let alpha11 = cropped.values.filter { $0.key != "subjectDetail" }
+let previous13 = cropped.values.filter { toneDefaults[$0.key] == nil }
+try History(entries:[previous13]).save(session.historyFile)
+let restored13 = try Session(work)
+precondition(restored13.values == cropped.values)
+let box14 = ellipseSettings(CGRect(x:0,y:0,width:0.5,height:0.5),item:cropped)
+precondition(abs(box14["maskX"]!) < 0.00001 && abs(box14["maskRX"]! - 16/96.0) < 0.00001)
+var edits14 = cropped.values.merging(box14) { _,v in v }
+edits14["maskMode"] = 1
+edits14["curveBlue2"] = 0.3
+edits14["levelWhite"] = 0.01
+let pixels14 = try Engine.render(work,edits:edits14)
+precondition(pixelImage(pixels14)?.size == framing.box.size)
+precondition(!DraftRenderer.supports(cropped.values,edits14))
+try History(entries:[edits14]).save(session.historyFile)
+let reopened14 = try Session(work)
+precondition(reopened14.values == edits14)
+let alpha11 = cropped.values.filter { $0.key != "subjectDetail" && toneDefaults[$0.key] == nil }
 let saved11 = SavedVersion(id:UUID(),name:"Earlier edit",settings:alpha11)
 try History(entries:[alpha11],versions:[saved11]).save(session.historyFile)
 let from11 = try Session(work)
@@ -531,14 +547,14 @@ candidate.standardInput = requestPipe
 candidate.standardOutput = FileHandle.nullDevice
 try candidate.run()
 let call: [String:Any] = ["name":"darkroom_propose","arguments":[
-    "name":"Faint arms","settings":["subjectLight":0.25,"subjectDetail":0.45],"revision":snap.revision] as [String:Any]]
+    "name":"Faint arms","settings":["subjectLight":0.25,"subjectDetail":0.45,"curveGreen1":0.2,"maskMode":1.0],"revision":snap.revision] as [String:Any]]
 try requestPipe.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:call))
 requestPipe.fileHandleForWriting.closeFile()
 candidate.waitUntilExit()
 precondition(candidate.terminationStatus == 0)
 let proposalData = try Data(contentsOf:proposalURL)
 let proposal = try AgentSnapshot(cropped).validate(proposalData)
-precondition(proposal.settings["subjectDetail"] == 0.45)
+precondition(proposal.settings["subjectDetail"] == 0.45 && proposal.settings["curveGreen1"] == 0.2 && proposal.settings["maskMode"] == 1)
 let proposedValues = cropped.values.merging(proposal.settings) { _,v in v }
 precondition(agentLibrary.saveVersion(proposal.name,settings:proposedValues))
 precondition(agentLibrary.current?.values == cropped.values)

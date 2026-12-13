@@ -90,6 +90,9 @@ impl Session {
             serde_json::from_slice(&manifest).map_err(|_| invalid("Invalid session.json"))?;
         // Alpha 9–11 snapshots predate the optional detail control.
         info.settings.entry("subjectDetail".into()).or_insert(0.);
+        for key in crate::tone::KEYS {
+            info.settings.entry(key.into()).or_insert(0.);
+        }
         if info.settings.len() != KEYS.len()
             || info.version != 1
             || info.parent.len() != 64

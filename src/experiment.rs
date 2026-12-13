@@ -9,15 +9,28 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub type Controls = BTreeMap<String, f64>;
-pub const KEYS: [&str; 7] = [
-    "subjectDetail",
-    "subjectLight",
-    "subjectColor",
-    "starsLight",
-    "starsColor",
-    "skyLight",
-    "skyColor",
-];
+pub const KEYS: [&str; 27] = {
+    let mut keys = [""; 27];
+    let regions = [
+        "subjectDetail",
+        "subjectLight",
+        "subjectColor",
+        "starsLight",
+        "starsColor",
+        "skyLight",
+        "skyColor",
+    ];
+    let mut i = 0;
+    while i < keys.len() {
+        keys[i] = if i < regions.len() {
+            regions[i]
+        } else {
+            crate::tone::KEYS[i - regions.len()]
+        };
+        i += 1;
+    }
+    keys
+};
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -25,6 +38,7 @@ pub enum Mask {
     Subject,
     Stars,
     Background,
+    Manual,
 }
 
 fn adjustments(values: &Controls) -> Result<Adjustments> {
@@ -95,15 +109,20 @@ impl Experiment {
                 Mask::Subject => 1.,
                 Mask::Stars => 2.,
                 Mask::Background => 3.,
+                Mask::Manual => 4.,
             };
             edits.set("showMask", index).map_err(StageError::new)?;
         }
         let mut image = self.base.clone();
         if edits.active() {
-            let masks = self
-                .masks
-                .get_or_insert_with(|| selective::masks(&self.base));
-            edits.apply_masks(&mut image, masks);
+            if edits.automatic() {
+                let masks = self
+                    .masks
+                    .get_or_insert_with(|| selective::masks(&self.base));
+                edits.apply_masks(&mut image, masks);
+            } else {
+                edits.apply(&mut image);
+            }
             // Match the app's TIFF16 rounding before computing measurements.
             for v in &mut image.data {
                 *v = ((*v).clamp(0., 1.) * 65535. + 0.5) as u16 as f32 / 65535.;

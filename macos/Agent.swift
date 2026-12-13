@@ -26,7 +26,7 @@ struct AgentSnapshot {
 
     // Keep previous revision hashes and pending proposals valid at zero detail.
     static func compact(_ values: Settings) -> Settings {
-        values.filter { $0.key != "subjectDetail" || $0.value != 0 }
+        values.filter { ($0.key != "subjectDetail" && toneDefaults[$0.key] == nil) || $0.value != 0 }
     }
 
     static func parent(_ item:Session) throws -> String {
@@ -77,8 +77,8 @@ struct AgentSnapshot {
     func validate(_ data: Data) throws -> Proposal {
         let p = try JSONDecoder().decode(Proposal.self,from:data)
         guard p.version == 1, p.revision == revision, (p.settings.keys == neutralRegions.keys ||
-              Set(p.settings.keys) == Set(neutralRegions.keys).subtracting(["subjectDetail"])),
-              p.settings.values.allSatisfy({ (-1.0...1.0).contains($0) }),
+              p.settings.keys == automaticDefaults.keys || Set(p.settings.keys) == Set(automaticDefaults.keys).subtracting(["subjectDetail"])),
+              p.settings.allSatisfy({ validLocal($0.key,$0.value) }),
               p.name.rangeOfCharacter(from:.controlCharacters) == nil else {
             throw CocoaError(.fileReadCorruptFile)
         }

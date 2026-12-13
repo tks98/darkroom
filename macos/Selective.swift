@@ -9,8 +9,10 @@ private enum Region: Int, CaseIterable {
     var color: String { key + "Color" }
 }
 
-let neutralRegions: Settings = Dictionary(uniqueKeysWithValues:
+let automaticDefaults: Settings = Dictionary(uniqueKeysWithValues:
     Region.allCases.flatMap { [($0.light,0.0),($0.color,0.0)] } + [("subjectDetail",0.0)])
+
+let neutralRegions = automaticDefaults.merging(toneDefaults) { first,_ in first }
 
 func hasSelectiveEdits(_ values: Settings) -> Bool {
     neutralRegions.keys.contains { values[$0,default:0] != 0 }
@@ -20,6 +22,8 @@ struct SelectiveSheet: View {
     @ObservedObject var library: Library
     let item: Session
     let base: NSImage
+    var curves:Bool { library.curves }
+    @State private var drawing=false
     @State private var region = Region.subject
     @State private var proposal: Settings = [:]
     @State private var mask = false
@@ -34,12 +38,20 @@ struct SelectiveSheet: View {
     var body: some View {
         VStack(spacing:12) {
             HStack {
-                Label("Selective edits",systemImage:"circle.lefthalf.filled").font(.title2.bold())
+                Label(curves ? "Curves & levels" : "Selective edits",systemImage:"circle.lefthalf.filled").font(.title2.bold())
                 Spacer()
-                Text("Automatic masks · On this Mac").foregroundStyle(.secondary)
+                Text(curves ? "Drag curve points or orange levels · Sampled RGB output" : "Automatic masks · On this Mac").foregroundStyle(.secondary)
             }
             HStack(spacing:18) {
                 VStack {
+                    if drawing {
+                        DrawEllipse(image:base) { box in
+                            proposal.merge(ellipseSettings(box,item:item)) { _,v in v }
+                            if proposal["maskMode"] == 0 {proposal["maskMode"]=1}
+                            drawing=false; mask=true; render()
+                        }
+                        Text("Drag across the image to draw an ellipse.").foregroundStyle(.cyan)
+                    } else {
                     FrameView(image:image ?? base, before:compare && !mask && result != nil ? base : nil,
                               split:$split,position:$position)
                         .background(.black).clipShape(RoundedRectangle(cornerRadius:8))
@@ -50,7 +62,11 @@ struct SelectiveSheet: View {
                         Button("Fit") { position = CanvasPosition() }
                         Button("100%") { position = CanvasPosition(); position.zoom = 1 }
                     }
+                    }
                 }
+                if curves {
+                    Curves(histogram:mask ? base : image ?? base,values:$proposal,drawing:$drawing,mask:$mask,render:render)
+                } else {
                 VStack(alignment:.leading,spacing:9) {
                     HStack(spacing:5) {
                         ForEach(Region.allCases,id:\.self) { choice in
@@ -94,6 +110,7 @@ struct SelectiveSheet: View {
                     }
                     Spacer(minLength:0)
                 }.frame(width:278)
+                }
             }
             HStack {
                 if operation != nil {
@@ -103,7 +120,7 @@ struct SelectiveSheet: View {
                     Text(failure).foregroundStyle(.orange)
                     Button("Retry") { render() }
                 } else {
-                    Text(mask ? "Turn off Show mask to review your edit." : "Apply adds one undoable edit.")
+                    Text(mask ? "Turn off Show mask to review your edit." : curves && (proposal["levelBlack",default:0] > 0 || proposal["levelWhite",default:0] > 0) ? "Levels can clip shadows and highlights. Check at 100%." : "Apply adds one undoable edit.")
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -111,7 +128,7 @@ struct SelectiveSheet: View {
                 Button("Apply") {
                     if !mask, let result { library.acceptPreview(result,settings:proposal,source:item) }
                     close()
-                }.keyboardShortcut(.defaultAction).disabled(mask || result == nil)
+                }.keyboardShortcut(.defaultAction).disabled(drawing || mask || result == nil)
             }
         }.padding(18).frame(width:840,height:450)
         .onAppear { proposal = item.values }
@@ -153,7 +170,7 @@ struct SelectiveSheet: View {
         image = nil
         guard mask || proposal != item.values else { return }
         let showingMask = mask
-        let settings = mask ? proposal.merging(["showMask":Double(region.rawValue)]) { _,v in v } : proposal
+        let settings = mask ? proposal.merging(["showMask":curves ? 4 : Double(region.rawValue)]) { _,v in v } : proposal
         let handle = OperationHandle(), work = item.id
         operation = handle
         library.previewQueue.asyncAfter(deadline:.now()+0.16) {

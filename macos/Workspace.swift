@@ -89,7 +89,7 @@ struct Histogram: View, Equatable {
                 path.addLine(to: CGPoint(x: size.width, y: size.height))
                 context.fill(path, with: .color(color.opacity(0.32)))
             }
-        }.frame(height: 76).background(.black.opacity(0.32)).clipShape(RoundedRectangle(cornerRadius: 6))
+        }.background(.black.opacity(0.32)).clipShape(RoundedRectangle(cornerRadius: 6))
         .accessibilityLabel("Sampled RGB histogram, log scale")
     }
 }
@@ -322,8 +322,8 @@ struct Workspace: View {
                     .help("Reset adjustments and keep your crop")
                     .buttonStyle(.plain).foregroundStyle(accent)
             }
-            Button { library.selecting = true } label: {
-                Label(hasSelectiveEdits(item.values) ? "Selective edits · Edited" : "Selective edits…",
+            Button { library.openSelective() } label: {
+                Label(automaticDefaults.keys.contains(where:{item.values[$0,default:0] != 0}) ? "Selective edits · Edited" : "Selective edits…",
                       systemImage:"circle.lefthalf.filled").frame(maxWidth:.infinity)
             }.disabled(!library.canExport).help("Adjust the subject, stars or background (⇧⌘M)")
             Picker("Mode",selection:$advanced) {
@@ -332,8 +332,13 @@ struct Workspace: View {
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
+                    if advanced {
+                        Button { library.openSelective(curves:true) } label: {
+                            Label("Curves, levels & mask…",systemImage:"chart.xyaxis.line").frame(maxWidth:.infinity)
+                        }.disabled(!library.canExport)
+                    }
                     DisclosureGroup(isExpanded:$histogramOpen) {
-                        Histogram(image:image).equatable().padding(.top,6)
+                        Histogram(image:image).equatable().frame(height:76).padding(.top,6)
                     } label: {
                         HStack {
                             Text("Histogram").font(.callout.weight(.medium))
@@ -344,7 +349,7 @@ struct Workspace: View {
                     Label("Light",systemImage:"sun.max").font(.headline).foregroundStyle(.primary,accent)
                     control("mid", advanced ? "Midtone level" : "Brightness",0.01...0.99)
                     control("hdr","Highlight compression",0...1)
-                    if advanced { control("black","Black point",0...0.99) }
+                    if advanced { control("black","Finish black point",0...0.99) }
                     else { Text("Raise compression to bring out detail in bright cores.").font(.caption).foregroundStyle(secondary) }
                     Divider()
                     Label("Colour",systemImage:"circle.lefthalf.filled").font(.headline).foregroundStyle(.primary,accent)

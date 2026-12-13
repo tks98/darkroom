@@ -10,6 +10,7 @@ pub struct Adjustments {
     color: [f32; 3],
     mask: usize,
     detail: f32,
+    tone: crate::tone::Tone,
 }
 
 pub(crate) fn smooth(x: f32) -> f32 {
@@ -91,7 +92,7 @@ impl Adjustments {
             return Ok(true);
         }
         if key == "showMask" {
-            if !(0.0..=3.).contains(&v) || v.fract() != 0. {
+            if !(0.0..=4.).contains(&v) || v.fract() != 0. {
                 return Err("Invalid mask");
             }
             self.mask = v as usize;
@@ -109,20 +110,32 @@ impl Adjustments {
                 return Ok(true);
             }
         }
-        Ok(false)
+        self.tone.set(key,v)
     }
     pub fn active(&self) -> bool {
-        self.detail != 0. || self.mask != 0 || self.light != [0.; 3] || self.color != [0.; 3]
+        self.automatic() || self.tone.active() || self.mask == 4
+    }
+    pub(crate) fn automatic(&self) -> bool {
+        self.mask != 4 && (self.detail != 0. || self.mask != 0 || self.light != [0.; 3] || self.color != [0.; 3])
     }
 
     pub fn apply(&self, image: &mut RgbImage) {
         if !self.active() {
             return;
         }
-        self.apply_masks(image, &masks(image));
+        if self.automatic() {
+            self.apply_masks(image, &masks(image));
+        } else {
+            self.tone.apply(image, self.mask == 4);
+        }
     }
 
     pub(crate) fn apply_masks(&self, image: &mut RgbImage, masks: &(Vec<f32>, Vec<f32>)) {
+        self.apply_regions(image, masks);
+        if self.mask == 0 { self.tone.apply(image, false); }
+    }
+
+    fn apply_regions(&self, image: &mut RgbImage, masks: &(Vec<f32>, Vec<f32>)) {
         let (stars, broad) = masks;
         if self.mask == 0 && self.detail != 0. {
             crate::detail::apply(image, stars, broad, self.detail);
