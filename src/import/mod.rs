@@ -43,13 +43,17 @@ fn object_key(name: &str) -> String {
     }
 }
 
+fn known_galaxy(object: &str) -> bool {
+    matches!(object_key(object).as_str(), "M31" | "M33" | "M51" | "M81" | "M82" | "M101" | "M110")
+}
+
 fn recommend(object: &str, filter: &str) -> (&'static str, &'static str) {
     match object_key(object).as_str() {
         "M13" | "M3" | "M5" | "M15" | "M45" | "M92" =>
             ("cluster", "Keep the stars intact for this cluster."),
         "M42" | "M43" | "M8" | "M16" | "M17" | "M20" | "M27" | "M57" | "NGC7000" | "NGC2244" =>
             ("nebula", "Bring out faint gas around this nebula."),
-        "M31" | "M33" | "M51" | "M81" | "M82" | "M101" | "M110" =>
+        _ if known_galaxy(object) =>
             ("galaxy", "Preserve the bright centre and bring out faint structure."),
         _ if filter == "LP" => ("nebula", "The dual-band filter suggests an emission nebula. Check the look."),
         _ => ("galaxy", "Target type unknown. Choose the look that fits your subject."),
@@ -68,6 +72,10 @@ fn recipe(look: &str, object: &str, filter: &str, separate: bool) -> HashMap<(St
         set("stretch", "method", Val::Str("ghs".into()));
         set("finish", "chroma", Val::Float(0.6));
         set("finish", "hdr", Val::Float(if look == "nebula" { 0.5 } else { 0.3 }));
+        if look == "galaxy" && !separate && filter == "IRCUT" && known_galaxy(object) {
+            set("bge", "residual_chroma", Val::Bool(true));
+            set("denoise", "sky_strength", Val::Float(0.9));
+        }
         if look == "nebula" && object_key(object) == "M42" {
             set("stretch", "highlights", Val::Float(0.55));
             set("denoise", "sky_strength", Val::Float(0.9));
@@ -407,6 +415,19 @@ mod tests {
         q.skip_dark = Some(true);
         assert!(library_candidates(&subs, &q).is_empty());
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn galaxy_sky_recipe_is_scoped_to_known_broadband_fields() {
+        let key = ("bge".to_string(), "residual_chroma".to_string());
+        let galaxy = recipe("galaxy", "NGC 3031", "IRCUT", false);
+        assert!(galaxy.keys().all(|(section, key)| pipeline::recipe_key_allowed(section, key)));
+        assert!(!pipeline::recipe_key_allowed("bge", "cpu"));
+        assert!(matches!(galaxy.get(&key), Some(Val::Bool(true))));
+        for (look, object, filter) in [("nebula","M42","IRCUT"), ("galaxy","M31","LP"),
+            ("galaxy","Unknown","IRCUT"), ("cluster","M13","IRCUT")] {
+            assert!(!recipe(look,object,filter,false).contains_key(&key));
+        }
     }
 
     #[test]

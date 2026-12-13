@@ -22,6 +22,7 @@ pub mod cli;
 pub mod color;
 pub mod config;
 mod coverage;
+mod residual;
 pub mod darks;
 #[cfg(any(all(target_os = "macos", not(feature = "cuda")), test))]
 mod deconv_model;

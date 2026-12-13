@@ -242,7 +242,7 @@ fn recover(work: &Path, width: usize, height: usize) -> Option<(TanWcs, usize, f
         return None;
     }
     let store = crate::gaia_xp::Store::new(None);
-    let mut cat = store.query_disc(ra, dec, radius).ok()?;
+    let cat = store.query_disc(ra, dec, radius).ok()?;
     if cat.len() < 15 {
         return None;
     }
@@ -250,20 +250,7 @@ fn recover(work: &Path, width: usize, height: usize) -> Option<(TanWcs, usize, f
     let n = width * height;
     let (xy, _) = crate::color::detect_stars_lum(&image.data[n..2 * n], width, height, 220);
     drop(image);
-    for pass in 0..2 {
-        if pass == 1 {
-            let limit = width.min(height) as f64 * scale * 0.51;
-            cat.retain(|s| crate::mosaic::separation_deg(ra, dec, s.ra, s.dec) <= limit);
-        }
-        if let Ok((solution, count, rms)) =
-            crate::color::plate_solve(&xy, &cat, ra, dec, width, height, f, p)
-        {
-            if count >= 15 && rms <= 1.5 {
-                return Some((solution, count, rms));
-            }
-        }
-    }
-    None
+    crate::color::solve_green(&xy, &cat, ra, dec, width, height, f, p)
 }
 
 pub fn map(work: &Path, mut crop: [usize; 4], download: bool) -> Result<Value> {

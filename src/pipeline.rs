@@ -48,6 +48,8 @@ pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
         // 4: common-footprint framing, negative CFA bounds and mosaic drizzle weights.
         "stack" => 4,
+        // Retry weak Gaia solutions before SPCC.
+        "color" => 3,
         // 3: odd-stride tiles can no longer overrun the padded image.
         "denoise" => 3,
         // 3: with sky_strength, the sky version is stretched with the target's curve.
@@ -510,6 +512,7 @@ pub fn run_stage_bge(work: &Path, s: &Settings) -> Result<()> {
         &dst,
         &bg_dst,
         s.get_f64("bge", "smoothing"),
+        s.get_bool("bge", "residual_chroma"),
         s.get_bool("bge", "cpu"),
         |m| slog.log(m),
     )?;
@@ -835,6 +838,9 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
         }
         "bge" => {
             let mut params = serde_json::json!({"smoothing": s.get_f64("bge", "smoothing")});
+            if s.get_bool("bge", "residual_chroma") {
+                params["residual_chroma"] = serde_json::json!(true);
+            }
             if s.get_bool("bge", "cpu") {
                 params["cpu"] = serde_json::json!(true);
             }
@@ -1260,6 +1266,12 @@ pub struct InitArgs {
     pub force: bool,
 }
 
+pub(crate) fn recipe_key_allowed(section: &str, key: &str) -> bool {
+    matches!(section, "stretch" | "finish" | "denoise")
+        || (section == "bge" && key == "residual_chroma")
+        || (section == "stack" && matches!(key, "keep_fwhm" | "keep_round"))
+}
+
 pub fn run_init(a: &InitArgs) -> Result<()> {
     run_init_with_recipe(a, HashMap::new())
 }
@@ -1387,7 +1399,7 @@ pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>
     }
 
     for ((section, key), value) in recipe {
-        if !matches!(section.as_str(), "stretch" | "finish" | "denoise") && !(section == "stack" && matches!(key.as_str(), "keep_fwhm" | "keep_round")) {
+        if !recipe_key_allowed(&section, &key) {
             return Err(StageError::new("unexpected recipe section"));
         }
         explicit.insert((section, key), value);

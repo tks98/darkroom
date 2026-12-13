@@ -140,6 +140,9 @@ pub(crate) enum Cmd {
         config: Option<PathBuf>,
         #[arg(long)]
         smoothing: Option<f64>,
+        /// Suppress a broad single-channel cast in broadband galaxy fields
+        #[arg(long)]
+        residual_chroma: bool,
         #[arg(long)]
         cpu: bool,
     },
@@ -609,8 +612,9 @@ fn dispatch(cmd: Cmd) -> Result<()> {
                 pipeline::stack_with_report(&work, &table, &out, options, maps)
             })
         }
-        Cmd::Bge { work, config, smoothing, cpu } => {
+        Cmd::Bge { work, config, smoothing, residual_chroma, cpu } => {
             let mut ov = HashMap::new();
+            if residual_chroma { ov.insert(("bge".into(),"residual_chroma".into()),Val::Bool(true)); }
             if let Some(v) = smoothing { ov.insert(("bge".into(), "smoothing".into()), Val::Float(v)); }
             if cpu { ov.insert(("bge".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;

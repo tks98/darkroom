@@ -5,10 +5,10 @@ cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
 name="Darkroom Beta"
 version=0.1.0
-build=15
+build=16
 label="Beta 1"
 identifier=com.github.tks98.darkroom.beta
-stem="Darkroom-$version-beta.1-macOS-arm64-local"
+stem="Darkroom-$version-beta.1-build.$build-macOS-arm64-local"
 out="$PWD/target/beta"
 builder="${DMGBUILD:-$PWD/target/dmg-tools/bin/dmgbuild}"
 [[ -x "$builder" ]] || { echo "Install dmgbuild as described in macos/README.md." >&2; exit 1; }

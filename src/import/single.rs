@@ -159,7 +159,14 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
                 );
             }
         }
+        let broadband_galaxy = mode == "linear" && profile.is_some()
+            && header.get_str("FILTER").is_some_and(|s| s.trim() == "IRCUT")
+            && header.get_str("OBJECT").is_some_and(known_galaxy);
+        if broadband_galaxy {
+            config += "[bge]\nresidual_chroma = true\n[denoise]\nsky_strength = 0.9\n";
+        }
         config += "[finish]\nstars = \"keep\"\n";
+        if broadband_galaxy { config += "chroma = 0.6\n"; }
         if mode == "display" {
             config+="neutral = false\nmid = 0.5\nblack = 0.0\nsat = 1.0\nhdr = 0.0\ngreen = 0.0\nchroma = 0.0\ncore_white = 0.0\n"
         }
