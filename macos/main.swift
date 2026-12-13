@@ -53,6 +53,14 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     @objc func curves() { library.openSelective(curves:true) }
     @objc func explore() { library.exploring = true }
     @objc func analyze() { library.analyzing = true }
+    @objc func revealHistory() {
+        guard let file = library.current?.historyFile else {return}
+        if FileManager.default.fileExists(atPath:file.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([file])
+        } else {
+            NSWorkspace.shared.open(file.deletingLastPathComponent())
+        }
+    }
     @objc func saveVersion() { library.nameVersion() }
     @objc func restoreLatest() {
         if let id = library.current?.history.versions?.first?.id { library.restoreVersion(id) }
@@ -98,6 +106,7 @@ commands.add("File", [
     ("Create Agent Snapshot…",#selector(WorkspaceCommands.snapshot),"",false),
     ("Import Agent Proposal…",#selector(WorkspaceCommands.proposal),"",false),
     ("Save Version…",#selector(WorkspaceCommands.saveVersion),"s",false),
+    ("Show Edit History in Finder",#selector(WorkspaceCommands.revealHistory),"",false),
     ("Restore Latest Version",#selector(WorkspaceCommands.restoreLatest),"r",true),
     ("Export JPEG for Sharing…",#selector(WorkspaceCommands.jpeg),"e",false),
     ("Export 16-bit TIFF…",#selector(WorkspaceCommands.tiff),"e",true)

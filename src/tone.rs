@@ -43,12 +43,7 @@ impl Tone {
         let Some(i) = KEYS.iter().position(|&k| k == key) else {
             return Ok(false);
         };
-        let min = if matches!(i, 12 | 13 | 17 | 18) {
-            0.
-        } else {
-            -1.
-        };
-        if !(min..=1.).contains(&value) || (i == 14 && value.fract() != 0.) {
+        if !crate::experiment::control(key).accepts(value) {
             return Err("Invalid curve or mask value");
         }
         self.0[i] = value as f32;

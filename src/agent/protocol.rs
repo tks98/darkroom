@@ -3,19 +3,11 @@ use super::*;
 use std::io::BufRead;
 
 fn tools(session: &Router) -> Vec<Value> {
-    let fields: serde_json::Map<_, _> = KEYS
-        .iter()
-        .map(|key| {
-            (
-                key.to_string(),
-                match *key {
-                    "maskMode" => json!({"enum":[-1,0,1]}),
-                    "levelBlack" | "levelWhite" | "maskRX" | "maskRY" => json!({"type":"number","minimum":0,"maximum":1}),
-                    _ => json!({"type":"number","minimum":-1,"maximum":1}),
-                },
-            )
-        })
-        .collect();
+    let fields: serde_json::Map<_, _> = crate::experiment::controls().into_iter()
+        .map(|(key,c)| (key.to_owned(),json!({
+            "type": if c.integer {"integer"} else {"number"},
+            "minimum":c.minimum,"maximum":c.maximum
+        }))).collect();
     let settings = json!({"type":"object","properties":fields,"additionalProperties":false,
         "description":"Absolute values. Curve knots 1/2/3 shift 25/50/75% by up to 12 points. levelBlack and levelWhite inset endpoints by up to 49%. maskMode 1 inside ellipse, -1 outside, 0 global for curves and levels. Uncropped maskX/Y -1 to 1 from top left, maskRX/RY fractional radii (zero defaults to 0.25), maskFeather -1 hard to 1 soft. Omitted controls inherit the current edit. Light adjusts brightness, Color adjusts saturation. subjectDetail enhances extended structure above zero and smooths fine noise below zero. Start at 0.35 or -0.25 and inspect stars and sky."});
     let crop = json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4,"description":"Native pixels [left,top,width,height] within the visible image. Both dimensions must fit size."});

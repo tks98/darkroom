@@ -16,6 +16,10 @@ final class OperationHandle {
         }
     }
 
+    func detach(_ process:Process) {
+        lock.withLock { if helper === process { helper = nil } }
+    }
+
     func cancel() {
         lock.withLock {
             stopped = true
@@ -36,6 +40,15 @@ final class OperationHandle {
 }
 
 struct History: Codable {
+    // Recovery messages are transient and never become part of a saved edit.
+    enum CodingKeys: String, CodingKey { case entries, index, versions }
+    // Value copies of one session share the same last-written revision.
+    final class Revision {
+        var digest: SHA256.Digest?
+        init(_ data:Data?) { digest = data.map { SHA256.hash(data:$0) } }
+    }
+    var revision:Revision?
+    var notice: String?
     var entries: [Settings]
     var index = 0
     var versions: [SavedVersion]?
@@ -65,7 +78,51 @@ struct History: Codable {
         return base.appendingPathComponent("Darkroom/History/v1").appendingPathComponent(name + ".json")
     }
 
-    static func load(_ file: URL, initial: Settings) -> History {
+    static func backup(_ file:URL) -> URL { file.appendingPathExtension("backup") }
+
+    // An inode plus birth time tracks a rename on the same volume. Never
+    // attach a copy by content alone or carry an agent grant to a new path.
+    static func open(work:URL, file:URL, original:Data, defaults:Settings, initial:Settings) throws -> History {
+        let fm = FileManager.default
+        var source = file
+        let dir = file.deletingLastPathComponent()
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        let image = work.appendingPathComponent("final.tif")
+        var statbuf = stat()
+        var pointer:URL?
+        if stat(image.path,&statbuf) == 0, statbuf.st_birthtimespec.tv_sec > 0,
+           let volume = try? image.resourceValues(forKeys:[.volumeUUIDStringKey]).volumeUUIDString {
+            let birth = statbuf.st_birthtimespec
+            let identity = "\(volume)-\(statbuf.st_ino)-\(birth.tv_sec)-\(birth.tv_nsec)"
+            let id = SHA256.hash(data:Data(identity.utf8)).map { String(format:"%02x",$0) }.joined()
+            let ref = dir.appendingPathComponent(id+".location")
+            pointer = ref
+            if !exists(file), let old = try? String(contentsOf:ref,encoding:.utf8),
+               old != work.path, !fm.fileExists(atPath:old) {
+                let previous = try location(work:URL(fileURLWithPath:old),original:original,initial:defaults)
+                if exists(previous) { source=previous }
+            }
+        }
+        var restored = try load(source,initial:initial)
+        if source != file {
+            try restored.save(file)
+            restored.notice = [restored.notice,"Recovered edits after the project moved. The previous history is still available."].compactMap{$0}.joined(separator:" ")
+        }
+        restored.revision = Revision(try readIfPresent(file))
+        if let pointer { try work.path.write(to:pointer,atomically:true,encoding:.utf8) }
+        return restored
+    }
+
+    private static func readIfPresent(_ file:URL) throws -> Data? {
+        do {return try Data(contentsOf:file)}
+        catch CocoaError.fileReadNoSuchFile {return nil}
+    }
+
+    private static func exists(_ file:URL) -> Bool {
+        [file,backup(file)].contains { FileManager.default.fileExists(atPath:$0.path) }
+    }
+
+    static func load(_ file: URL, initial: Settings) throws -> History {
         let current = Set(initial.keys)
         let previous = current.subtracting(toneDefaults.keys)
         let supported = [current, previous, previous.subtracting(["subjectDetail"]),
@@ -73,24 +130,65 @@ struct History: Codable {
         func compatible(_ values: Settings) -> Bool {
             supported.contains(Set(values.keys)) && neutralRegions.keys.allSatisfy {
                 validLocal($0,values[$0, default:0])
+            } && noCrop.keys.allSatisfy {
+                let v = values[$0,default:0]
+                return (0...Double(UInt32.max)).contains(v) && v.rounded() == v
             }
         }
-        guard let data = try? Data(contentsOf:file),
-              var restored = try? JSONDecoder().decode(History.self, from:data),
-              restored.entries.count <= 101, restored.entries.indices.contains(restored.index),
-              restored.entries.allSatisfy(compatible) else {
-            return History(entries:[initial])
+        func decode(_ bytes:Data) -> History? {
+            guard var restored = try? JSONDecoder().decode(History.self,from:bytes),
+                  restored.entries.count <= 101, restored.entries.indices.contains(restored.index),
+                  restored.entries.allSatisfy(compatible),
+                  restored.versions?.allSatisfy({compatible($0.settings)}) ?? true else { return nil }
+            restored.entries = restored.entries.map { initial.merging($0) { _,v in v } }
+            restored.versions = restored.versions?.map {
+                SavedVersion(id:$0.id,name:$0.name,settings:initial.merging($0.settings) { _,v in v })
+            }
+            return restored
         }
-        restored.entries = restored.entries.map { initial.merging($0) { _, value in value } }
-        restored.versions = restored.versions?.filter { compatible($0.settings) }.map {
-            SavedVersion(id:$0.id, name:$0.name, settings:initial.merging($0.settings) { _,v in v })
+        var damaged = false
+        for candidate in [file,backup(file)] {
+            let data:Data
+            do { data = try Data(contentsOf:candidate) }
+            catch CocoaError.fileReadNoSuchFile { continue }
+            if var valid = decode(data) {
+                if candidate == file && !FileManager.default.fileExists(atPath:backup(file).path) {
+                    try data.write(to:backup(file),options:.atomic)
+                }
+                if candidate != file {
+                    try data.write(to:file,options:.atomic)
+                    valid.notice = "Restored your edits and versions from the recovery copy." +
+                        (damaged ? " The unreadable history was preserved." : "")
+                }
+                return valid
+            }
+            // Preserve each distinct incompatible payload once before permitting
+            // a repair or a new save. An I/O error must never mean “no edits”.
+            let digest = SHA256.hash(data:data).map {String(format:"%02x",$0)}.joined()
+            let archive = file.appendingPathExtension(digest+".recovery")
+            if (try? Data(contentsOf:archive)) != data {
+                try data.write(to:archive,options:.withoutOverwriting)
+            }
+            damaged = true
         }
-        return restored
+        var empty = History(entries:[initial])
+        if damaged {
+            empty.notice = "Could not read this edit history. Original history files were preserved in the History folder. Opening the unedited image."
+        }
+        return empty
     }
 
     func save(_ file: URL) throws {
-        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(), withIntermediateDirectories:true)
-        try JSONEncoder().encode(self).write(to:file, options:.atomic)
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        if let revision, try Self.readIfPresent(file).map({ SHA256.hash(data:$0) }) != revision.digest {
+            throw NSError(domain:"Darkroom",code:2,userInfo:[NSLocalizedDescriptionKey:
+                "History changed on disk. Reopen the project before editing. Your current changes have not been saved."])
+        }
+        let bytes = try JSONEncoder().encode(self)
+        // Keep a complete recovery copy, including the newest named version.
+        try bytes.write(to:file,options:.atomic)
+        revision?.digest = SHA256.hash(data:bytes)
+        try bytes.write(to:Self.backup(file),options:.atomic)
     }
 }
 

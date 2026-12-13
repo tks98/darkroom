@@ -1,4 +1,4 @@
-# Agent workflow · Alpha 14
+# Agent workflow · Beta 1
 
 ## Process a new project
 
@@ -20,6 +20,10 @@ Each command authorizes one project, including writing the processed files. Only
 
 
 Use the shared library for ongoing work or a standalone snapshot for a single edit. In both modes, the Rust engine measures the image and renders selective adjustments. An agent can propose a version. You choose whether to keep it. These tools cannot run the raw processing pipeline or change the active edit.
+
+## Shared editing in Beta 1
+
+The Mac helper and agent experiments now render local edits with the same Rust code. The helper's `--controls` response describes version 1 of the shared local controls. MCP clients should continue using tool discovery and supply only keys they intend to change. An omitted setting inherits the active value. Manual mask mode accepts only the integers −1, 0 and 1. Reopen and share a moved project explicitly. History recovery does not transfer an agent grant.
 
 ## Curves and masks in Alpha 14
 
@@ -92,7 +96,7 @@ For an asynchronous comparison on MCP, call `darkroom_start_experiment` with the
 
 1. Open a finished project. Once rendering finishes, choose **File → Create Agent Snapshot**. Choose a private folder outside the project, exposures and calibration folders. Finder reveals a new directory.
 2. Keep the directory private. It contains the full **uncropped** RGB16 photograph before regional edits, a checksum and the controls needed to reproduce the current crop and regional adjustments. The helper renders from the project intermediates. Earlier CLI overrides absent from the saved settings can produce a different starting image. Check the baseline.
-3. Start the server using the snapshot directory. In the examples below, set `SNAPSHOT` to that directory. Use the installed `darkroom` binary or the bundled `/Applications/Darkroom Alpha.app/Contents/MacOS/darkroom-cli`.
+3. Start the server using the snapshot directory. In the examples below, set `SNAPSHOT` to that directory. Use the installed `darkroom` binary or the bundled `/Applications/Darkroom Beta.app/Contents/MacOS/darkroom-cli`.
 
 ```sh
 darkroom mcp --session "$SNAPSHOT"
@@ -102,7 +106,7 @@ Configure the agent client to launch this process over standard input and output
 
 ```toml
 [mcp_servers.darkroom]
-command = "/Applications/Darkroom Alpha.app/Contents/MacOS/darkroom-cli"
+command = "/Applications/Darkroom Beta.app/Contents/MacOS/darkroom-cli"
 args = ["mcp", "--session", "/path/to/snapshot"]
 ```
 

@@ -345,8 +345,14 @@ processing.update(WorkProgress("tiles 0 144")!)
 precondition(processing.progress?.done == 0)
 print("Processing progress checks passed")
 
+// Independent scenarios reuse this synthetic folder. Install their starting
+// history and reopen it so each writer holds the current on-disk revision.
+func fixtureSession(_ item:Session) throws -> Session {
+    try History(entries:[item.values]).save(item.historyFile)
+    return try Session(item.id)
+}
 let edits = Library()
-edits.current = cropped
+edits.current = try fixtureSession(cropped)
 let frameBefore = cropped.values.filter { noCrop[$0.key] != nil }
 edits.adjust("sat",to:2.236,in:0...3)
 precondition(edits.current?.values["sat"] == 2.24)
@@ -391,7 +397,7 @@ precondition(CanvasPosition.bounded(CGSize(width:999,height:-999),image:photoSiz
 camera.magnify(100,at:.zero,image:photoSize,viewport:viewport,scale:2)
 precondition(camera.zoom == 8)
 let versions = Library()
-versions.current = cropped
+versions.current = try fixtureSession(cropped)
 versions.display()
 versions.refresh()
 wait { versions.canFrame }
@@ -461,7 +467,7 @@ let gentle = lift.settings(from:starting,gentle:true)
 precondition(gentle["subjectLight"] == 0.09 && gentle["cropX"] == 10 && gentle["skyLight"] == 0.3)
 precondition(!guided.suggestions(for:gentle).contains { $0.id == "subjectLight" })
 let testLibrary = Library()
-testLibrary.current = session
+testLibrary.current = try fixtureSession(session)
 let proposed = session.initial.merging(["hdr":0.3]) { _, new in new }
 let provisional = try Engine.render(work, edits:proposed)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
@@ -531,7 +537,7 @@ print("Revision navigation and source protection passed")
 
 // A scoped edit can travel through the CLI without disclosing the project path.
 let agentLibrary = Library()
-agentLibrary.current = cropped
+agentLibrary.current = try fixtureSession(cropped)
 agentLibrary.display()
 agentLibrary.refresh()
 wait { agentLibrary.canExport }
@@ -636,3 +642,75 @@ for tag in ["Exif","ICC_PROFILE","xmpmeta"] {
     precondition(skyJPEG.range(of:Data(tag.utf8)) == nil)
 }
 print("Sky labels and full-size annotated export passed")
+
+// The bundled Rust executable owns the shared edit contract.
+precondition(neutralRegions.count == 27 && automaticDefaults.count == 7)
+precondition(!validLocal("maskMode",0.5) && !validLocal("maskRX",-0.01))
+precondition(validLocal("curveRGB2",-1) && !validLocal("futureSetting",0))
+
+let recoveryFolder = root.appendingPathComponent("Recovery project")
+try FileManager.default.copyItem(at:work,to:recoveryFolder)
+let recovery = try Session(recoveryFolder)
+var changed = recovery.initial
+changed["curveRed2"] = 0.4
+let keep = SavedVersion(id:UUID(),name:"Keep this",settings:changed)
+try History(entries:[recovery.initial,changed],index:1,versions:[keep]).save(recovery.historyFile)
+let broken = Data("{truncated".utf8)
+try broken.write(to:recovery.historyFile)
+let repaired = try Session(recoveryFolder)
+precondition(repaired.history.notice != nil && repaired.values == changed)
+precondition(repaired.history.versions?.first?.id == keep.id && repaired.history.canUndo)
+let archives = try FileManager.default.contentsOfDirectory(at:recovery.historyFile.deletingLastPathComponent(),includingPropertiesForKeys:nil)
+precondition(archives.contains { $0.pathExtension == "recovery" && (try? Data(contentsOf:$0)) == broken })
+try FileManager.default.removeItem(at:recovery.historyFile)
+let missingPrimary = try Session(recoveryFolder)
+precondition(missingPrimary.values == changed)
+let movedFolder = root.appendingPathComponent("Renamed project")
+try FileManager.default.moveItem(at:recoveryFolder,to:movedFolder)
+let movedSession = try Session(movedFolder)
+precondition(movedSession.values == changed && movedSession.history.versions?.first?.id == keep.id)
+precondition(movedSession.historyFile != recovery.historyFile)
+let isolated = root.appendingPathComponent("Separate copy")
+try FileManager.default.copyItem(at:movedFolder,to:isolated)
+let independent = try Session(isolated)
+precondition(independent.values == independent.initial && independent.history.versions == nil)
+var incompatible = changed
+incompatible["futureSetting"] = 1
+let future = SavedVersion(id:UUID(),name:"Future",settings:incompatible)
+try History(entries:[changed],versions:[future]).save(movedSession.historyFile)
+let unknown = try Session(movedFolder)
+precondition(unknown.history.notice != nil && unknown.values == unknown.initial)
+let protectedData = try Data(contentsOf:movedSession.historyFile)
+try unknown.history.save(movedSession.historyFile)
+let preserved = try FileManager.default.contentsOfDirectory(at:movedSession.historyFile.deletingLastPathComponent(),includingPropertiesForKeys:nil)
+precondition(preserved.contains { $0.pathExtension == "recovery" && (try? Data(contentsOf:$0)) == protectedData })
+print("History repair, preserved versions, rename and copy isolation passed")
+
+let firstRender = try Engine.render(isolated,edits:changed)
+let sourceFile = isolated.appendingPathComponent("stretched.tif")
+let fileDate = try FileManager.default.attributesOfItem(atPath:sourceFile.path)[.modificationDate] as! Date
+bitmap.bitmapData![0] = 250
+let replacement = bitmap.representation(using:.tiff,properties:[:])!
+try replacement.write(to:sourceFile)
+try FileManager.default.setAttributes([.modificationDate:fileDate],ofItemAtPath:sourceFile.path)
+let differentRender = try Engine.render(isolated,edits:changed)
+precondition(differentRender != firstRender)
+try original.write(to:sourceFile)
+let freshHandle = OperationHandle()
+let lastRender = try Engine.render(isolated,edits:changed,handle:freshHandle)
+freshHandle.cancel()
+let directWorker = root.appendingPathComponent("worker-check")
+try PreviewWorker.shared.render(isolated,to:directWorker,edits:changed,handle:nil)
+let cachedRender = try Data(contentsOf:directWorker.appendingPathComponent("preview.tif"))
+precondition(firstRender == lastRender && lastRender == cachedRender)
+precondition(!FileManager.default.fileExists(atPath:directWorker.appendingPathComponent("preview.jpg").path))
+print("Shared renderer, same-date replacement and completed cancellation passed")
+let staleSession = try Session(isolated)
+try History(entries:[independent.initial,changed],index:1).save(independent.historyFile)
+do {
+    try staleSession.history.save(staleSession.historyFile)
+    fatalError("Overwrote another session's edit")
+} catch {}
+let intactSession = try Session(isolated)
+precondition(intactSession.values == changed)
+print("Stale history write rejected")

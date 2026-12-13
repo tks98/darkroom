@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Alpha 14, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Beta 1, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -20,9 +20,9 @@ Polish the native Mac app first. Plan for a native Windows desktop client next, 
 
 ## Where we are
 
-The [Mac alpha](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
+The [Mac beta](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
 
-Current limits include a beginner import path aimed at original S30 and S30 Pro lights, controls split between Swift and Rust, per-render helper launches and Mac-only edit history. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
+Current limits include a beginner import path aimed at original S30 and S30 Pro lights, Mac-only edit history, a separate Finish settings interface and full-resolution TIFF transfer for previews. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
 
 ## What to learn from other tools
 
@@ -82,14 +82,15 @@ The [Detail control](../macos/README.md#detail-and-restoration-in-alpha-12) adds
 
 **Validation.** Re-rendered finished M31 and M42 projects from multi-night light samples and M81 and M110 projects from linear stacks. All four neutral TIFFs matched byte for byte. Inside and outside adjustments preserved protected pixels. The agent and Mac helper agreed on measured results. A deliberately lowered white point of 99.51% clipped 45 additional channel samples on M81 and 37 on M110. Keep the default at 100%. The Sonoma VM exercised M31 through reopen, comparison, undo, redo and TIFF export. Local Mac tests covered mouse drags on a synthetic image.
 
-### Review after Alpha 14
+### Beta 1 · Reliability and editing
 
-The next milestone should be a reliable first session for a new smart telescope owner. Pause new editing surfaces, the personal atlas and additional stacking options until the following issues are addressed.
+Keep new editing surfaces, the personal atlas and additional stacking options on hold while we test a beginner's first session.
 
-1. **Keep edits recoverable.** [History.load](../macos/Editing.swift) silently returns defaults for an unreadable file or an unknown settings shape. A later save can replace the only copy. The history identifier includes the project path, so a move can also make versions appear to vanish. Preserve the original on failed migration, offer recovery and test moved folders, interrupted saves and upgrades. Never discard a named version silently.
-2. **Shorten the wait after a drag.** [The Mac helper](../examples/workspace.rs) reruns Finish, writes a TIFF and JPEG, reads the TIFF and writes it again for local edits. The Mac app reads only the TIFF. One M81 trial wrote a 47 MiB TIFF twice plus an unused 7.6 MiB JPEG. The four full renders took 0.36–0.42 seconds each on the development Mac, before the sheet's 160 ms debounce and display work. Measure drag-to-display latency and peak memory. Reuse a bounded, revision-keyed base through the existing [Rust experiment](../src/experiment.rs), preserve TIFF rounding, and require parity after cancellation, crop and export.
-3. **Keep one edit contract.** [Rust](../src/tone.rs), [Swift](../macos/Curves.swift) and [MCP](../src/agent/protocol.rs) each describe keys and ranges. Export a versioned control description from Rust and check names, defaults, units, bounds and migrations in CI. The current [workflow](../.github/workflows/tests.yml) runs Rust tests on a Mac but skips the native integration suite. Add native checks before taking on a second UI.
-4. **Check the automatic result first.** The M81 sample still shows uneven background colour and noise. Investigate the weak colour solution and residual gradients on independent sessions. Compare the automatic export with a carefully edited one at the same scale. A beginner should get a usable result without discovering curves or diagnosing a plate solution.
+- [History protection](../macos/README.md#edit-history-and-recovery-in-beta-1) now covers damaged files, missing primary histories, incompatible settings, stale saves and supported same-volume renames. Test cross-volume moves and explicit recovery from a user backup next.
+- [Preview reuse](performance.md#beta-1-editing-previews) eliminates the intermediate TIFF and unused JPEG. The app and agents use the shared Rust experiment renderer. Measure drag-to-display latency and peak memory on smaller Macs before adding more caching.
+- The Rust edit contract supplies the 27 local control names, defaults, limits and integer constraints to the native app and bounds to MCP. The [workflow](../.github/workflows/tests.yml) now includes native integration checks. Finish controls, undo and version persistence still need a portable representation before a second client.
+
+**Next, check the automatic result.** The M81 sample still shows uneven background colour and noise. Investigate the weak colour solution and residual gradients on independent sessions. Compare the automatic export with a carefully edited one at the same scale. A beginner should get a usable result without discovering curves or diagnosing a plate solution.
 
 **Exit test.** Observe new users importing one night, returning with another, recovering a cancelled job, comparing versions and exporting privately without guidance. Record where they stop, time to first image, mistakes and recovery. Prioritise repeated problems. Revisit advanced stretch, gradient tools, stage history, diagnostics, drizzle and reusable recipes only with a demonstrated user need.
 

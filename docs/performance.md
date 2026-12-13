@@ -321,3 +321,18 @@ For each control, compare the draft with a full Rust render using the same chang
 | Green removal +0.15 | 0.02–0.20 |
 
 A display-space sharpening estimate was farther from the full result than the unchanged image on all four targets. Star gamma and highlight compression also failed that comparison on some targets. Those controls use the full renderer only. The remaining approximations were closer than the unchanged image in these trials. Reversing an earlier change, especially saturation or smoothing, can be less accurate because the displayed image has already lost information.
+
+## Beta 1 editing previews
+
+The Mac helper keeps one Rust experiment for repeated local edits. Its key includes resolved Finish parameters and SHA-256 digests of the stretched and optional starless TIFFs. It checks them again after a fresh Finish render. The base is rounded to TIFF16 precision in memory before editing. Each request writes one preview TIFF. The regular pipeline still writes both TIFF and JPEG. Automatic masks are calculated only when needed. The 192 MiB retention limit covers the reference and two masks, excluding transient allocations, the app's image and output buffers.
+
+On the development Mac, an alternating Alpha 14 and Beta 1 comparison used finished M31 and M42 projects from multi-night samples and M81 and M110 from linear stacks. Each row gives one first Beta render and the median of seven subsequent requests with the same Finish settings. The seven requests included neutral, curves, inverted mask, subject detail, subject light, mask display and crop. Times include helper communication, rendering, writing and reading the TIFF. They exclude SwiftUI debounce, decoding and display. The Beta helper was already running. These are single-session measurements.
+
+| Project | First Beta render | Alpha 14 median | Beta 1 median |
+|---|---:|---:|---:|
+| M31 | 358 ms | 427 ms | 44 ms |
+| M42 | 304 ms | 390 ms | 37 ms |
+| M81 | 298 ms | 434 ms | 65 ms |
+| M110 | 270 ms | 451 ms | 62 ms |
+
+All 40 TIFF comparisons matched byte for byte, including a change to Finish saturation and a return to the previous settings. A first automatic mask or a change to Finish still costs more than moving a curve on a cached frame. On M81, the first request requiring automatic masks took 192 ms.

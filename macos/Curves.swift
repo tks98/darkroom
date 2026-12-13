@@ -1,18 +1,6 @@
 import SwiftUI
 
 let curveChannels = ["RGB","Red","Green","Blue"]
-let toneDefaults: Settings = Dictionary(uniqueKeysWithValues:
-    (curveChannels.flatMap { channel in (1...3).map { "curve\(channel)\($0)" } } +
-    ["levelBlack","levelWhite","maskMode","maskX","maskY","maskRX","maskRY","maskFeather"]).map { ($0,0.0) })
-
-func validLocal(_ key:String, _ value:Double) -> Bool {
-    switch key {
-    case "maskMode": return [-1,0,1].contains(value)
-    case "maskRX","maskRY","levelBlack","levelWhite": return (0...1).contains(value)
-    default: return (-1...1).contains(value)
-    }
-}
-
 // The drawing rectangle is normalized to the visible image, excluding bars.
 func ellipseSettings(_ rect:CGRect, item:Session) -> Settings {
     let full = item.image.size

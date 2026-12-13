@@ -1,11 +1,11 @@
-Darkroom for Mac · Alpha 14
+Darkroom for Mac · Beta 1
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
 signature or notarization. Keep it private. If macOS blocks the app, leave
 security settings in place and record the message for the developer.
 
-Copy Darkroom Alpha to Applications before opening it. Keep your originals
+Copy Darkroom Beta to Applications before opening it. Keep your originals
 and your existing projects backed up. Use a fresh test project.
 
 On the welcome screen, let Darkroom check your Mac. Choose Download files
@@ -85,3 +85,8 @@ sharing from File to remove the shared copy and its pending proposal.
 Choose Looks → Curves and Levels to adjust RGB or individual channels.
 Drag the orange markers to set the black and white points. Draw an ellipse
 to limit the adjustment. Review it at 100% before applying.
+
+Beta 1 keeps a recovery copy of your edits. If history is damaged, Darkroom
+preserves the unreadable data and tells you what it recovered. File → Show
+Edit History in Finder opens the private history folder. Keep your own backup.
+Close other versions of Darkroom before opening a project.

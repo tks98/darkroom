@@ -21,7 +21,7 @@ func line(_ text:String, _ y:CGFloat, _ weight:NSFont.Weight, _ points:CGFloat) 
     text.draw(at:NSPoint(x:(size.width-width)/2,y:y),withAttributes:attrs)
 }
 line("Install Darkroom",324,.bold,28)
-line("Drag Darkroom Alpha to Applications",294,.medium,16)
+line("Drag Darkroom Beta to Applications",294,.medium,16)
 // Finder draws black item names over custom backgrounds, even in Dark Mode.
 NSColor(srgbRed:0.90,green:0.94,blue:0.99,alpha:1).setFill()
 NSRect(x:0,y:-40,width:640,height:306).fill()

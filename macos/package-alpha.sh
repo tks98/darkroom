@@ -3,12 +3,13 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
-name="Darkroom Alpha"
+name="Darkroom Beta"
 version=0.1.0
-build=14
-identifier=com.github.tks98.darkroom.alpha
-stem="Darkroom-$version-alpha.$build-macOS-arm64-local"
-out="$PWD/target/alpha"
+build=15
+label="Beta 1"
+identifier=com.github.tks98.darkroom.beta
+stem="Darkroom-$version-beta.1-macOS-arm64-local"
+out="$PWD/target/beta"
 builder="${DMGBUILD:-$PWD/target/dmg-tools/bin/dmgbuild}"
 [[ -x "$builder" ]] || { echo "Install dmgbuild as described in macos/README.md." >&2; exit 1; }
 mkdir -p "$out"
@@ -56,7 +57,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSHumanReadableCopyright</key><string>Alpha $build · Local testing only · GPL-3.0-or-later</string>
+<key>NSHumanReadableCopyright</key><string>$label · Local testing only · GPL-3.0-or-later</string>
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
@@ -78,7 +79,7 @@ codesign --verify --deep --strict --verbose=2 "$app"
 swift macos/release/background.swift "$stage/sky.tiff"
 cat > "$stage/layout.json" <<JSON
 {
-    "title": "$name $build",
+    "title": "$name 1",
     "background": "sky.tiff",
     "icon": "$name.app/Contents/Resources/Darkroom.icns",
     "icon-size": 88,
@@ -91,7 +92,7 @@ cat > "$stage/layout.json" <<JSON
     ]
 }
 JSON
-(cd "$stage" && "$builder" -s layout.json "$name $build" "$tmp/$stem.dmg")
+(cd "$stage" && "$builder" -s layout.json "$name 1" "$tmp/$stem.dmg")
 hdiutil verify "$tmp/$stem.dmg"
 hdiutil attach -readonly -nobrowse -mountpoint "$mount" "$tmp/$stem.dmg"
 mounted="$mount/$name.app"

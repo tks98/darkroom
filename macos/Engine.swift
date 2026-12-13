@@ -3,10 +3,10 @@ import AppKit
 typealias Settings = [String: Double]
 
 struct Engine {
-    static func request(_ work: URL, output: URL? = nil, edits: Settings = [:], handle: OperationHandle? = nil) throws -> Data {
+    static func request(_ work: URL?, output: URL? = nil, edits: Settings = [:], handle: OperationHandle? = nil) throws -> Data {
         let process = Process()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
-        process.arguments = [work.path] + (output.map { [$0.path] } ?? [])
+        process.arguments = work.map { [$0.path] + (output.map { [$0.path] } ?? []) } ?? ["--controls"]
         let input = Pipe(), response = Pipe()
         process.standardInput = input
         process.standardOutput = response
@@ -53,7 +53,14 @@ struct Engine {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         let render = folder.appendingPathComponent("render")
-        _ = try request(work, output: render, edits: edits, handle:handle)
+        do {
+            try PreviewWorker.shared.render(work,to:render,edits:edits,handle:handle)
+        } catch is CocoaError where handle?.cancelled != true {
+            // A stopped worker or an unavailable pipe should not lose the edit.
+            let retry = folder.appendingPathComponent("retry")
+            _ = try request(work,output:retry,edits:edits,handle:handle)
+            return try Data(contentsOf:retry.appendingPathComponent("preview.tif"))
+        }
         return try Data(contentsOf: render.appendingPathComponent("preview.tif"))
     }
 }
@@ -122,9 +129,11 @@ struct Session: Identifiable {
         guard let loaded = pixelImage(original) else { throw CocoaError(.fileReadCorruptFile) }
         image = loaded
         info = try JSONDecoder().decode(Info.self, from: Engine.request(work))
+        guard EditContract.shared != nil else {throw CocoaError(.fileReadCorruptFile)}
         initial = info.values.merging(neutralRegions) { a,_ in a }.merging(noCrop) { a,_ in a }
-        historyFile = try History.location(work:id, original:original, initial:info.values.filter { !newKeys.contains($0.key) })
-        history = History.load(historyFile, initial:initial)
+        let defaults = info.values.filter { !newKeys.contains($0.key) }
+        historyFile = try History.location(work:id,original:original,initial:defaults)
+        history = try History.open(work:id,file:historyFile,original:original,defaults:defaults,initial:initial)
         values = history.values
     }
 }

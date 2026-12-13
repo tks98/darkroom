@@ -9,11 +9,6 @@ private enum Region: Int, CaseIterable {
     var color: String { key + "Color" }
 }
 
-let automaticDefaults: Settings = Dictionary(uniqueKeysWithValues:
-    Region.allCases.flatMap { [($0.light,0.0),($0.color,0.0)] } + [("subjectDetail",0.0)])
-
-let neutralRegions = automaticDefaults.merging(toneDefaults) { first,_ in first }
-
 func hasSelectiveEdits(_ values: Settings) -> Bool {
     neutralRegions.keys.contains { values[$0,default:0] != 0 }
 }

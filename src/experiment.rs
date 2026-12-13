@@ -5,7 +5,7 @@ use crate::{
     image_io::RgbImage,
     selective::{self, Adjustments},
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub type Controls = BTreeMap<String, f64>;
@@ -31,6 +31,40 @@ pub const KEYS: [&str; 27] = {
     }
     keys
 };
+
+/// The native app and MCP use the same contract as the renderer.
+#[derive(Serialize)]
+pub struct Control {
+    pub minimum: f64,
+    pub maximum: f64,
+    pub default: f64,
+    pub integer: bool,
+    pub tone: bool,
+}
+
+pub fn controls() -> BTreeMap<&'static str, Control> {
+    KEYS.into_iter().map(|k| (k, control(k))).collect()
+}
+
+pub(crate) fn control(key: &str) -> Control {
+    Control {
+        minimum: if matches!(key, "levelBlack" | "levelWhite" | "maskRX" | "maskRY") {
+            0.
+        } else {
+            -1.
+        },
+        maximum: 1.,
+        default: 0.,
+        integer: key == "maskMode",
+        tone: crate::tone::KEYS.contains(&key),
+    }
+}
+
+impl Control {
+    pub fn accepts(&self, value: f64) -> bool {
+        (self.minimum..=self.maximum).contains(&value) && (!self.integer || value.fract() == 0.)
+    }
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -103,7 +137,15 @@ impl Experiment {
 
     /// Patches replace absolute settings, never compound previous trials.
     pub fn render(&mut self, patch: &Controls, mask: Option<Mask>) -> Result<RgbImage> {
-        let mut edits = adjustments(&self.settings(patch)?)?;
+        let edits = adjustments(&self.settings(patch)?)?;
+        self.render_adjustments(edits, mask)
+    }
+
+    fn render_adjustments(
+        &mut self,
+        mut edits: Adjustments,
+        mask: Option<Mask>,
+    ) -> Result<RgbImage> {
         if let Some(region) = mask {
             let index = match region {
                 Mask::Subject => 1.,
@@ -124,9 +166,7 @@ impl Experiment {
                 edits.apply(&mut image);
             }
             // Match the app's TIFF16 rounding before computing measurements.
-            for v in &mut image.data {
-                *v = ((*v).clamp(0., 1.) * 65535. + 0.5) as u16 as f32 / 65535.;
-            }
+            quantize(&mut image);
         }
         let [x, y, w, h] = self.crop;
         if w == image.width && h == image.height {
@@ -138,6 +178,75 @@ impl Experiment {
 
     pub fn release_masks(&mut self) {
         self.masks = None
+    }
+}
+
+fn quantize(image: &mut RgbImage) {
+    use rayon::prelude::*;
+    image.data.par_iter_mut().for_each(|v| {
+        *v = ((*v).clamp(0., 1.) * 65535. + 0.5) as u16 as f32 / 65535.;
+    });
+}
+
+/// One full-frame reference, with lazy automatic masks. Evict before
+/// constructing the next base so two full projects never accumulate.
+#[derive(Default)]
+pub struct Preview {
+    cached: Option<(crate::finish::FinishParams, [String; 2], Experiment)>,
+}
+
+impl Preview {
+    pub fn render(
+        &mut self,
+        original: &std::path::Path,
+        starless: Option<&std::path::Path>,
+        params: &crate::finish::FinishParams,
+        edits: Adjustments,
+        crop: [usize; 4],
+    ) -> Result<RgbImage> {
+        let fingerprint = || -> Result<[String; 2]> {
+            Ok([
+                crate::models::sha256_file(original)?,
+                starless
+                    .map(crate::models::sha256_file)
+                    .transpose()?
+                    .unwrap_or_default(),
+            ])
+        };
+        let key = fingerprint()?;
+        if !self
+            .cached
+            .as_ref()
+            .is_some_and(|(p, k, _)| p == params && k == &key)
+        {
+            self.cached = None;
+            let mut base = crate::finish::render_finish(original, starless, params, |_| {})?;
+            if fingerprint()? != key {
+                return Err(StageError::new(
+                    "The project changed during rendering. Retry the edit.",
+                ));
+            }
+            // Preserve the old TIFF16 boundary without encoding an intermediate.
+            quantize(&mut base);
+            self.cached = Some((
+                params.clone(),
+                key,
+                Experiment::new(base, Controls::new(), [0; 4])?,
+            ));
+        }
+        let exp = &mut self.cached.as_mut().unwrap().2;
+        let [w, h] = exp.dimensions();
+        let frame = exp.render_adjustments(edits, None)?;
+        // At most 192 MiB retained, even if both masks were requested.
+        if w * h > (192 << 20) / 20 {
+            self.cached = None;
+        }
+        if crop == [0; 4] {
+            Ok(frame)
+        } else {
+            let [x, y, w, h] = crop;
+            crop_rgb(&frame, x, y, w, h)
+        }
     }
 }
 
