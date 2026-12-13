@@ -99,6 +99,8 @@ The later stages need an image with data everywhere, so the canvas has to be cro
 
 A turned image is resampled once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
 
+For uneven depth, try [cropping by measured coverage](tuning.md#crop-by-measured-coverage) with a separate `--out` name. This overrides the rotation search. The peak may be in a small overlap, so check the logged dimensions and inspect the edges. In this mode, add `--maps` to keep the full image in the maps directory as `full.fit`.
+
 To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic needs more memory than a normal stack, since the registered frames are as big as the whole canvas.
 
 ## Several nights

@@ -35,6 +35,8 @@ darkroom does not write the calibrated frames to the work folder. It budgets a q
 
 The optional [`stack --maps`](tuning.md#coverage-and-rejection-maps) output records accepted frames, both rejection counts and the effective number of frames per pixel and colour. Later stages read only the stack.
 
+With [`crop_coverage`](tuning.md#crop-by-measured-coverage) enabled, the stacker measures the weakest colour at every pixel as it reads the strips. It crops the normalised canvas in place and shifts the FITS reference pixel. This works without saving diagnostic files.
+
 ### What to check after stack
 
 With calibration frames, check the masters before or after the first `stack`:

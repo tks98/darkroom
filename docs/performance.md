@@ -165,6 +165,25 @@ Timing ranges overlapped for each target. Enabling maps raised median peak footp
 
 All 18 `stack.fit` files matched their respective merged baselines byte for byte. The four maps also matched across repeats and on an additional M42 run with staged uploads. Every colour sample in the default crops accounted for all selected frames when adding accepted, low and high counts. With `--framing coverage` on M42, 700 frames covered the whole crop and the other three overlapped different areas. Each pixel received 701 to 703 frames before clipping.
 
+### Measured coverage crop
+
+[`stack --crop-coverage 95`](tuning.md#crop-by-measured-coverage) integrates the full bounding box. Each strip supplies the minimum pre-clipping frame count across RGB for every pixel with an accepted sample in each colour. A single 32-bit count per pixel survives readback. A histogram search finds the largest qualifying upright rectangle in linear time with one row of scratch space. The crop copies rows in place. No diagnostic FITS files are needed.
+
+Each field had one paired release run on Metal with the default shared ring and map files off. Times cover the stack stage. Peaks are macOS process footprints from `/usr/bin/time -l` in decimal GB.
+
+| Target | Default | 95% crop | Default peak | Cropped peak | Area gained |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M31 | 15.4 s | 20.1 s | 8.86 GB | 8.86 GB | 9.08% |
+| M42 | 9.1 s | 10.9 s | 8.99 GB | 8.76 GB | 16.75% |
+
+On the 32 GiB M1 Max, the default FITS and skip records for both fields matched the previous build byte for byte. Each 95% crop matched the corresponding slice of the full `max` image exactly. Saving maps gave identical cropped files, and staged uploads also matched on M42.
+
+Both crops contained the entire default field. The added area had a median effective count of 1,146 frames on M31 and 696 on M42, averaging the colours at each pixel. The original area had medians of 1,149 and 697. Every pixel in the new rectangles had an accepted sample in every colour.
+
+I compared 32 × 32 sky tiles entirely inside the new strips with tiles in the outer 160 pixels of the original field, all from the same linear image. I used the darker half of tiles by median green intensity and measured the median absolute deviation of adjacent differences in green. Median variation was 2.3% higher in the added area on M31 (203 new tiles, 762 original) and 0.8% higher on M42 (360 new, 659 original). Sky structure and noise both affect this comparison.
+
+A 64-sub M42 sample exercised the mosaic plate-solving path on a single pointing and, separately, 2× drizzle with `pixfrac = 0.8`. Both retained 55 frames. The mosaic crop at 95% kept 1695 × 3449 pixels and preserved the shifted WCS. This did not test separate mosaic pointings. In drizzle the weakest colour peaked at 32 samples. At 25% every pixel in the 3692 × 7393 crop had at least eight samples per colour before clipping. At 95% no 2 × 2 patch qualified. The command returned an error and left the previous FITS intact.
+
 ### AI models
 
 A strength-only M42 denoise rerun took 1.68 s using the saved prediction and 9.22 s with fresh CoreML inference. The target and sky FITS files were byte-identical.

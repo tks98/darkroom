@@ -64,7 +64,7 @@ Keep the work directory outside the folders that hold your raw images and calibr
 - [Running darkroom in Docker](docs/docker.md)
 - [Using darkroom](docs/usage.md): `init`, `run`, single stages, calibration frames, several nights
 - [Configuration](docs/configuration.md): every setting and its default
-- [Tuning the look](docs/tuning.md): framing, [coverage and rejection maps](docs/tuning.md#coverage-and-rejection-maps), stars, colour, cropping, the looks, comparing variants
+- [Tuning the look](docs/tuning.md): framing, [crop by measured coverage](docs/tuning.md#crop-by-measured-coverage), [coverage and rejection maps](docs/tuning.md#coverage-and-rejection-maps), stars, colour, cropping, the looks, comparing variants
 - [How it works](docs/pipeline.md): each stage, and what to check after it
 - [Planning a night](docs/planning.md): Seestar plans as files, and the QR code the app imports
 - [Benchmarks](docs/benchmarks.md): times on a Mac and a Windows PC, against the Python version

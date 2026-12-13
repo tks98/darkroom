@@ -596,3 +596,56 @@ fn coverage_matches_preview_keeps_frames_and_invalidates_only_changed_framing() 
     assert!(fs::read(work.join("stack.fit")).unwrap() == min);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn coverage_crop_uses_the_full_canvas_and_preserves_default_records() {
+    let root = tmp_dir("crop_coverage");
+    let subs = root.join("subs");
+    let work = root.join("work");
+    write_lights(&subs, [5.; N_SUBS]);
+    let (w, s) = (work.to_str().unwrap(), subs.to_str().unwrap());
+    let args = ["--subs", s, "--no-dark"];
+    let config = work.join("darkroom.toml");
+    run_stack(&work, &args);
+    let original = fs::read(work.join("stack.fit")).unwrap();
+    let record = work.join("logs/stack.params.json");
+    let params = || serde_json::from_slice::<serde_json::Value>(&fs::read(&record).unwrap()).unwrap();
+    assert!(params()["params"]["request"].get("crop_coverage").is_none());
+    let set = |p| fs::write(&config, format!("[stack]\ncrop_coverage = {p}\n")).unwrap();
+    set(0);
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    set(80);
+    let log = run_stack(&work, &args);
+    assert!(log.contains("coverage crop:") && log.contains("framing Max"), "{log}");
+    assert_eq!(params()["params"]["request"]["crop_coverage"], 80);
+    assert!(!work.join("stack.maps").exists());
+    let cropped = fs::read(work.join("stack.fit")).unwrap();
+    assert!(cropped != original);
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    fs::write(&config, "[stack]\ncrop_coverage = 80\nframing = \"cog\"\nmosaic_crop = \"none\"\n").unwrap();
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    let (ok, log) = darkroom(&["stack", "--work", w, "--subs", s, "--no-dark", "--cpu",
+        "--crop-coverage", "80", "--maps", "--out", "trial"]);
+    assert!(ok, "{log}");
+    assert!(fs::read(work.join("trial.fit")).unwrap() == cropped);
+    let maps = work.join("trial.maps");
+    let full = maps.join("full.fit");
+    assert_eq!(darkroom::models::sha256_file(&full).unwrap(),
+        fs::read_to_string(maps.join("stack.sha256")).unwrap().trim());
+    let a = read_fits(&full).unwrap();
+    let b = read_fits(&work.join("trial.fit")).unwrap();
+    assert!(a.header.width * a.header.height > b.header.width * b.header.height);
+    assert_eq!(a.data.len(), read_fits(&maps.join("coverage.fit")).unwrap().data.len());
+    set(95);
+    assert!(run_stack(&work, &args).contains("coverage crop:"));
+    set(0);
+    run_stack(&work, &args);
+    assert!(fs::read(work.join("stack.fit")).unwrap() == original);
+    for bad in ["101", "-1", "0.5"] {
+        let (ok, _) = darkroom(&["stack", "--work", w, "--subs", s, "--no-dark", "--cpu",
+            "--crop-coverage", bad]);
+        assert!(!ok);
+        assert!(fs::read(work.join("stack.fit")).unwrap() == original);
+    }
+    fs::remove_dir_all(root).unwrap();
+}

@@ -140,7 +140,30 @@ darkroom stack --work m31 --framing cog --out stack_cog
 
 That writes `stack_cog.fit` and leaves `stack.fit` alone. To adopt one, set `[stack] framing` and run `stack` again.
 
-Mosaics use `max`. Both mosaics and 2× drizzle reject `coverage`. See [configuration](configuration.md#stack) for how darkroom crops a mosaic.
+Mosaics use `max`. The `framing = "coverage"` option is for single fields at 1×. See [configuration](configuration.md#stack) for how darkroom crops a mosaic.
+
+### Crop by measured coverage
+
+To recover more sky while limiting thin edges, try a separate output first.
+
+```sh
+darkroom stack --work m42 --crop-coverage 95 --out trial
+```
+
+Open `trial.fit` and check the corners. To use it in the pipeline, set `crop_coverage = 95` under `[stack]` and run again. Set it to 0 to return to your usual framing. When enabled, this option takes precedence over both `framing` and `mosaic_crop`.
+
+Darkroom stacks the full bounding box and finds the largest upright rectangle that meets the threshold at **every pixel**. For each pixel it counts frames that reached each colour before clipping and uses the lowest of the three counts. Each colour must also have at least one accepted sample. A valid black pixel counts as covered. A clipped satellite trail can reduce the accepted count without cutting a hole in the footprint.
+
+The percentage is relative to the highest such count on the canvas, rounded up to a whole frame. On M42 the peak was 703, so 95% required at least 668 frames at each pixel. Different frames can cover opposite edges. The faster `--framing coverage` option instead looks for a rectangle that nearly all selected frames cover in full before stacking.
+
+| Target | Default | Geometric framing (`coverage`) | Measured crop at 95% | Gain over default |
+|---|---|---|---|---:|
+| M31 | 1714 × 3376 | 1732 × 3388 | 1837 × 3436 | 9.08% |
+| M42 | 1499 × 3481 | 1671 × 3487 | 1746 × 3489 | 16.75% |
+
+This crop preserves the pixel values of the normalised full canvas. It does no rotation or interpolation. The full canvas costs more to stack and its brightness scale can differ from a smaller framing. [Performance measurements](performance.md#measured-coverage-crop) include the variation in the added sky.
+
+**Mosaics and 2× drizzle** can need a much lower percentage. Overlapping panels can give a high peak, and Bayer drizzle can leave red or blue samples sparse. Check the logged peak, minimum count and output dimensions. A strict setting can select only a small patch. If no 2 × 2 patch qualifies, darkroom stops before writing the image. Lower the percentage or set it to 0. For a diagonal mosaic, the default rotating crop may keep more of the target.
 
 ### Coverage and rejection maps
 
@@ -161,7 +184,7 @@ Open the four 32-bit RGB FITS files in `m42/wide.maps/`. Each plane gives the co
 
 Add coverage and both rejection maps to see how many selected frames reached each pixel before clipping. A missing sample contributes zero to all four maps. With 2× Bayer drizzle a frame may reach a red sample and miss a blue one. The weights include sharpness and, where applicable, mosaic feathering and drizzle overlap. Effective counts describe the distribution of weights. Exposure times can vary, so treat the values as frame counts.
 
-The maps use the full stack canvas. For a cropped mosaic compare them with `<out>_full.fit`. This option works on CPU and GPU and can be combined with `--report`. It requires a real stack, so `--report-only` excludes it.
+The maps use the full stack canvas. Combining `--maps` with a measured crop saves `full.fit` inside the snapshot directory, adding 12 MB per million canvas pixels. The digest identifies that full image. The log and the cropped FITS history give the zero-based crop offsets. Without `--maps`, the measured crop writes only the cropped stack. For a mosaic cropped by `mosaic_crop`, compare the maps with `<out>_full.fit`. This option works on CPU and GPU and can be combined with `--report`. It requires a real stack, so `--report-only` excludes it.
 
 Without `--out`, look for `stack.maps/`. Each run with `--maps` saves a new directory (`stack.maps-2/`, `stack.maps-3/`, and so on) and logs its path. The four files take about 48 MB per million output pixels. The `stack.sha256` file identifies the corresponding full stack by its SHA-256 digest. Later stacks leave earlier snapshots in place. Delete unneeded snapshots to free the space.
 
