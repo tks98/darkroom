@@ -154,11 +154,31 @@ final class Library: ObservableObject {
     @Published var stopping = false
     @Published var busy = false
     @Published var error: String?
-    @Published var saved = false
+    @Published var before: NSImage?
+    @Published var split = 0.5
+
+    func toggleComparison() {
+        if before != nil { before = nil; return }
+        guard canFrame, let item = current, let rendered = item.rendered, let shown else { return }
+        let crop = Framing(item.image.size,rendered).box
+        guard crop.size == shown.size else {
+            error = "These images have different framing and cannot be aligned."
+            return
+        }
+        split = 0.5
+        if crop.size == item.image.size { before = item.image; return }
+        // CGImage works in top-left pixel coordinates, matching the Rust crop.
+        guard let source = item.image.cgImage(forProposedRect:nil,context:nil,hints:nil),
+              let region = source.cropping(to:crop) else {
+            error = "Could not prepare the original image for comparison."
+            return
+        }
+        before = NSImage(cgImage:region,size:crop.size)
+    }
     @Published var shown: NSImage?
     func display() {
         guard let item = current else { return }
-        shown = saved ? item.image : (item.preview.flatMap(pixelImage) ?? item.image)
+        shown = item.preview.flatMap(pixelImage) ?? item.image
     }
     func open() {
         let panel = NSOpenPanel()
@@ -170,7 +190,7 @@ final class Library: ObservableObject {
     }
     func export(jpeg: Bool) {
         guard cropImage == nil, !busy, !previewing, let item = current,
-              saved || item.values == (item.rendered ?? item.initial) else { return }
+              item.values == (item.rendered ?? item.initial) else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = jpeg ? [.jpeg] : [.tiff]
         panel.nameFieldStringValue = item.name.replacingOccurrences(of:"/", with:"-") + (jpeg ? "-edit.jpg" : "-edit.tif")
@@ -179,7 +199,7 @@ final class Library: ObservableObject {
     }
     func writeExport(to url: URL, jpeg: Bool, reveal: Bool = true) {
         guard cropImage == nil, !busy, !previewing, let item = current,
-              saved || item.values == (item.rendered ?? item.initial) else { return }
+              item.values == (item.rendered ?? item.initial) else { return }
         let destination = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
         for path in projects.recent.compactMap({ $0.source }) where !path.isEmpty {
             let raw = URL(fileURLWithPath:path).resolvingSymlinksInPath().standardizedFileURL
@@ -188,7 +208,7 @@ final class Library: ObservableObject {
                 return
             }
         }
-        let pixels = saved ? item.original : item.preview ?? item.original
+        let pixels = item.preview ?? item.original
         busy = true
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {

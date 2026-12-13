@@ -26,7 +26,7 @@ enum Look: String, CaseIterable {
 extension Library {
     var canFrame: Bool {
         guard let item = current else { return false }
-        return !busy && !previewing && !saved && item.values == (item.rendered ?? item.initial)
+        return !busy && !previewing && item.values == (item.rendered ?? item.initial)
     }
 
     func closeLooks() {
@@ -41,7 +41,7 @@ extension Library {
     func openLooks() {
         guard let item = current else { return }
         closeLooks()
-        saved = false
+        before = nil
         display()
         showingLooks = true
         projects.looks = true
@@ -69,6 +69,7 @@ extension Library {
 
     func beginCrop() {
         guard canFrame, let item = current else { return }
+        before = nil
         let full = item.values.merging(noCrop) { _, v in v }
         if full == item.values { cropImage = shown; return }
         if full == item.initial { cropImage = item.image; return }
@@ -114,9 +115,9 @@ struct ResultPanel: View {
                 Text("Choose a look").font(.headline)
                 ForEach(Look.allCases,id:\.self) { look in
                     let values = look.settings(item)
-                    let selected = item.values == values && !library.saved
+                    let selected = item.values == values
                     Button {
-                        library.saved = false
+                        library.before = nil
                         library.display()
                         library.edit(values)
                     } label: {

@@ -15,6 +15,8 @@ struct Request {
     digest: Option<String>,
     look: Option<String>,
     separate: Option<bool>,
+    recovery_id: Option<String>,
+    resume: Option<bool>,
 }
 
 fn object_key(name: &str) -> String {
@@ -103,6 +105,40 @@ fn library_candidates(subs: &Path, q: &Request) -> Vec<PathBuf> {
         .collect()
 }
 
+// Only resume a project initialized by this import. The pipeline itself decides
+// which stage records are reusable, including validation of the stack checksum.
+fn checkpoint(work: &Path, identity: &serde_json::Value, resume: bool) -> Result<()> {
+    let marker = work.join(".darkroom-import.json");
+    let config = work.join("darkroom.toml");
+    let expected = json!({
+        "project": work, "import": identity,
+        "config": darkroom::models::sha256_file(&config)?,
+    });
+    if resume {
+        let saved = fs::read(&marker).ok()
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok());
+        if saved.as_ref() != Some(&expected) {
+            return Err("The project has moved, changed or was not fully initialized. Start a new import.".into());
+        }
+    } else {
+        let file = fs::File::create_new(marker)?;
+        serde_json::to_writer(&file, &expected)?;
+        file.sync_all()?;
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn lock_project(work: &Path) -> Result<fs::File> {
+    use std::os::fd::AsRawFd;
+    let dir = fs::File::open(work)?;
+    // SAFETY: the descriptor remains open until the returned file is dropped.
+    if unsafe { libc::flock(dir.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        return Err("Cannot lock this project. Another process may still be working on it.".into());
+    }
+    Ok(dir)
+}
+
 pub fn execute() -> Result<()> {
     let q: Request = serde_json::from_reader(std::io::stdin())?;
     let subs = q.subs.canonicalize()?;
@@ -172,12 +208,32 @@ pub fn execute() -> Result<()> {
             .ok_or("Choose a supported look.")?;
         let separate = q.separate.unwrap_or(false) && look != "cluster";
         if separate && !star_ready() { return Err("StarNet is unavailable. Turn off star separation.".into()); }
-        let work = fresh_work(&work, &subs, library.as_deref())?;
-        let settings = recipe(&look, object, filter, separate);
-        pipeline::run_init_with_recipe(&pipeline::InitArgs {
-            work: work.clone(), subs, no_dark: dark.is_none(), dark, dark_library: None,
-            bias: None, flats: None, camera: Some(camera), look, name: None, force: false,
-        }, settings)?;
+        let resume = q.resume.unwrap_or(false);
+        let work = if resume {
+            if q.recovery_id.as_deref().unwrap_or_default().is_empty() {
+                return Err("Missing recovery identifier.".into());
+            }
+            let dir = work.canonicalize()?;
+            if dir.starts_with(&subs) || library.as_ref().is_some_and(|p| dir.starts_with(p)) {
+                return Err("Cannot resume inside the original exposure or calibration folder.".into());
+            }
+            dir
+        } else {
+            fresh_work(&work, &subs, library.as_deref())?
+        };
+        #[cfg(target_os = "macos")]
+        let _lock = lock_project(&work)?;
+        let identity = json!({"id":q.recovery_id,"digest":digest,"look":look,"separate":separate});
+        if !resume {
+            let settings = recipe(&look, object, filter, separate);
+            pipeline::run_init_with_recipe(&pipeline::InitArgs {
+                work: work.clone(), subs, no_dark: dark.is_none(), dark, dark_library: None,
+                bias: None, flats: None, camera: Some(camera), look, name: None, force: false,
+            }, settings)?;
+        }
+        if q.recovery_id.is_some() {
+            checkpoint(&work, &identity, resume)?;
+        }
         let resolved = config::resolve(&work, None, &HashMap::new(), true)?;
         pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
             |stage| println!("@stage {stage}"))?;
@@ -232,6 +288,29 @@ mod tests {
         assert_eq!(library_candidates(&subs, &q), [other]);
         q.skip_dark = Some(true);
         assert!(library_candidates(&subs, &q).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn recovery_requires_the_same_import_and_recipe() {
+        let root = std::env::temp_dir().join(format!("darkroom-recover-{}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        let config = root.join("darkroom.toml");
+        fs::write(&config, "original").unwrap();
+        let id = json!({"id":"one"});
+        assert!(checkpoint(&root, &id, true).is_err());
+        checkpoint(&root, &id, false).unwrap();
+        assert!(checkpoint(&root, &id, true).is_ok());
+        assert!(checkpoint(&root, &json!({"id":"two"}), true).is_err());
+        fs::write(config, "modified").unwrap();
+        assert!(checkpoint(&root, &id, true).is_err());
+        #[cfg(target_os = "macos")]
+        {
+            let lock = lock_project(&root).unwrap();
+            assert!(lock_project(&root).is_err());
+            drop(lock);
+            assert!(lock_project(&root).is_ok());
+        }
         fs::remove_dir_all(root).unwrap();
     }
 

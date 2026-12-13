@@ -167,6 +167,30 @@ browser.beginCrop()
 browser.applyCrop(CGRect(x:10,y:1,width:60,height:90))
 wait { browser.canFrame && browser.projects.recent.first?.thumbnail.flatMap(pixelImage)?.size == CGSize(width:60,height:90) }
 let expected = browser.current!.preview!
+browser.toggleComparison()
+precondition(browser.before?.size == CGSize(width:60,height:90) && browser.split == 0.5)
+let handleView = DividerHandle.Handle()
+handleView.imageWidth = 400
+handleView.split = Binding(get:{ browser.split },set:{ browser.split = $0 })
+func pointer(_ type: NSEvent.EventType, _ x: CGFloat) -> NSEvent {
+    NSEvent.mouseEvent(with:type,location:CGPoint(x:x,y:100),modifierFlags:[],
+                       timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:0,context:nil,
+                       eventNumber:1,clickCount:1,pressure:1)!
+}
+handleView.mouseDown(with:pointer(.leftMouseDown,300))
+handleView.mouseDragged(with:pointer(.leftMouseDragged,200))
+precondition(browser.split == 0.25)
+handleView.mouseDragged(with:pointer(.leftMouseDragged,50))
+precondition(browser.split == 0)
+handleView.mouseDragged(with:pointer(.leftMouseDragged,600))
+precondition(browser.split == 1)
+let compared = root.appendingPathComponent("compared.tif")
+browser.writeExport(to:compared,jpeg:false,reveal:false)
+wait { !browser.busy }
+let afterOnly = try Data(contentsOf:compared)
+precondition(afterOnly == expected)
+browser.toggleComparison()
+precondition(browser.before == nil && browser.current?.preview == expected)
 browser.lookHandle?.cancel()
 let resumed = Library(indexFile:index)
 resumed.launch([])
@@ -191,3 +215,29 @@ let remaining = Library(indexFile:index)
 precondition(remaining.projects.recent.map(\.id) == [session.id])
 precondition(FileManager.default.fileExists(atPath:moved.appendingPathComponent("final.tif").path))
 print("Project library checks passed")
+
+// A missing exposure drive must leave the job available after another launch.
+let scan = Scan(target:"M 31",camera:"Test",filter:"IRCUT",digest:"test",look:"galaxy",
+                reason:"",exposure:30,count:10,flagged:0,duplicates:0,library:nil,issue:nil,
+                dark:nil,darkDelta:nil,starNet:false)
+let token = UUID()
+let missing = root.appendingPathComponent("Disconnected")
+let request = ImportRequest(subs:missing.path,work:work.path,digest:scan.digest,
+                            look:scan.look,recovery_id:token.uuidString)
+let interrupted = InterruptedImport(id:token,folder:work,request:request,scan:scan,stage:"denoise")
+remaining.projects.interrupted = [interrupted]
+remaining.projects.active = session.id
+precondition(remaining.persistProjects())
+let retry = Library(indexFile:index)
+retry.launch([])
+precondition(retry.current == nil && !retry.busy)
+retry.resumeImport(retry.projects.interrupted!.first!)
+wait { !retry.busy }
+precondition(retry.error != nil && retry.job == nil)
+let again = Library(indexFile:index)
+precondition(again.projects.interrupted?.first?.stage == "denoise")
+again.forgetImport(token)
+precondition(Library(indexFile:index).projects.interrupted?.isEmpty == true)
+let intact = try Data(contentsOf:work.appendingPathComponent("final.tif"))
+precondition(intact == original)
+print("Comparison and recovery checks passed")

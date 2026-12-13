@@ -4,8 +4,69 @@ private let panel = Color(red:0.105, green:0.115, blue:0.135)
 private let accent = Color(red: 0.38, green: 0.72, blue: 1)
 private let secondary = Color(white: 0.68)
 
+// Track in window coordinates so moving the handle never shifts the drag origin.
+struct DividerHandle: NSViewRepresentable {
+    @Binding var split: Double
+    let width: CGFloat
+
+    final class Handle: NSView {
+        var split = Binding.constant(0.5)
+        var imageWidth: CGFloat = 1
+        private var startX: CGFloat = 0
+        private var startSplit = 0.5
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func resetCursorRects() { addCursorRect(bounds,cursor:.resizeLeftRight) }
+        override func mouseDown(with event: NSEvent) {
+            startX = event.locationInWindow.x
+            startSplit = split.wrappedValue
+        }
+        override func mouseDragged(with event: NSEvent) {
+            let delta = (event.locationInWindow.x - startX) / max(1,imageWidth)
+            split.wrappedValue = min(1,max(0,startSplit + delta))
+        }
+    }
+    func makeNSView(context: Context) -> Handle { Handle() }
+    func updateNSView(_ view: Handle, context: Context) {
+        view.split = $split
+        view.imageWidth = width
+    }
+}
+
+struct ComparisonDivider: View {
+    @Binding var split: Double
+    var body: some View {
+        GeometryReader { g in
+            let width = max(1,g.size.width)
+            let x = width * split
+            ZStack {
+                HStack {
+                    Text("Before")
+                    Spacer()
+                    Text("After")
+                }.font(.callout.bold()).shadow(radius:3).padding(12)
+                    .frame(maxHeight:.infinity,alignment:.top).allowsHitTesting(false)
+                ZStack {
+                    Rectangle().fill(.white).frame(width:1).shadow(color:.black,radius:2)
+                    Image(systemName:"arrow.left.and.right").font(.headline)
+                        .frame(width:34,height:34).background(.ultraThinMaterial,in:Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.8)))
+                }.frame(width:44,height:g.size.height).contentShape(Rectangle())
+                    .overlay { DividerHandle(split:$split,width:width) }
+                    .position(x:x,y:g.size.height/2)
+                    .accessibilityElement().accessibilityLabel("Before and after divider")
+                    .accessibilityValue("\(Int(split*100)) percent before")
+                    .accessibilityAdjustableAction { direction in
+                        split = min(1,max(0,split + (direction == .increment ? 0.05 : -0.05)))
+                    }
+            }.frame(width:width,height:g.size.height)
+        }
+    }
+}
+
 struct FrameView: View {
     let image: NSImage
+    let before: NSImage?
+    @Binding var split: Double
     @Binding var zoom: Double
     @State private var offset = CGSize.zero
     @GestureState private var drag = CGSize.zero
@@ -18,11 +79,18 @@ struct FrameView: View {
             let ratio = zoom == 0 ? fit : zoom < 0 ? fill : zoom / scale
             let w = size.width * ratio, h = size.height * ratio
             let dx = max(0, (w - g.size.width) / 2), dy = max(0, (h - g.size.height) / 2)
-            Image(nsImage: image).resizable()
-                .frame(width: w, height: h)
-                .position(x: g.size.width/2, y: g.size.height/2)
-                .offset(x: min(dx,max(-dx, offset.width + drag.width)), y: min(dy,max(-dy, offset.height + drag.height)))
-                .frame(width: g.size.width, height: g.size.height).clipped()
+            let visible = CGSize(width:min(w,g.size.width),height:min(h,g.size.height))
+            let x = min(dx,max(-dx,offset.width + drag.width))
+            let y = min(dy,max(-dy,offset.height + drag.height))
+            ZStack {
+                Image(nsImage:image).resizable().frame(width:w,height:h).offset(x:x,y:y)
+                if let before {
+                    Image(nsImage:before).resizable().frame(width:w,height:h).offset(x:x,y:y)
+                        .frame(width:visible.width,height:visible.height)
+                        .mask(alignment:.leading) { Rectangle().frame(width:visible.width * split) }
+                }
+            }
+                .frame(width:visible.width,height:visible.height).clipped()
                 .contentShape(Rectangle())
                 .gesture(DragGesture().updating($drag) { value,state,_ in state = value.translation }
                     .onEnded { value in
@@ -31,6 +99,8 @@ struct FrameView: View {
                     })
                 .onTapGesture(count: 2) { zoom = zoom == 0 ? 1 : 0 }
                 .onChange(of: zoom) { _,_ in offset = .zero }
+                .overlay { if before != nil { ComparisonDivider(split:$split) } }
+                .position(x:g.size.width/2,y:g.size.height/2)
         }
     }
 }
@@ -100,9 +170,9 @@ struct Workspace: View {
                         .help("Undo").keyboardShortcut("z").disabled(!item.history.canUndo || library.busy)
                     Button { library.step(1) } label: { Image(systemName:"arrow.uturn.forward") }
                         .help("Redo").keyboardShortcut("z", modifiers:[.command,.shift]).disabled(!item.history.canRedo || library.busy)
-                    Button { library.saved.toggle(); library.display() } label: {
-                        Label(library.saved ? "Show edit" : "Compare", systemImage:"rectangle.split.2x1")
-                    }.disabled(item.preview == nil || library.previewing).keyboardShortcut("b", modifiers: [])
+                    Button { library.toggleComparison() } label: {
+                        Label(library.before != nil ? "Done" : "Compare", systemImage:"rectangle.split.2x1")
+                    }.disabled(item.preview == nil || !library.canFrame).keyboardShortcut("b", modifiers: [])
                     Divider().frame(height: 18)
                     Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:item.id.path) } label: {
                         Image(systemName:"folder")
@@ -114,7 +184,7 @@ struct Workspace: View {
                         Label("Export", systemImage:"square.and.arrow.up").fontWeight(.semibold)
                             .padding(.horizontal,12).padding(.vertical,6).background(accent.opacity(0.19),in:Capsule()).foregroundStyle(accent)
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                        .fixedSize().disabled(library.busy || library.previewing || (!library.saved && item.values != (item.rendered ?? item.initial)))
+                        .fixedSize().disabled(library.busy || library.previewing || item.values != (item.rendered ?? item.initial))
                 }
             }.disabled(library.cropImage != nil).buttonStyle(.plain).padding(.leading, 86).padding(.trailing,20).frame(height:52)
             Divider()
@@ -168,7 +238,7 @@ struct Workspace: View {
                             HStack {
                                 Text(item.title).font(.headline).lineLimit(1)
                                 let draft = library.draft != nil
-                                Text(draft ? "Live draft" : library.saved || item.preview == nil ? "Processed" : "Edited")
+                                Text(draft ? "Live draft" : library.before != nil ? "Before / After" : item.preview == nil ? "Processed" : "Edited")
                                     .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
                                     .padding(.horizontal,8).padding(.vertical,3)
                                     .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
@@ -181,7 +251,7 @@ struct Workspace: View {
                                     Text("200%").tag(2.0)
                                 }.pickerStyle(.segmented).labelsHidden().frame(width:204)
                             }.padding(.horizontal,17).frame(height:46)
-                            FrameView(image:library.draft ?? image,zoom:$zoom).id(item.id).background(Color(white:0.035))
+                            FrameView(image:library.draft ?? image,before:library.before,split:$library.split,zoom:$zoom).id(item.id).background(Color(white:0.035))
                             HStack {
                                 Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
                                 Text("·   TIFF")
@@ -191,6 +261,7 @@ struct Workspace: View {
                                     Text(library.draft == nil ? "Updating preview…" : "Rendering full detail…")
                                     Button("Cancel") { library.stopPreview() }
                                 } else if library.busy { ProgressView().controlSize(.small); Text("Working…") }
+                                else if library.before != nil { Text("Drag the divider  ·  B to exit  ·  Exports use After") }
                                 else { Text(zoom == 0 ? "Double-click to zoom" : "Drag to pan") }
                             }.font(.caption).foregroundStyle(secondary).padding(.horizontal,16).frame(height:32)
                         }.background(Color(white:0.095))
@@ -198,7 +269,7 @@ struct Workspace: View {
                         if library.showingLooks { ResultPanel(library:library, item:item) }
                         else { inspector(item, image) }
                     }
-                } else if library.job == nil && !library.projects.recent.isEmpty {
+                } else if library.job == nil && (!library.projects.recent.isEmpty || library.projects.interrupted?.isEmpty == false) {
                     ProjectBrowser(library:library)
                 } else {
                     ImportView(library:library)

@@ -115,8 +115,7 @@ extension Library {
 
     func refresh() {
         guard let item = current else { return }
-        let wasSaved = saved
-        saved = false
+        before = nil
         if item.values == item.initial {
             stopPreview()
             current?.preview = nil
@@ -127,7 +126,6 @@ extension Library {
             stopPreview()
             display()
         } else {
-            if wasSaved { display() }
             schedulePreview()
             let base = item.rendered ?? item.initial
             guard liveEnabled, live.available, DraftRenderer.supports(base, item.values) else {

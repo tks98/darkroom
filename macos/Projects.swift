@@ -31,6 +31,7 @@ struct ProjectIndex: Codable {
     var recent = [RecentProject]()
     var active: URL?
     var looks = false
+    var interrupted: [InterruptedImport]?
 
     mutating func visit(_ item: Session) {
         let history = item.historyFile.lastPathComponent
@@ -46,12 +47,17 @@ struct ProjectIndex: Codable {
 }
 
 extension Library {
-    func persistProjects() {
-        guard let indexFile else { return }
+    @discardableResult
+    func persistProjects() -> Bool {
+        guard let indexFile else { return true }
         do {
             try FileManager.default.createDirectory(at:indexFile.deletingLastPathComponent(),withIntermediateDirectories:true)
             try PropertyListEncoder().encode(projects).write(to:indexFile,options:.atomic)
-        } catch { self.error = "Could not save recent projects. " + error.localizedDescription }
+            return true
+        } catch {
+            self.error = "Could not save recent projects. " + error.localizedDescription
+            return false
+        }
     }
 
     func launch(_ paths: [URL], discoverIn root: URL? = nil) {
@@ -59,6 +65,9 @@ extension Library {
             startImport(paths[0])
         } else if !paths.isEmpty {
             openProjects(paths)
+        } else if projects.interrupted?.isEmpty == false {
+            // Let the user reconnect drives before resuming any expensive processing.
+            return
         } else if let active = projects.active {
             openProjects([active], looks:projects.looks)
         } else if projects.recent.isEmpty, let root, let indexFile,
@@ -117,7 +126,7 @@ extension Library {
         closeLooks()
         current = nil
         shown = nil
-        saved = false
+        before = nil
         projects.active = nil
         projects.looks = false
         persistProjects()
@@ -136,7 +145,7 @@ extension Library {
         stopPreview()
         closeLooks()
         current = item
-        saved = false
+        before = nil
         display()
         unavailable.remove(item.id)
         projects.visit(item)
@@ -208,6 +217,23 @@ struct ProjectBrowser: View {
                         Label("Import exposures…",systemImage:"plus")
                     }.buttonStyle(.borderedProminent).keyboardShortcut("i")
                 }.controlSize(.large)
+                ForEach(library.projects.interrupted ?? []) { pending in
+                    HStack(spacing:16) {
+                        Image(systemName:"pause.circle.fill").font(.largeTitle).foregroundStyle(.orange)
+                        VStack(alignment:.leading,spacing:5) {
+                            Text("\(pending.scan.target)  ·  Processing interrupted").font(.headline)
+                            Text("\(pending.status)  ·  \(pending.folder.lastPathComponent)").foregroundStyle(.secondary)
+                            Text("Reconnect your exposures and calibration files to resume.").font(.callout)
+                        }
+                        Spacer()
+                        Button("Resume processing") { library.resumeImport(pending) }.buttonStyle(.borderedProminent)
+                        Menu {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([pending.folder]) }
+                            Button("Dismiss and keep files") { library.forgetImport(pending.id) }
+                        } label: { Image(systemName:"ellipsis.circle") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    }.padding(18).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:14))
+                }
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:260,maximum:390),spacing:20)],spacing:22) {
                     ForEach(library.projects.recent) { project in
                         VStack(spacing:0) {

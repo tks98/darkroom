@@ -1,6 +1,6 @@
 import SwiftUI
 
-struct Scan: Decodable {
+struct Scan: Codable {
     let target, camera, filter, digest, look, reason: String
     let exposure: Double
     let count, flagged, duplicates: Int
@@ -10,17 +10,34 @@ struct Scan: Decodable {
     let starNet: Bool
 }
 
-struct ImportRequest: Encodable {
+struct ImportRequest: Codable {
     let subs: String
     var remembered, library, work, digest, look: String?
-    var separate, skip_dark: Bool?
+    var separate, skip_dark, resume: Bool?
+    var recovery_id: String?
+}
+
+struct InterruptedImport: Codable, Identifiable {
+    let id: UUID
+    let folder: URL
+    let request: ImportRequest
+    let scan: Scan
+    var stage = "prepare"
+
+    var status: String {
+        switch stage {
+        case "prepare": return "Checking exposures"
+        case "bge": return "Background removal"
+        case "starnet": return "Star separation"
+        default: return stage.capitalized
+        }
+    }
 }
 
 struct ImportJob {
     var request: ImportRequest
     var scan: Scan?
     var stage: String?
-    var partial: URL?
     var destination: URL
     var look = "galaxy"
     var separate = false
@@ -109,6 +126,7 @@ extension Library {
             return
         }
         closeLooks()
+        before = nil
         let remembered = UserDefaults.standard.string(forKey:"darkLibrary")
         let pictures = fm.urls(for:.picturesDirectory, in:.userDomainMask)[0]
         let destination = pictures.appendingPathComponent("Darkroom", isDirectory:true)
@@ -165,38 +183,79 @@ extension Library {
         request.work = folder.path
         request.look = job.look
         request.separate = job.separate && job.look != "cluster"
+        let id = UUID()
+        request.recovery_id = id.uuidString
+        let pending = InterruptedImport(id:id,folder:folder,request:request,scan:scan)
+        projects.interrupted = [pending] + (projects.interrupted ?? [])
+        guard persistProjects() else {
+            projects.interrupted?.removeFirst()
+            return
+        }
+        runImport(pending, resume:false)
+    }
+
+    func resumeImport(_ pending: InterruptedImport) {
+        guard !busy, job == nil, cropImage == nil,
+              projects.interrupted?.contains(where:{ $0.id == pending.id }) == true else { return }
+        job = ImportJob(request:pending.request,scan:pending.scan,
+                        destination:pending.folder.deletingLastPathComponent(),
+                        look:pending.request.look ?? pending.scan.look,
+                        separate:pending.request.separate == true)
+        runImport(pending,resume:true)
+    }
+
+    func forgetImport(_ id: UUID) {
+        guard !busy else { return }
+        projects.interrupted?.removeAll { $0.id == id }
+        persistProjects()
+    }
+
+    private func runImport(_ pending: InterruptedImport, resume: Bool) {
+        let folder = pending.folder
+        var request = pending.request
+        request.resume = resume
         busy = true
         let handle = OperationHandle()
         importing = handle
-        self.job?.stage = "prepare"
+        job?.stage = "prepare"
         let payload = request
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
                 _ = try Engine.run(payload, handle:handle) { stage in
-                    DispatchQueue.main.async { self.job?.stage = stage }
+                    DispatchQueue.main.async {
+                        guard self.importing === handle else { return }
+                        self.job?.stage = stage
+                        if let i = self.projects.interrupted?.firstIndex(where:{ $0.id == pending.id }) {
+                            self.projects.interrupted?[i].stage = stage
+                            self.persistProjects()
+                        }
+                    }
                 }
                 if handle.cancelled { throw CancellationError() }
                 return try Session(folder)
             }
+            let initialized = FileManager.default.fileExists(atPath:folder.appendingPathComponent(".darkroom-import.json").path)
             DispatchQueue.main.async {
                 self.busy = false
                 self.importing = nil
                 self.stopping = false
-                if handle.cancelled {
-                    self.job?.stage = nil
-                    if FileManager.default.fileExists(atPath:folder.path) {
-                        self.job?.partial = folder
-                    }
-                    return
-                }
-                do {
-                    var session = try result.get()
-                    session.scan = scan
+                if case .success(var session) = result, !handle.cancelled {
+                    self.projects.interrupted?.removeAll { $0.id == pending.id }
+                    session.scan = pending.scan
                     self.job = nil
                     self.activate(session)
                     self.openLooks()
-                } catch {
+                    return
+                }
+                if !resume && !initialized && self.job?.stage == "prepare" {
+                    // No stage could have started. Keep the review open for a fresh attempt.
+                    self.forgetImport(pending.id)
                     self.job?.stage = nil
+                } else {
+                    self.job = nil
+                    self.showProjects()
+                }
+                if !handle.cancelled, case .failure(let error) = result {
                     self.error = error.localizedDescription + "\n\nProject destination: " + folder.path
                 }
             }
@@ -220,7 +279,7 @@ struct ImportView: View {
                                     .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
                             }
                         }.padding()
-                        Text("Your original exposures stay in place. Keep Darkroom open.").foregroundStyle(.secondary)
+                        Text("You can stop and resume from the library. Completed stages will be checked before reuse.").foregroundStyle(.secondary)
                         cancelButton
                     } else {
                         review(job, scan)
@@ -258,18 +317,13 @@ struct ImportView: View {
     }
 
     var cancelButton: some View {
-        Button(library.stopping ? "Stopping…" : "Cancel") { library.cancelImport() }
+        Button(library.stopping ? "Stopping…" : library.job?.stage == nil ? "Cancel" : "Stop and save progress") { library.cancelImport() }
             .keyboardShortcut(.cancelAction).disabled(library.stopping)
     }
 
     func review(_ job: ImportJob, _ scan: Scan) -> some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
-                if let partial = job.partial {
-                    Button("Processing cancelled. Show the retained project in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([partial])
-                    }
-                }
                 Text(scan.target).font(.largeTitle.bold())
                 Text(scan.camera + "   ·   " + scan.filter + "   ·   " + String(format:"%d × %g s",scan.count,scan.exposure))
                     .foregroundStyle(.secondary)
