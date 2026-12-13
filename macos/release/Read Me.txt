@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 6
+Darkroom for Mac · Alpha 7
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -38,3 +38,9 @@ group, then Review frames (Command-R). Click thumbnails to exclude frames.
 Warnings are advisory. Done keeps the selection for this import. Compare
 Recommended with Maximum detail or Max integration on separate projects.
 Keep the original folders connected and leave project exposure links intact.
+
+For a completed Mac project, choose File → Add Observations (Shift-Command-A).
+Select a new night of compatible lights. Check the combined exposure count,
+then choose Create revision. Leave all earlier source folders connected.
+Compare Nights (Command-Y) shows both results. Press E to compare edits or
+O to reopen the other project. New revisions start with the full frame.

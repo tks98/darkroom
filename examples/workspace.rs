@@ -87,6 +87,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
         let root = marker.as_ref().and_then(|m| m.pointer("/import/root")).and_then(|p| p.as_str());
         println!("{}", serde_json::json!({
+            "nativeProject": marker.is_some(),
+            "ancestors": marker.as_ref().and_then(|m| m.pointer("/import/ancestors")),
+            "roots": marker.as_ref().and_then(|m| m.pointer("/import/roots")),
+            "added": marker.as_ref().and_then(|m| m.pointer("/import/added")),
             "values": values,
             "subs": root.or_else(|| settings.get_str("target", "subs")),
             "target": settings.get_str("target", "name"),

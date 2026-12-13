@@ -9,6 +9,9 @@ struct Scan: Codable {
     let darkDelta: Double?
     let starNet: Bool
     var group: String?
+    var priorCount, otherLights: Int?
+    var priorLook, priorMode: String?
+    var priorSeparate: Bool?
     var skipped, stacks, omitted: Int?
     var frames: [LightFrame]?
     var previews: [Data]?
@@ -19,7 +22,7 @@ struct ImportRequest: Codable {
     var remembered, library, work, digest, look: String?
     var separate, skip_dark, resume: Bool?
     var recovery_id: String?
-    var group, mode: String?
+    var group, mode, parent: String?
     var excluded: [Int]?
 }
 
@@ -28,6 +31,7 @@ struct InterruptedImport: Codable, Identifiable {
     let folder: URL
     let request: ImportRequest
     let scan: Scan
+    var adjustments: Settings?
     var stage = "prepare"
 
     var status: String {
@@ -88,6 +92,7 @@ struct ImportJob {
     var observations = [Observation]()
     var excluded = Set<Int>()
     var mode = StackMode.recommended
+    var carryEdits = true
     var look = "galaxy"
     var separate = false
     var stages: [(String, String)] {
@@ -245,8 +250,9 @@ extension Library {
                     self.job?.observations = LightFrame.sessions(scan.frames ?? [])
                     self.job?.scan = scan
                     if firstScan {
-                        self.job?.look = scan.look
-                        self.job?.separate = scan.starNet
+                        self.job?.look = scan.priorLook ?? scan.look
+                        self.job?.mode = StackMode(rawValue:scan.priorMode ?? "") ?? .recommended
+                        self.job?.separate = scan.starNet && (request.parent == nil || scan.priorSeparate == true)
                     } else if !scan.starNet { self.job?.separate = false }
                     if let folder = scan.library { UserDefaults.standard.set(folder, forKey:"darkLibrary") }
                 } catch {
@@ -276,7 +282,13 @@ extension Library {
         request.separate = job.separate && job.look != "cluster"
         let id = UUID()
         request.recovery_id = id.uuidString
-        let pending = InterruptedImport(id:id,folder:folder,request:request,scan:scan)
+        var pending = InterruptedImport(id:id,folder:folder,request:request,scan:scan)
+        if let parent = request.parent {
+            guard let current, current.id.path == parent else { return }
+            if job.carryEdits && job.look == scan.priorLook {
+                pending.adjustments = current.transferableEdits
+            }
+        }
         projects.interrupted = [pending] + (projects.interrupted ?? [])
         guard persistProjects() else {
             projects.interrupted?.removeFirst()
@@ -331,7 +343,9 @@ extension Library {
                     }
                 }
                 if handle.cancelled { throw CancellationError() }
-                return try Session(folder)
+                var result = try Session(folder)
+                if let changes = pending.adjustments { try result.inherit(changes) }
+                return result
             }
             let initialized = FileManager.default.fileExists(atPath:folder.appendingPathComponent(".darkroom-import.json").path)
             DispatchQueue.main.async {
@@ -471,6 +485,9 @@ struct ImportView: View {
                         }
                     }
                 }
+                if job.request.parent != nil {
+                    UpdateSummary(library:library, job:job, scan:scan)
+                }
                 StackReview(library:library, job:job, scan:scan)
                 Text(scan.camera + "   ·   " + scan.filter + "   ·   " + String(format:"%d × %g s",scan.count,scan.exposure))
                     .foregroundStyle(.secondary)
@@ -538,7 +555,7 @@ struct ImportView: View {
                 Spacer()
                 Text("\(scan.count - job.excluded.count) selected · " + WorkProgress.elapsed(Double(scan.count - job.excluded.count)*scan.exposure))
                     .font(.callout.monospacedDigit())
-                Button("Process") { library.process() }.disabled(job.excluded.count >= scan.count).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Button(job.request.parent == nil ? "Process" : "Create revision") { library.process() }.disabled(job.excluded.count >= scan.count).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.controlSize(.large).frame(maxWidth:490).padding(14).frame(maxWidth:.infinity).background(.bar)
         }
     }

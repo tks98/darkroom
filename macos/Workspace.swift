@@ -105,7 +105,11 @@ struct Workspace: View {
         if let setup = library.setup {
             SetupView(library:library,state:setup)
         } else {
-            editor.sheet(isPresented:$library.analyzing) {
+            editor.sheet(isPresented:$library.comparingStacks) {
+                if let item = library.current {
+                    StackComparison(library:library,item:item,choices:library.relatedStacks)
+                }
+            }.sheet(isPresented:$library.analyzing) {
                 if let item = library.current, let shown = library.shown {
                     AnalysisSheet(library:library, item:item, base:shown)
                 }
@@ -228,6 +232,14 @@ struct Workspace: View {
                                     .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
                                     .help(peek != nil ? "Preset preview" : draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
                                 Spacer()
+                                if item.info.nativeProject == true {
+                                    Menu {
+                                        Button("Add observations…") { library.addObservations() }
+                                        Button("Compare nights…") { library.comparingStacks = true }
+                                            .disabled(library.relatedStacks.isEmpty)
+                                    } label: { Label("Nights",systemImage:"moon.stars") }
+                                    .fixedSize().disabled(!library.canExport)
+                                }
                                 VersionPicker(library:library,compact:sidebar && !library.showingLooks)
                                     .frame(width:sidebar && !library.showingLooks ? 48 : 112,height:24)
                                     .help("Save or restore versions")
@@ -418,6 +430,13 @@ struct VersionPicker: NSViewRepresentable {
                 entry.representedObject = version.id
                 entry.state = version.settings == item.values ? .on : .off
             }
+        }
+
+        func menuDidClose(_ menu: NSMenu) {
+            // Escape does not invoke a menu action. Leaving this AppKit
+            // control focused can trap Sonoma in key-view traversal when
+            // keyboard navigation is switched off inside the SwiftUI host.
+            if window?.firstResponder === self { window?.makeFirstResponder(nil) }
         }
 
         @objc private func saveVersion() {

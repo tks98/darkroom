@@ -10,6 +10,7 @@ struct RecentProject: Codable, Identifiable {
     var thumbnail: Data?
     var source: String?
     var history: String?
+    var sources, ancestors: [String]?
 
     // Downsample directly from the TIFF. Only the rendered pixels enter the cache.
     static func thumbnail(_ source: CGImageSource?) -> Data? {
@@ -39,7 +40,8 @@ struct ProjectIndex: Codable {
         recent.removeAll { $0.id == item.id }
         let details = item.info.details(for:item.id)
         recent.insert(RecentProject(id:item.id,title:item.title,details:details,opened:Date(),
-                                    thumbnail:previous?.thumbnail,source:item.info.subs,history:history),at:0)
+                                    thumbnail:previous?.thumbnail,source:item.info.subs,history:history,
+                                    sources:item.info.roots,ancestors:item.info.ancestors),at:0)
         recent = Array(recent.prefix(Self.limit))
         active = item.id
         looks = false
@@ -93,6 +95,8 @@ extension Library {
                         entry.title = info.title(for:entry.id)
                         entry.details = info.details(for:entry.id)
                         entry.source = info.subs
+                        entry.sources = info.roots
+                        entry.ancestors = info.ancestors
                     }
                     let project = entry
                     DispatchQueue.main.async {

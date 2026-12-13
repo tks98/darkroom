@@ -32,7 +32,7 @@ An optional `deconv` stage sharpens the linear image with GraXpert's deconvoluti
 
 ## Quick start
 
-On a Mac with Xcode, the optional [native workspace prototype](macos/README.md) checks your Mac and offers to download missing models and colour profiles on first launch. It groups Seestar S30 and S30 Pro exposures across nights, lets you [review frames and choose a stacking mode](macos/README.md#smart-stacking-in-alpha-6), recommends edits and exports JPEG or TIFF. Build it locally with `bash macos/build.sh` after installing Rust. The release downloads below contain the CLI.
+On a Mac with Xcode, the optional [native workspace prototype](macos/README.md) checks your Mac and offers to download missing models and colour profiles on first launch. It groups Seestar S30 and S30 Pro exposures across nights, lets you [review frames and choose a stacking mode](macos/README.md#smart-stacking-in-alpha-6), recommends edits and exports JPEG or TIFF. [Living Projects](macos/README.md#living-projects-in-alpha-7) lets you add another night and compare the new stack with earlier results. Build it locally with `bash macos/build.sh` after installing Rust. The release downloads below contain the CLI.
 
 The [releases page](https://github.com/tks98/darkroom/releases) has ready-built programs for macOS on Apple Silicon, Windows and Linux (see [install](docs/install.md#download-a-release)). To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
 

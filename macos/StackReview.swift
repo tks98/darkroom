@@ -151,7 +151,7 @@ struct StackReview: View {
             if (scan.stacks ?? 0) + (scan.skipped ?? 0) > 0 {
                 Text("Skipped \(scan.stacks ?? 0) stacks and \(scan.skipped ?? 0) unsupported lights.").foregroundStyle(.secondary)
             }
-            if library.projects.recent.contains(where:{ $0.source == job.request.subs }) {
+            if job.request.parent == nil && library.projects.recent.contains(where:{ $0.source == job.request.subs }) {
                 Text("You’ve imported from this folder before. Processing creates a new project.").foregroundStyle(.mint)
             }
             Picker("Stacking",selection:Binding(get:{ job.mode },set:{ library.job?.mode = $0 })) {

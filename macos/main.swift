@@ -19,9 +19,11 @@ let library = Library(indexFile:ProjectIndex.file)
 final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard library.current != nil, library.setup == nil, library.job == nil,
-              !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
+              !library.comparingStacks, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
               NSApp.modalWindow == nil else { return false }
         switch item.action {
+        case #selector(addNight): return library.canExport && library.current?.info.nativeProject == true
+        case #selector(compareNights): return library.canExport && !library.relatedStacks.isEmpty
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
         case #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
@@ -30,6 +32,8 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
         default: return true
         }
     }
+    @objc func addNight() { library.addObservations() }
+    @objc func compareNights() { library.comparingStacks = true }
     @objc func analyze() { library.analyzing = true }
     @objc func saveVersion() { library.nameVersion() }
     @objc func restoreLatest() {
@@ -67,6 +71,8 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
 }
 let commands = WorkspaceCommands()
 commands.add("File", [
+    ("Add Observations…",#selector(WorkspaceCommands.addNight),"a",true),
+    ("Compare Nights…",#selector(WorkspaceCommands.compareNights),"y",false),
     ("Save Version…",#selector(WorkspaceCommands.saveVersion),"s",false),
     ("Restore Latest Version",#selector(WorkspaceCommands.restoreLatest),"r",true),
     ("Export JPEG for Sharing…",#selector(WorkspaceCommands.jpeg),"e",false),

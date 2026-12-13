@@ -9,6 +9,33 @@ pub(super) struct Catalog {
     pub stacks: usize,
 }
 
+pub(super) fn group_key(
+    h: &fits::FitsHeader,
+    presets: &BTreeMap<String, config::CameraMeta>,
+) -> Option<String> {
+    let get = |key| h.get_str(key).unwrap_or("").trim().to_string();
+    let object = object_key(&get("OBJECT"));
+    let filter = get("FILTER");
+    let camera = get("CREATOR");
+    let exposure = darks::exposure_of(h).unwrap_or_default();
+    let bayer = get("BAYERPAT");
+    if !presets.values().any(|m| {
+        m.match_text.as_ref() == Some(&camera)
+            && m.bayer.as_ref() == Some(&bayer)
+            && m.filters.contains_key(&filter)
+    }) || !exposure.is_finite()
+        || exposure <= 0.
+        || h.channels != 1
+        || object.is_empty()
+    {
+        return None;
+    }
+    let key = json!({"target":object,"filter":filter,"camera":camera,"seconds":exposure,
+                "gain":h.get_f64("GAIN"),"width":h.width,"height":h.height,"bayer":bayer})
+    .to_string();
+    Some(key)
+}
+
 impl Catalog {
     pub fn walk(
         &mut self,
@@ -51,27 +78,10 @@ impl Catalog {
                 self.skipped += 1;
                 continue;
             };
-            let get = |key| h.get_str(key).unwrap_or("").trim().to_string();
-            let object = object_key(&get("OBJECT"));
-            let filter = get("FILTER");
-            let camera = get("CREATOR");
-            let exposure = darks::exposure_of(&h).unwrap_or_default();
-            let bayer = get("BAYERPAT");
-            if !presets.values().any(|m| {
-                m.match_text.as_ref() == Some(&camera)
-                    && m.bayer.as_ref() == Some(&bayer)
-                    && m.filters.contains_key(&filter)
-            }) || !exposure.is_finite()
-                || exposure <= 0.
-                || h.channels != 1
-                || object.is_empty()
-            {
+            let Some(key) = group_key(&h, presets) else {
                 self.skipped += 1;
                 continue;
-            }
-            let key = json!({"target":object,"filter":filter,"camera":camera,"seconds":exposure,
-                "gain":h.get_f64("GAIN"),"width":h.width,"height":h.height,"bayer":bayer})
-            .to_string();
+            };
             self.groups.entry(key).or_default().push(path);
         }
         Ok(())

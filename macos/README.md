@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 6
+## Local Alpha 7
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 6. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 7. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -42,6 +42,75 @@ Darkroom checks the processing engine, Metal support, the two required GraXpert 
 **StarNet is optional.** Without it, processing keeps stars in the photograph. To add separate star controls, expand **StarNet**, follow the official download link and review the licence yourself. Select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup neither accepts the licence nor changes macOS security settings.
 
 The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
+
+## Living Projects in Alpha 7
+
+Open a finished Mac import and choose **Nights → Add observations** (⇧⌘A).
+Select the new night's folder or a collection that includes earlier lights.
+The app matches the target, camera, dimensions, Bayer pattern, filter,
+exposure and gain. Only new compatible lights appear in review. It skips
+copies and previously excluded frames. If there are no additions, the
+existing project stays open.
+
+1. Check the number of previous and new exposures. The previous count is
+   the original selection before registration. Every update runs registration
+   and quality checks again, so the final integration time can change.
+2. Review new frames, calibration and the stacking mode. Darkroom starts
+   with the previous look and mode. It chooses one master dark for the
+   combined session. Check the temperature warning, especially across seasons.
+3. Choose **Create revision**. Darkroom restacks the selected originals
+   into a fresh project folder. Leave the earlier project, lights and
+   calibration files connected. Each revision needs space for its own
+   intermediate images. The exposure links take very little space.
+4. Choose **Compare nights** (⌘Y) to view the processed results side by
+   side. Pick a different revision at the top left. **100%** sets both
+   views to native pixels. Pan each independently because framing and
+   orientation can change. The views are not registered to each other.
+5. Press **E** to compare current edits including crops. **Open compared
+   revision** (O) reopens the other project with its own undo history and
+   named versions. You can also reopen either folder from the library.
+
+**Edits and revisions.** A revision is a new stack. A named version is a
+set of edits on one stack. With the same starting look, you can carry
+compatible changed controls into the new revision as one undoable edit.
+The crop resets to the full new frame. Named versions stay with their
+original stack. Changing the starting look uses fresh adjustments.
+
+**Storage and recovery.** Each new project records the selected paths,
+exclusions and preceding project locations in its private import record.
+Keep those folders in place. Earlier revisions are available from the
+latest project even if they fall out of Recents. When looking forward
+from an older revision, the comparison list includes descendants still in
+Recents. Reopening a project elsewhere may still allow viewing while
+disabling updates. The app refuses updates when it cannot verify an earlier
+selection or recipe. For older Mac imports without an explicit file list,
+use a separate new night folder and leave the original folder unchanged.
+CLI-only projects without an import record can be edited but cannot yet
+accept another night through this workflow.
+
+### Real-session checks
+
+Each row started with a single night, then added the remaining nights one
+at a time. Counts show the cumulative number of frames after registration
+and quality filtering. Recommended mode used a master dark and kept stars.
+
+| Target | Nightly lights added | Frames retained after each run |
+| --- | --- | --- |
+| M31 | 404 + 487 + 576 | 358 → 715 → 1,178 |
+| M42 | 301 + 515 | 265 → 703 |
+| M81 | 191 + 70 | 168 → 211 |
+
+For each target the last revision matched the SHA-256 digests of both
+`stack.fit` and `final.tif` from the single-folder Alpha 6 run. The prior
+stack, TIFF, settings and import record remained unchanged. Updates sort
+by original filename with a full-path tie-breaker so the M81 and NGC 3031
+labels follow the same order as a combined folder.
+
+On a Sonoma VM, the app reopened an Alpha 6 project with 58 selected lights
+and two manual exclusions. Adding 12 new lights produced a 70-frame input
+and increased the final stack from 49 to 57 frames. The previous TIFF
+checksum and named version survived the update. On the host, adding seven
+files to an existing 20-light folder correctly offered only those seven.
 
 ## Smart stacking in Alpha 6
 

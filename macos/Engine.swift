@@ -62,6 +62,9 @@ struct Info: Decodable {
     let values: Settings
     let target, camera, look, subs: String?
     let count, exposure: Double?
+    var nativeProject: Bool?
+    var ancestors, roots: [String]?
+    var added: Int?
 
     func name(for id: URL) -> String {
         guard let target, !target.isEmpty else { return id.lastPathComponent }
@@ -131,6 +134,7 @@ final class Library: ObservableObject {
     var afterSetup: (() -> Void)?
     var setupPreferences = UserDefaults.standard
     @Published var hoveringLook: Look?
+    @Published var comparingStacks = false
     @Published var analyzing = false
     @Published var showingLooks = false
     @Published var thumbnails = [Look:NSImage]()
@@ -203,7 +207,7 @@ final class Library: ObservableObject {
         if panel.runModal() == .OK { openProjects(panel.urls) }
     }
     var canExport: Bool {
-        canFrame && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
+        canFrame && !comparingStacks && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
     }
 
     func export(jpeg: Bool) {
@@ -260,6 +264,8 @@ struct ExportDestination {
         var folders = recent.map(\.id)
         if let item = library.current { folders.append(item.id) }
         let paths = recent.compactMap(\.source) + [library.current?.info.subs, library.current?.scan?.library, UserDefaults.standard.string(forKey:"darkLibrary")].compactMap { $0 }
+        let sources = recent.flatMap { $0.sources ?? [] } + (library.current?.info.roots ?? [])
+        folders += sources.map { URL(fileURLWithPath:$0,isDirectory:true) }
         folders += paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath:$0,isDirectory:true) }
         for pending in library.projects.interrupted ?? [] {
             folders.append(pending.folder)

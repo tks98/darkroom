@@ -436,3 +436,46 @@ let batch = ImportRequest(subs:"test",group:"M31",mode:StackMode.detail.rawValue
 let roundTrip = try JSONDecoder().decode(ImportRequest.self,from:JSONEncoder().encode(batch))
 precondition(roundTrip.excluded == [2,5] && roundTrip.mode == "detail")
 print("Observing sessions and selection recovery passed")
+
+let nextFolder = root.appendingPathComponent("Next revision")
+try FileManager.default.copyItem(at:work,to:nextFolder)
+let originalHistory = try Data(contentsOf:session.historyFile)
+var revision = try Session(nextFolder)
+let inheritedMid = revision.initial["mid"] == 0.33 ? 0.41 : 0.33
+try revision.inherit(["mid":inheritedMid,"cropX":20,"cropW":50,"unknown":1])
+precondition(revision.history.index == 1 && revision.transferableEdits == ["mid":inheritedMid])
+precondition(revision.values["cropW"] == 0 && revision.history.versions == nil)
+let restoredRevision = try Session(nextFolder)
+precondition(restoredRevision.values == revision.values)
+let previousHistory = try Data(contentsOf:session.historyFile)
+precondition(originalHistory == previousHistory)
+let revisionLibrary = Library()
+revisionLibrary.activate(revision)
+wait { revisionLibrary.canFrame }
+revisionLibrary.step(-1)
+precondition(revisionLibrary.current?.values == revision.initial)
+print("Independent revision edits and crop reset passed")
+
+// Reopening a parent must retain navigation back to the new revision.
+// Protect both source folders after a cold library reload.
+let earlierLights = root.appendingPathComponent("Earlier lights",isDirectory:true)
+let laterLights = root.appendingPathComponent("Later lights",isDirectory:true)
+let lineage = ["import":["ancestors":[session.id.path],"roots":[earlierLights.path,laterLights.path]]]
+try JSONEncoder().encode(lineage).write(to:nextFolder.appendingPathComponent(".darkroom-import.json"))
+let linked = try Session(nextFolder)
+let lineageIndex = root.appendingPathComponent("Living.plist")
+let timeline = Library(indexFile:lineageIndex)
+timeline.activate(linked)
+precondition(linked.revision == 2 && timeline.relatedStacks == [session.id])
+timeline.activate(session)
+precondition(timeline.relatedStacks == [linked.id])
+let cold = Library(indexFile:lineageIndex)
+cold.activate(session)
+precondition(cold.relatedStacks == [linked.id])
+for directory in [earlierLights,laterLights] {
+    do {
+        try ExportDestination(cold).check(directory)
+        fatalError("Allowed export into an observation folder")
+    } catch { precondition((error as NSError).code == 2) }
+}
+print("Revision navigation and source protection passed")

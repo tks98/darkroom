@@ -140,7 +140,7 @@ struct ResultPanel: View {
             VStack(alignment:.leading,spacing:14) {
                 Label("Your image is ready",systemImage:"checkmark.circle.fill").font(.title2.bold()).foregroundStyle(.mint)
                 if let count = item.info.count {
-                    let total = item.scan.map { " of \($0.count)" } ?? ""
+                    let total = item.scan.map { " of \($0.count + ($0.priorCount ?? 0))" } ?? ""
                     Text("\(Int(count))\(total) frames used  ·  \(item.integration ?? "")")
                     if let omitted = item.scan?.omitted, omitted > 0 {
                         Text("\(omitted) left out during review").foregroundStyle(.secondary)
@@ -148,6 +148,17 @@ struct ResultPanel: View {
                     if let scan = item.scan, scan.duplicates > 0 {
                         Text("\(scan.duplicates) duplicates skipped").foregroundStyle(.secondary)
                     }
+                }
+                if item.info.nativeProject == true {
+                    if item.revision > 1 {
+                        Text("Revision \(item.revision)  ·  \(item.info.added ?? 0) new exposures").foregroundStyle(.mint)
+                    }
+                    HStack {
+                        Button("Add night…") { library.addObservations() }
+                        if !library.relatedStacks.isEmpty {
+                            Button("Compare nights") { library.comparingStacks = true }
+                        }
+                    }.disabled(!library.canExport)
                 }
                 Button("Show project in Finder") { NSWorkspace.shared.open(item.id) }.buttonStyle(.link)
                 Text("Original exposures are unchanged.").font(.callout).foregroundStyle(.secondary)
