@@ -224,7 +224,6 @@ extension Library {
     }
 
     func refresh() {
-        hoveringLook = nil
         guard let item = current else { return }
         before = nil
         if item.values == item.initial {

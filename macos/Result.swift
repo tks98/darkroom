@@ -48,13 +48,11 @@ extension Library {
 
     func applyLook(_ look: Look) {
         guard let item = current, !busy, cropImage == nil else { return }
-        hoveringLook = nil
         before = nil
         edit(look.settings(item))
     }
 
     func closeLooks() {
-        hoveringLook = nil
         lookHandle?.cancel()
         lookHandle = nil
         thumbnailFailed = []
@@ -76,7 +74,6 @@ extension Library {
 
     func buildLookPreviews(_ item: Session) {
         lookHandle?.cancel()
-        hoveringLook = nil
         thumbnails = [:]
         thumbnailFailed = []
         let handle = OperationHandle()
@@ -133,6 +130,7 @@ extension Library {
 }
 
 struct ResultPanel: View {
+    @State private var highlighted: Look?
     @ObservedObject var library: Library
     let item: Session
     var body: some View {
@@ -164,7 +162,7 @@ struct ResultPanel: View {
                 Text("Your original files are unchanged.").font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Choose a look").font(.headline)
-                Text("Hover to preview. Click to apply. Your crop stays in place.").font(.callout).foregroundStyle(.secondary)
+                Text("Click a look to apply it. Your crop stays in place.").font(.callout).foregroundStyle(.secondary)
                 ForEach(Look.allCases,id:\.self) { look in
                     let values = look.settings(item)
                     let selected = item.values == values
@@ -185,13 +183,12 @@ struct ResultPanel: View {
                             }
                             Spacer()
                             if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(.blue) }
-                        }.padding(6).background(Color.blue.opacity(selected ? 0.17 : 0.0), in:RoundedRectangle(cornerRadius:9))
+                        }.padding(6).background(Color.blue.opacity(selected ? 0.17 : highlighted == look ? 0.07 : 0.0), in:RoundedRectangle(cornerRadius:9))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(library.busy)
                     .onHover { inside in
-                        if inside && library.canFrame && library.before == nil && !selected {
-                            library.hoveringLook = look
-                        } else if library.hoveringLook == look { library.hoveringLook = nil }
+                        if inside { highlighted = look }
+                        else if highlighted == look { highlighted = nil }
                     }
                 }
                 if !library.previewing && item.values != (item.rendered ?? item.initial) {
@@ -212,7 +209,6 @@ struct ResultPanel: View {
         .onChange(of:item.values.filter { noCrop[$0.key] != nil }) { _,_ in
             library.buildLookPreviews(item)
         }
-        .onDisappear { library.hoveringLook = nil }
     }
 }
 
@@ -268,7 +264,7 @@ struct CropEditor: View {
                 }
             }
             GeometryReader { g in
-                let fit = max(0.001,min(g.size.width/image.size.width,g.size.height/image.size.height))
+                let fit = max(0.001,min((g.size.width-32)/image.size.width,(g.size.height-32)/image.size.height))
                 let box = frame.moved(CGSize(width:drag.width/fit,height:drag.height/fit))
                 let rect = box.applying(CGAffineTransform(scaleX:fit,y:fit))
                 ZStack {
@@ -277,7 +273,8 @@ struct CropEditor: View {
                         var mask = Path(CGRect(origin:.zero,size:size))
                         mask.addRect(rect)
                         context.fill(mask,with:.color(.black.opacity(0.72)),style:FillStyle(eoFill:true))
-                        context.stroke(Path(rect),with:.color(.white),lineWidth:1)
+                        let inset = min(0.75, rect.width/2, rect.height/2)
+                        context.stroke(Path(rect.insetBy(dx:inset, dy:inset)),with:.color(.white),lineWidth:1.5)
                         var grid = Path()
                         for t in [1.0/3,2.0/3] {
                             let x = rect.minX+t*rect.width, y = rect.minY+t*rect.height

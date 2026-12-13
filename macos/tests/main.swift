@@ -345,6 +345,56 @@ processing.update(WorkProgress("tiles 0 144")!)
 precondition(processing.progress?.done == 0)
 print("Processing progress checks passed")
 
+// The Open panel must inspect exposure folders before trying to load final.tif.
+let inputs = root.appendingPathComponent("Night one")
+try FileManager.default.createDirectory(at:inputs,withIntermediateDirectories:false)
+let opener = Library()
+opener.openSelection([inputs])
+precondition(opener.job?.request.subs == inputs.path && !opener.opening)
+wait { !opener.busy }
+precondition(opener.error?.contains("Light") == true)
+opener.openSelection([work, inputs])
+precondition(!opener.busy && opener.error?.contains("one exposure folder") == true)
+opener.error = nil
+opener.openSelection([work])
+wait { !opener.busy }
+precondition(opener.current?.id == session.id && opener.job == nil)
+
+// The preview helper samples a complete RGB FITS, flips bottom-up rows and
+// ignores stale results from stopped jobs. No models or real photos needed.
+let cards = ["SIMPLE  =                    T", "BITPIX  =                  -32",
+             "NAXIS   =                    3", "NAXIS1  =                  513",
+             "NAXIS2  =                   64", "NAXIS3  =                    3", "END"]
+let header = cards.map { $0.padding(toLength:80,withPad:" ",startingAt:0) }.joined()
+var source = Data(header.padding(toLength:2880,withPad:" ",startingAt:0).utf8)
+let product = inputs.appendingPathComponent("stretched.fit")
+try source.write(to:product)
+let incomplete = try? Engine.stagePreview(inputs,"stretch",OperationHandle())
+precondition(incomplete == nil)
+for _ in 0..<3 {
+    for y in 0..<64 {
+        var value = Float(y < 32 ? 0.1 : 0.9).bitPattern.bigEndian
+        let bytes = withUnsafeBytes(of:&value) { Data($0) }
+        for _ in 0..<513 { source.append(bytes) }
+    }
+}
+try source.write(to:product)
+let picture = try Engine.stagePreview(inputs,"stretch",OperationHandle())
+let pixels = NSBitmapImageRep(data:picture)!
+precondition(pixels.pixelsWide == 257 && pixels.pixelsHigh == 32)
+precondition(pixels.colorAt(x:30,y:4)!.redComponent > 0.8 && pixels.colorAt(x:30,y:27)!.redComponent < 0.2)
+let monitor = Library(), owner = OperationHandle()
+monitor.job = processing
+monitor.importing = owner
+monitor.previewInput(for:"finish",folder:inputs,owner:owner)
+wait { monitor.job?.stageImage != nil }
+precondition(monitor.job?.stageCaption == "Stretched image")
+monitor.cancelImport()
+monitor.previewInput(for:"color",folder:inputs,owner:owner)
+precondition(monitor.stagePreviewHandle?.cancelled == true)
+print("Open routing, preview sampling, orientation and cancellation passed")
+
+
 // Independent scenarios reuse this synthetic folder. Install their starting
 // history and reopen it so each writer holds the current on-disk revision.
 func fixtureSession(_ item:Session) throws -> Session {
@@ -424,6 +474,7 @@ for look in Look.allCases {
     precondition(look.settings(cropped)["cropX"] == 32)
     precondition(versions.thumbnails[look]?.size == framing.box.size)
 }
+precondition(versions.current?.values == cropped.values)
 versions.applyLook(.vivid)
 wait { versions.canFrame }
 precondition(versions.current?.values == Look.vivid.settings(cropped))

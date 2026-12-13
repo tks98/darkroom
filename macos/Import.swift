@@ -76,6 +76,8 @@ struct WorkProgress {
 }
 
 struct ImportJob {
+    var stageImage: NSImage?
+    var stageCaption = ""
     var started = ContinuousClock.now
     var progress: WorkProgress?
 
@@ -194,7 +196,7 @@ extension Library {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.message = "Choose a Seestar folder or a FITS, TIFF, PNG or JPEG image."
+        panel.message = "Choose a Seestar folder, an existing project, or a FITS, TIFF, PNG or JPEG image."
         panel.prompt = "Import"
         if panel.runModal() == .OK, let url = panel.url { startImport(url) }
     }
@@ -225,9 +227,41 @@ extension Library {
         inspect()
     }
 
+    // The next stage starts only after its input has been fully written.
+    // Never read a partial product or delay the pipeline for a preview.
+    func previewInput(for stage: String, folder: URL, owner: OperationHandle) {
+        guard importing === owner, !owner.cancelled else { return }
+        let input: (String, String)
+        switch stage {
+        case "bge": input = ("stack", "Linear stack")
+        case "color": input = ("bge", "Background corrected")
+        case "denoise": input = job?.scan?.calibrate == false
+            ? ("bge", "Background corrected") : ("color", "Colour calibrated")
+        case "stretch": input = ("denoise", job?.request.image_mode == "stretch" ? "Linear input" : "Noise reduced")
+        case "starnet", "finish":
+            guard job?.request.image_mode != "display" else { return }
+            input = ("stretch", "Stretched image")
+        default: return
+        }
+        if job?.stageCaption == input.1 { return }
+        stagePreviewHandle?.cancel()
+        let handle = OperationHandle()
+        stagePreviewHandle = handle
+        DispatchQueue.global(qos:.utility).async {
+            guard !handle.cancelled, let data = try? Engine.stagePreview(folder, input.0, handle) else { return }
+            DispatchQueue.main.async {
+                guard self.importing === owner, !owner.cancelled, self.stagePreviewHandle === handle,
+                      let image = NSImage(data:data) else { return }
+                self.job?.stageImage = image
+                self.job?.stageCaption = input.1
+            }
+        }
+    }
+
     func cancelImport() {
         guard let importing else { return }
         stopping = true
+        stagePreviewHandle?.cancel()
         importing.cancel()
     }
 
@@ -330,6 +364,13 @@ extension Library {
         busy = true
         let handle = OperationHandle()
         importing = handle
+        job?.stageImage = nil
+        job?.stageCaption = ""
+        if let selection = job, let previews = selection.scan?.previews,
+           let index = previews.indices.first(where:{ !selection.excluded.contains($0) && !previews[$0].isEmpty }) {
+            job?.stageImage = NSImage(data:previews[index])
+            job?.stageCaption = "Single exposure · before stacking"
+        }
         job?.started = .now
         job?.progress = nil
         job?.stage = "prepare"
@@ -346,6 +387,7 @@ extension Library {
                         guard self.importing === handle else { return }
                         self.job?.progress = nil
                         self.job?.stage = stage
+                        self.previewInput(for:stage,folder:folder,owner:handle)
                         if let i = self.projects.interrupted?.firstIndex(where:{ $0.id == pending.id }) {
                             self.projects.interrupted?[i].stage = stage
                             self.persistProjects()
@@ -362,6 +404,8 @@ extension Library {
                 self.busy = false
                 self.importing = nil
                 self.stopping = false
+                self.stagePreviewHandle?.cancel()
+                self.stagePreviewHandle = nil
                 if case .success(var session) = result, !handle.cancelled {
                     self.projects.interrupted?.removeAll { $0.id == pending.id }
                     session.scan = pending.scan
@@ -415,7 +459,7 @@ struct ImportView: View {
                         .frame(width:88,height:88).background(.blue.opacity(0.12),in:Circle())
                     VStack(spacing:10) {
                         Text("Drop an image or folder here").font(.largeTitle.bold())
-                        Text("Start with Seestar exposures, an RGB stack or a photograph you want to edit.")
+                        Text("Choose a Seestar folder with Light files, a parent folder with several nights, or a single image.")
                             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:370)
                     }
                     Button { library.chooseExposures() } label: {
@@ -427,7 +471,7 @@ struct ImportView: View {
                     .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.blue.opacity(0.45),
                         style:StrokeStyle(lineWidth:1.5,dash:[6,6])) }
                 Button { library.open() } label: {
-                    Label("Open a processed session…",systemImage:"folder.badge.gearshape")
+                    Label("Open folder…",systemImage:"folder.badge.gearshape")
                 }.buttonStyle(.plain).foregroundStyle(.blue).keyboardShortcut("o")
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
@@ -493,21 +537,32 @@ struct ImportView: View {
                     ProgressView().progressViewStyle(.linear)
                 }
             }
-            ScrollView {
-                VStack(alignment:.leading,spacing:12) {
-                    ForEach(job.stages.indices, id: \.self) { i in
-                        Label(i == index ? job.progress?.title ?? job.stages[i].1 : job.stages[i].1,
-                              systemImage:i < index ? "checkmark.circle.fill" : i == index ? "circle.inset.filled" : "circle")
-                            .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
-                    }
-                    if stage == "color" {
-                        Text("A new field may need a Gaia star catalogue download. Keep your internet connection active.")
-                    }
-                }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8)
-            }.frame(maxHeight:260)
+            HStack(spacing:20) {
+                if let image = job.stageImage {
+                    VStack(spacing:6) {
+                        Image(nsImage:image).resizable().scaledToFit()
+                            .frame(maxWidth:.infinity,maxHeight:.infinity)
+                            .background(.black,in:RoundedRectangle(cornerRadius:10))
+                            .accessibilityLabel(job.stageCaption)
+                        Text(job.stageCaption).font(.caption).foregroundStyle(.secondary)
+                    }.frame(maxWidth:300)
+                }
+                ScrollView {
+                    VStack(alignment:.leading,spacing:12) {
+                        ForEach(job.stages.indices, id: \.self) { i in
+                            Label(i == index ? job.progress?.title ?? job.stages[i].1 : job.stages[i].1,
+                                  systemImage:i < index ? "checkmark.circle.fill" : i == index ? "circle.inset.filled" : "circle")
+                                .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
+                        }
+                        if stage == "color" {
+                            Text("A new field may need a Gaia star catalogue download. Keep your internet connection active.")
+                        }
+                    }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8)
+                }.frame(minWidth:280,maxWidth:370)
+            }.frame(maxHeight:380)
             Text("Resume from the library. Darkroom checks completed steps before reusing them.").foregroundStyle(.secondary)
             cancelButton
-        }.frame(maxWidth:500).padding(20)
+        }.frame(maxWidth:700).padding(20)
     }
 
     func review(_ job: ImportJob, _ scan: Scan) -> some View {

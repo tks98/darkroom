@@ -2,6 +2,8 @@ use darkroom::{analysis, selective};
 use darkroom::import as session;
 #[path = "workspace/setup.rs"]
 mod setup;
+#[path = "workspace/stage_preview.rs"]
+mod stage_preview;
 // Private, single-request helper for the macOS workspace prototype.
 use darkroom::{config, experiment, pipeline};
 use std::io::{BufRead, Write};
@@ -12,6 +14,12 @@ const KEYS: &[&str] = &["mid", "black", "hdr", "sat", "chroma", "green", "sharpe
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let work = PathBuf::from(args.next().ok_or("missing work folder")?);
+    if work == std::path::Path::new("--stage-preview") {
+        let folder = PathBuf::from(args.next().ok_or("missing project")?);
+        let stage = args.next().ok_or("missing stage")?;
+        std::io::stdout().write_all(&stage_preview::render(&folder, stage.to_str().unwrap_or(""))?)?;
+        return Ok(());
+    }
     if work == std::path::Path::new("--controls") {
         println!("{}", serde_json::json!({"version":1, "controls":experiment::controls()}));
         return Ok(());

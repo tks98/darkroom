@@ -63,10 +63,8 @@ extension Library {
     }
 
     func launch(_ paths: [URL], discoverIn root: URL? = nil) {
-        if paths.count == 1 {
-            startImport(paths[0])
-        } else if !paths.isEmpty {
-            openProjects(paths)
+        if !paths.isEmpty {
+            openSelection(paths)
         } else if projects.interrupted?.isEmpty == false {
             // Let the user reconnect drives before resuming any expensive processing.
             return
@@ -218,7 +216,7 @@ struct ProjectBrowser: View {
                         Text("Open a project or drop an image or Seestar folder here.").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Open project…") { library.open() }.keyboardShortcut("o")
+                    Button("Open folder…") { library.open() }.keyboardShortcut("o")
                     Button { library.chooseExposures() } label: {
                         Label("Import…",systemImage:"plus")
                     }.buttonStyle(.borderedProminent).keyboardShortcut("i")

@@ -21,13 +21,15 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 16. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 17. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
 **Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
+
+Build 17 adds processing previews and recognises exposure folders from Open. Narrow canvases use a zoom menu to leave room for Versions.
 
 Build 16 checks for uneven background colour and uses stronger sky denoising on new automatic broadband galaxy imports, including supported linear Seestar stacks. It leaves saved recipes alone. Processing again can rerun colour calibration with stricter Gaia checks. Use a separate project to compare an older finish with a fresh import.
 
@@ -57,7 +59,7 @@ The first colour calibration for a field can take longer while Darkroom download
 
 ## Import a photograph in Alpha 10
 
-Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open project** for existing work. Only original Seestar S30 and S30 Pro light folders support adding nights.
+Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open folder** for existing work. Only original Seestar S30 and S30 Pro light folders support adding nights.
 
 | Input | What to choose |
 | --- | --- |
@@ -266,23 +268,23 @@ The exported 1,999 × 3,656 16-bit TIFF matched the project TIFF byte for byte.
 
 ## From exposures to a photograph
 
-1. Drag a Seestar S30 or S30 Pro folder onto the window or choose **Import** (⌘I). Use the original Light FITS files. You can include multiple targets and nested night folders. Choose one compatible group to process. Keep the exposures connected throughout processing.
+1. Drag a Seestar S30 or S30 Pro folder onto the window, choose **Import** (⌘I) or use **Open folder** (⌘O). All three recognise a finished project automatically. Use the original Light FITS files. You can include multiple targets and nested night folders. Choose one compatible group to process. Keep the exposures connected throughout processing.
 2. Review the camera, frame count and suggested look. The count excludes repeated links to one file and exact copies of Seestar lights identified by their FITS creator card. Matching filenames alone never exclude a light. Quality flags are advisory. The stacker decides which frames to use. Common catalogue names select a starting look. For an unknown subject the LP filter suggests Nebula and other filters suggest Galaxy. Use Cluster for a star field.
 3. Darkroom checks for a `darklibrary` inside the import root and exposure folders, their parents and grandparents, plus the last successful library on this Mac. It selects the closest temperature among compatible darks. A manually chosen folder takes precedence. Choose another library or skip dark calibration if needed. Check the temperature warning when the closest match differs by more than 5 °C. Star separation is optional and requires an already installed, runnable [StarNet](../docs/install.md#starnet). Without it the app keeps stars in the image.
-4. Choose **Process**. The default destination is a new project under Pictures/Darkroom. You can choose a different parent outside the raw and calibration folders. Allow disk space for intermediates and network access for missing models, colour calibration data and Gaia catalogue queries. Processing runs locally. The app shows the current step and elapsed time since you chose Process or Resume. The percentage tracks the current operation (exposures checked, rows combined or noise reduction tiles processed). It starts again for each operation. Steps without a measurable total show an activity bar. Use **Cancel** during inspection or **Stop and save progress** during processing. Escape also stops the current operation.
-5. When processing finishes, check how many frames made it into the image and the total exposure time. Choose **Looks** (⌘K) to see **Natural**, **Balanced**, **Dramatic**, **Soft glow** and **Vivid**. Hover over a card to preview your photo at reduced resolution. Click to apply or press ⌘1 through ⌘5. The full render runs after selection. Selecting a look replaces finish adjustments and keeps your crop. **Continue editing** opens the sliders. **Looks** returns to the choices.
-6. Choose **Crop** to adjust the frame. Pick an aspect ratio, move the size slider and drag the grid into position. **Reset** restores the full processed frame. **Apply crop** records one undoable edit. Reopen Crop to move or expand it.
+4. Choose **Process**. The default destination is a new project under Pictures/Darkroom. You can choose a different parent outside the raw and calibration folders. Allow disk space for intermediates and network access for missing models, colour calibration data and Gaia catalogue queries. Processing runs locally. The app shows the current step and elapsed time since you chose Process or Resume. The percentage tracks the current operation (exposures checked, rows combined or noise reduction tiles processed). It starts again for each operation. Steps without a measurable total show an activity bar. While stacking, the preview shows a single exposure from inspection. It then shows the latest available stage result. Darkroom brightens linear previews temporarily to reveal detail. The caption identifies the image shown, while the checklist shows the work in progress. Quick steps can pass without a preview. Use **Cancel** during inspection or **Stop and save progress** during processing. Escape also stops the current operation.
+5. When processing finishes, check how many frames made it into the image and the total exposure time. Choose **Looks** (⌘K) to see **Natural**, **Balanced**, **Dramatic**, **Soft glow** and **Vivid**. Moving the pointer highlights a card and leaves the canvas unchanged. Click to apply or press ⌘1 through ⌘5. The full render runs after selection. Selecting a look replaces finish adjustments and keeps your crop. **Continue editing** opens the sliders. **Looks** returns to the choices.
+6. Choose **Crop** to adjust the frame. The margin around the crop grid lets you see the entire outline. Reset selects every pixel. Pick an aspect ratio, move the size slider and drag the grid into position. **Reset** restores the full processed frame. **Apply crop** records one undoable edit. Reopen Crop to move or expand it.
 7. Choose **File → Export JPEG for Sharing** (⌘E) or **Export 16-bit TIFF** (⇧⌘E). The toolbar offers both formats. The save panel starts in **Pictures → Darkroom Exports** and adds a number if the suggested name is taken. If that folder is unavailable, choose another destination outside your raw data and projects. Darkroom refuses to overwrite files. Finder reveals the exported file. JPEGs are rebuilt from pixels. Keep TIFFs, FITS, logs and project settings private.
 
 The completion screen starts with the processed image. For M31 with the Galaxy recipe and separated stars, Natural keeps that image and Balanced uses a brighter, more colourful finish. For other targets Balanced keeps the processed image. Looks and framing are local edits and leave the saved TIFF alone.
 
 The project stores the processing recipe in `darkroom.toml`. Galaxy and Nebula start with GHS, highlight compression and colour noise reduction. M42 also uses stretch highlight protection and a stronger sky denoise. The broadband M42 recipe with separated stars uses the gallery contrast settings and keeps the full field. These are Mac import choices. Shipped CLI presets stay unchanged.
 
-Drop a finished project to reopen it or use **Open a processed session**. During development, pass a raw folder or one or more finished projects to `target/Darkroom.app/Contents/MacOS/Darkroom`.
+Drop a finished project to reopen it or use **Open folder**. During development, pass a raw folder or one or more finished projects to `target/Darkroom.app/Contents/MacOS/Darkroom`.
 
 ## Project library
 
-Choose **Library** (⌘L) to browse recent projects. On the first launch without a folder argument, Darkroom looks for finished projects directly under Pictures/Darkroom. Use **Open project** (⌘O) for projects elsewhere. You can select several folders together. The first opens in the editor and the others appear in Recents. The sidebar also lets you switch projects.
+Choose **Library** (⌘L) to browse recent projects. On the first launch without a folder argument, Darkroom looks for finished projects directly under Pictures/Darkroom. Use **Open folder** (⌘O) for projects elsewhere. You can select several folders together. The first opens in the editor and the others appear in Recents. The sidebar also lets you switch projects.
 
 Darkroom keeps up to 24 recent projects on this Mac. A card shows a small preview and the project folder name to distinguish different sessions on the same target. The preview updates after a full render. Use the card menu to reveal the folder in Finder or remove the entry from Recents. Removing an entry leaves the project, original exposures and edit history untouched.
 

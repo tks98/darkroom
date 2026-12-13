@@ -25,6 +25,22 @@ struct Engine {
         return data
     }
 
+    static func stagePreview(_ folder: URL, _ stage: String, _ handle: OperationHandle) throws -> Data {
+        let process = Process(), pipe = Pipe()
+        process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
+        process.arguments = ["--stage-preview", folder.path, stage]
+        process.qualityOfService = .utility
+        process.environment = ProcessInfo.processInfo.environment.merging(["RAYON_NUM_THREADS":"1"]) { _, new in new }
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        handle.attach(process)
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw CocoaError(.fileReadCorruptFile) }
+        return data
+    }
+
     static func jpeg(_ tiff: Data) throws -> Data {
         try inspectPixels(tiff, analyze:false)
     }
@@ -142,7 +158,6 @@ final class Library: ObservableObject {
     @Published var setup: SetupState?
     var afterSetup: (() -> Void)?
     var setupPreferences = UserDefaults.standard
-    @Published var hoveringLook: Look?
     @Published var comparingStacks = false
     @Published var exploring = false
     var curves = false
@@ -175,6 +190,7 @@ final class Library: ObservableObject {
     let previewQueue = DispatchQueue(label:"Darkroom.preview", qos:.userInitiated)
     var pending: DispatchWorkItem?
     var previewHandle: OperationHandle?
+    var stagePreviewHandle: OperationHandle?
     var importing: OperationHandle?
     let live = LivePreview()
     @Published var liveEnabled = !UserDefaults.standard.bool(forKey:"disableLiveDrafts") {
@@ -220,8 +236,19 @@ final class Library: ObservableObject {
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
-        panel.message = "Choose processed darkroom work folders containing final.tif."
-        if panel.runModal() == .OK { openProjects(panel.urls) }
+        panel.message = "Choose a Seestar folder or an existing Darkroom project. You can open several finished projects together."
+        if panel.runModal() == .OK { openSelection(panel.urls) }
+    }
+
+    func openSelection(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        if urls.count == 1 {
+            startImport(urls[0])
+        } else if urls.allSatisfy({ FileManager.default.fileExists(atPath:$0.appendingPathComponent("final.tif").path) }) {
+            openProjects(urls)
+        } else {
+            error = "Choose one exposure folder at a time, or select the parent folder to scan multiple nights."
+        }
     }
     var canExport: Bool {
         canFrame && !exploring && !selecting && !comparingStacks && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil

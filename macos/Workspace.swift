@@ -127,7 +127,7 @@ struct Workspace: View {
 
     var editor: some View {
         VStack(spacing: 0) {
-            HStack(spacing: 18) {
+            HStack(spacing: 12) {
                 if library.current != nil && library.job == nil && !library.showingLooks {
                     Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle recent projects").keyboardShortcut("s",modifiers:[.command,.option])
                 }
@@ -220,7 +220,7 @@ struct Workspace: View {
                             }.foregroundStyle(secondary).padding(10)
                         }
                         Divider()
-                        Button { library.open() } label: { Label("Open work folder…",systemImage:"folder.badge.plus") }
+                        Button { library.open() } label: { Label("Open folder…",systemImage:"folder.badge.plus") }
                             .buttonStyle(.plain).padding(10).keyboardShortcut("o")
                     }.padding(.horizontal,10).padding(.top,18).padding(.bottom,6).frame(width:222)
                     Divider()
@@ -229,49 +229,58 @@ struct Workspace: View {
                     if let full = library.cropImage {
                         CropEditor(library:library, image:full, settings:item.values)
                     } else {
-                        let peek = library.before == nil && library.canFrame ? library.hoveringLook.flatMap { library.thumbnails[$0] } : nil
                         VStack(spacing:0) {
-                            HStack {
-                                Text(item.title).font(.headline).lineLimit(1)
-                                let draft = library.draft != nil
-                                Text(peek != nil ? "Preview" : draft ? "Live draft" : library.before != nil ? "Before / After" : item.preview == nil ? "Processed" : "Edited")
-                                    .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
-                                    .padding(.horizontal,8).padding(.vertical,3)
-                                    .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
-                                    .help(peek != nil ? "Preset preview" : draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
-                                Spacer()
-                                if item.info.nativeProject == true {
-                                    Menu {
-                                        Button("Add observations…") { library.addObservations() }
-                                        Button("Compare nights…") { library.comparingStacks = true }
-                                            .disabled(library.relatedStacks.isEmpty)
-                                    } label: { Label("Nights",systemImage:"moon.stars") }
-                                    .fixedSize().disabled(!library.canExport)
-                                }
-                                Button { library.exploring = true } label: {
-                                    Image(systemName:"sparkles").accessibilityLabel("Explore the sky")
-                                }.disabled(!library.canExport).help("Explore the sky (⇧⌘X)")
-                                VersionPicker(library:library,compact:sidebar && !library.showingLooks)
-                                    .frame(width:sidebar && !library.showingLooks ? 48 : 112,height:24)
-                                    .help("Save or restore versions")
-                                Picker("Zoom", selection:Binding(get:{ position.zoom },set:{ position = CanvasPosition(zoom:$0) })) {
-                                    Text("Fit").tag(0.0)
-                                    Text("Fill").tag(-1.0)
-                                    Text("100%").tag(1.0)
-                                    Text("200%").tag(2.0)
-                                    if ![0.0,-1.0,1.0,2.0].contains(position.zoom) {
-                                        Text(String(format:"%.0f%%",position.zoom*100)).tag(position.zoom)
+                            GeometryReader { bounds in
+                                let compact = bounds.size.width < 740
+                                HStack(spacing:8) {
+                                    if bounds.size.width >= 510 { Text(item.title).font(.headline).lineLimit(1).truncationMode(.middle) }
+                                    let draft = library.draft != nil
+                                    Text(draft ? "Live draft" : library.before != nil ? "Before / After" : item.preview == nil ? "Processed" : "Edited")
+                                        .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
+                                        .padding(.horizontal,8).padding(.vertical,3)
+                                        .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
+                                        .help(draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
+                                    Spacer()
+                                    if item.info.nativeProject == true {
+                                        Menu {
+                                            Button("Add observations…") { library.addObservations() }
+                                            Button("Compare nights…") { library.comparingStacks = true }
+                                                .disabled(library.relatedStacks.isEmpty)
+                                        } label: {
+                                            if compact { Image(systemName:"moon.stars").accessibilityLabel("Nights") }
+                                            else { Label("Nights",systemImage:"moon.stars") }
+                                        }
+                                        .fixedSize().disabled(!library.canExport)
                                     }
-                                }.pickerStyle(.segmented).labelsHidden().frame(width:200)
-                            }.padding(.horizontal,12).frame(height:46)
+                                    Button { library.exploring = true } label: {
+                                        Image(systemName:"sparkles").accessibilityLabel("Explore the sky")
+                                    }.disabled(!library.canExport).help("Explore the sky (⇧⌘X)")
+                                    VersionPicker(library:library,compact:compact)
+                                        .frame(width:compact ? 54 : 124,height:24)
+                                        .help("Save or restore versions")
+                                    let zoom = Picker("Zoom", selection:Binding(get:{ position.zoom },set:{ position = CanvasPosition(zoom:$0) })) {
+                                        Text("Fit").tag(0.0)
+                                        Text("Fill").tag(-1.0)
+                                        Text("100%").tag(1.0)
+                                        Text("200%").tag(2.0)
+                                        if ![0.0,-1.0,1.0,2.0].contains(position.zoom) {
+                                            Text(String(format:"%.0f%%",position.zoom*100)).tag(position.zoom)
+                                        }
+                                    }.labelsHidden()
+                                    if compact {
+                                        zoom.pickerStyle(.menu).frame(width:94)
+                                    } else {
+                                        zoom.pickerStyle(.segmented).fixedSize()
+                                    }
+                                }.padding(.horizontal,12).frame(width:bounds.size.width,height:46)
+                            }.frame(height:46)
                             .onChange(of:item.id) { _,_ in position = CanvasPosition() }
-                            FrameView(image:peek ?? library.draft ?? image,before:library.before,split:$library.split,position:$position).id(item.id).background(Color(white:0.035))
+                            FrameView(image:library.draft ?? image,before:library.before,split:$library.split,position:$position).id(item.id).background(Color(white:0.035))
                             HStack {
                                 Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
                                 if let integration = item.integration { Text("·   " + integration) }
                                 Spacer()
-                                if peek != nil { Text("Preview only  ·  Click to apply") }
-                                else if library.previewing {
+                                if library.previewing {
                                     ProgressView().controlSize(.small)
                                     Text(library.draft == nil ? "Updating preview…" : "Rendering full detail…")
                                     Button("Cancel") { library.stopPreview() }

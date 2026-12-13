@@ -336,3 +336,9 @@ On the development Mac, an alternating Alpha 14 and Beta 1 comparison used finis
 | M110 | 270 ms | 451 ms | 62 ms |
 
 All 40 TIFF comparisons matched byte for byte, including a change to Finish saturation and a return to the previous settings. A first automatic mask or a change to Finish still costs more than moving a curve on a cached frame. On M81, the first request requiring automatic masks took 192 ms.
+
+### Beta 1 processing previews
+
+On macOS the processing page reuses a selected exposure thumbnail during stacking. A separate utility-priority helper samples completed RGB FITS products at stage transitions. It reads one row per output row per channel, averages horizontal bins and applies a temporary linked stretch to linear data. The longest side is at most 512 pixels. The helper uses one Rayon worker and returns a JPEG through a pipe. It writes no preview files. Newer previews supersede unfinished ones, and the pipeline never waits for them.
+
+On an M1 Max with the 1,499 × 3,492 M42 sample, standalone helper invocations took 0.56 seconds for the first launch and about 0.10 seconds each thereafter, with 10–12 MB peak resident memory per process. An instrumented Mac workspace run with 36 lights showed the first exposure, stack, background correction, colour calibration, denoise and stretch in 13.6 seconds overall. The final TIFF matched build 16 byte for byte. This measures one run, not the difference in processing time with previews disabled.
