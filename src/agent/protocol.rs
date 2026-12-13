@@ -22,7 +22,7 @@ fn tools(session: &Router) -> Vec<Value> {
     };
     let mut list=vec![
         tool("darkroom_project","Snapshot revision, visible dimensions and current controls. No paths or headers.",json!({}),vec![]),
-        tool("darkroom_analyze","Measure the full visible photograph. Values are fractions. Upper is p99 luminance, clipped counts any saturated channel, scatter estimates dark colour variation.",json!({"settings":settings}),vec![]),
+        tool("darkroom_analyze","Measure the visible photograph. Returns native inspection regions and optional treatment settings for untouched controls. Metrics are fractions. Upper is p99 luminance, clipped counts any saturated channel, scatter estimates dark colour variation.",json!({"settings":settings}),vec![]),
     ];
     let mut batch = json!({"variants":{"type":"array","items":settings,"minItems":1,"maxItems":3}});
     if !session.metrics_only {

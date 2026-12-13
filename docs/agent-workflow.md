@@ -1,4 +1,4 @@
-# Agent workflow · Alpha 10
+# Agent workflow · Alpha 11
 
 ## Process a new project
 
@@ -20,6 +20,23 @@ Each command authorizes one project, including writing the processed files. Only
 
 
 Use the shared library for ongoing work or a standalone snapshot for a single edit. In both modes, the Rust engine measures the image and renders selective adjustments. An agent can propose a version. You choose whether to keep it. These tools cannot run the raw processing pipeline or change the active edit.
+
+## Guided finishing
+
+Call `darkroom_analyze` on the current edit. In `renders[0]`, read `metrics`,
+`regions` and `treatments`. Each entry in treatments is a separate absolute
+setting for an untouched selective control. An empty object is a valid
+result. For example, try `{"subjectLight":0.18}` as one variant if offered.
+Halve the value for a gentler trial. Do not apply all recommendations together
+without comparing them. The Mac guide also offers global controls outside
+the selective editing API.
+
+Use the original region arrays as `crop` in subsequent preview calls. Each
+array is [left, top, width, height] relative to the visible crop. Highlights,
+Detail, Sky and the four corners are always available. Stars requires a
+compact peak. These are sample locations, not object identifications.
+Compare colour and texture at the same scale and check clipping. Measurements
+and region coordinates remain available in metrics-only mode.
 
 ## Share selected projects on Mac
 
@@ -64,7 +81,7 @@ The server has no network listener. Returned pixels can still go to the agent pr
 | Tool | Arguments and result |
 | --- | --- |
 | `darkroom_project` | No arguments. Returns snapshot revision, visible dimensions, controls and permissions |
-| `darkroom_analyze` | Optional `settings`. Returns sampled measurements without images |
+| `darkroom_analyze` | Optional `settings`. Returns measurements, reference regions and suggested selective settings without images |
 | `darkroom_preview` | Optional `settings`, `size` (64–1536, default 1024), `crop` and `mask` (subject, stars or background) |
 | `darkroom_experiment` | One to three `variants` of absolute settings. Returns current first, then each independent variant. Optional common `size` (64–768, default 640) and `crop` |
 | `darkroom_propose` | Available with `--proposal`. Supply `revision`, a short `name` and `settings`. Creates one JSON candidate |
@@ -122,3 +139,22 @@ On Apple silicon, the MCP client processed 36 real lights each from multi-night 
 Separate imports covered full-size M81 and M110 Seestar RGB FITS stacks through background extraction, Gaia colour calibration, denoising and stretch. A stretched M31 TIFF survived display import byte for byte. A multi-night M42 stack went through stretch and finish only.
 
 In a Sonoma VM, the local disk image passed its checksum and signature checks. The app opened M42 FITS and a small M31 JPEG. The native M42 export matched the VM project exactly. Comparing the same FITS input through the packaged helper on the host, 9 of 15,576,480 colour samples differed by at most 2 out of 65,535. The cause is unconfirmed. The bundled MCP server also processed the JPEG and exported an identical copy of its final TIFF.
+
+## Alpha 11 validation
+
+The Mac helper and MCP client agreed on region coordinates and suggestions
+for five inputs. Eleven selective trials matched the helper’s sampled
+measurements within 0.0000001. M31 and M42 used the 36-light samples above.
+The other inputs were the M81 and M110 RGB stacks and a full multi-night
+M42 stack processed with stretch and finish.
+
+| Preview | Observed change |
+| --- | --- |
+| Subject light +0.18 on M31 and M42 samples | 99th percentile luminance rose by 1.73 and 2.48 percentage points with no increase in sampled clipping |
+| Sky colour −0.22 on M81 and M110 | Dark colour variation fell by 1.58 and 0.71 percentage points |
+| Colour smoothing 0.55 on M110 | Dark colour variation fell by 1.41 percentage points. Sampled clipping rose by 0.0035 percentage points |
+| Highlight compression 0.30 on the full M42 stack | Sampled clipping fell from 0.073% to 0%. The core looked cooler in the preview |
+
+The Sonoma VM ran the packaged app on a small M31 JPEG and the full M42
+stack. Checks included matched inspection, switching treatments, cancellation,
+applying a selective edit and undoing it.

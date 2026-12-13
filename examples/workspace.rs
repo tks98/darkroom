@@ -29,7 +29,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let directory = PathBuf::from(args.next().ok_or("missing scratch folder")?);
         let image = darkroom::image_io::read_tiff_rgb(&directory.join("input.tif"))?;
         if work == std::path::Path::new("--analyze") {
-            let report = serde_json::to_vec(&analysis::measure(&image))?;
+            let report = serde_json::to_vec(&analysis::guide(&image))?;
             std::fs::write(directory.join("analysis.json"), report)?;
             return Ok(());
         }

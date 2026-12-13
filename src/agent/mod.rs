@@ -234,7 +234,13 @@ impl Session {
                     }
                     let frame = self.edit.render(&patch, mask)?;
                     let mut row = json!({"settings":self.edit.settings(&patch)?});
-                    if mask.is_none() {
+                    if name == "darkroom_analyze" {
+                        let mut report = analysis::guide(&frame);
+                        report.treatments.retain(|key, _| row["settings"][*key].as_f64() == Some(0.));
+                        row["treatments"] = json!(report.treatments);
+                        row["regions"] = json!(report.regions);
+                        row["metrics"] = json!(report.metrics);
+                    } else if mask.is_none() {
                         row["metrics"] = json!(analysis::measure(&frame))
                     }
                     if name != "darkroom_analyze" && !self.metrics_only {

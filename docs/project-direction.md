@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Alpha 10, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Alpha 11, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -60,7 +60,9 @@ Accept original observations, supported linear stacked FITS from Seestar or othe
 
 ### Alpha 11 · Guided finishing and visual experiments
 
-Combine analysis and masks. Suggest a few explainable edits for faint detail, bright cores, sky colour, star prominence, gradients, framing, clipping or oversharpening. Offer before/after, one-step undo and no change when evidence is weak. Add automatic inspection sheets for subject, highlights, dust lanes, faint structure, stars, background and corners. Keep coordinates and display mappings fixed between variants. Bring the agent comparison workflow into the UI.
+[Guided finishing](../macos/README.md#guided-finishing-in-alpha-11) compares the current edit with one reversible treatment at a time. Shared Rust measurements drive regional suggestions and fixed inspection locations for the app and agents. The Mac app also offers global adjustments, synchronized views, a matched inspection sheet, a clipping warning and one-step undo. It leaves the edit alone when there is no clear suggestion.
+
+**Follow-up** — Evaluate automatic gradient, framing and oversharpening advice. The current detail tile uses local contrast. Recognising dust lanes or faint structure specifically needs more evidence. Assess core colour alongside clipping on bright nebulae.
 
 ### Alpha 12 · Detail and restoration
 

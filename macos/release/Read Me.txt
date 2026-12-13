@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 10
+Darkroom for Mac · Alpha 11
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -36,8 +36,9 @@ Check screenshots for local paths or observing details before sharing.
 This build is based on darkroom, licensed under GPL-3.0-or-later.
 The licence is in the application bundle under Contents/Resources.
 
-Choose Analyze (Command-J) to inspect the current edit on this Mac.
-Drag the divider to compare, or press B to see the full preview. Choose
+Choose Guide (Command-J) to compare a treatment with your current edit.
+Try Gentle or Standard. Use 1–4 to check highlights, detail, stars and
+sky at 100%. Press F to fit or B to switch comparison views. Choose
 Cancel to discard it or Apply to keep it. Command-Z undoes the change.
 
 Try a folder containing several nights or targets. Choose a compatible

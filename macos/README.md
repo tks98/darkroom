@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 10
+## Local Alpha 11
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 10. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 11. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -302,13 +302,30 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 
 This is a local development app. Developer ID distribution, notarization, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.
 
-## Analyze an edit in Alpha 5
+## Guided finishing in Alpha 11
 
-Choose **Analyze** (⌘J) after rendering finishes. Darkroom samples the current
-TIFF, including the crop and applied edits, on this Mac. No extra model or
-network connection is needed. The first suggestion renders automatically.
-Choose another to preview it from the same starting point. Drag the divider
-to compare, press B to toggle the split, or select 100% to inspect detail.
+Choose **Guide** (⌘J) after rendering finishes. Darkroom measures the visible
+edit at full resolution, including your crop. Everything runs locally. No
+additional model or connection is needed. If nothing stands out, you can
+simply keep your edit.
+
+1. Compare the current edit with the first suggested treatment. Use the menu
+   or press **N** for another treatment. Each starts from your current edit.
+   **Gentle** moves halfway towards the suggested setting. **Standard** uses
+   the full suggestion. Existing regional adjustments are respected.
+2. Press **B** to cycle through side by side, split, preview and Inspect.
+   In side by side, zoom or pan either image to move both. In split, drag
+   the divider. Inspect shows four pairs of matched crops. The first image
+   of each pair is the current edit. If no compact star is detected, the
+   top left corner replaces the star sample.
+3. Click a pair or press **1** for highlights, **2** for high contrast,
+   **3** for stars when available, or **4** for quiet sky. These jump to
+   100% using the same location in both images. Check the corners for
+   gradients and press **F** to fit. Small images may repeat regions.
+4. Compare the sampled measurements. Watch for clipping, a shift in core
+   colour, lost faint gas or halos. A lower number alone does not establish
+   a better image. The guide can compress highlights, smooth colour noise,
+   lift midtones or selectively adjust the subject, stars or background.
 
 **Cancel** discards the preview. **Apply** keeps the rendered pixels and adds
 one undo step. Use ⌘Z to undo or save a version to revisit it later. A preview

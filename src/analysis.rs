@@ -80,3 +80,120 @@ fn separates_large_highlights_from_stars() {
     assert!(measure(&image).bright > 0.2);
     assert!(measure(&RgbImage::new(1, 1, vec![0.; 3])).scatter.is_none());
 }
+
+/// Locations are in the visible reference, after any user crop. Keep them
+/// fixed when measuring or viewing another treatment.
+#[derive(Serialize)]
+pub struct Guide {
+    #[serde(flatten)]
+    pub(crate) metrics: Analysis,
+    pub(crate) regions: std::collections::BTreeMap<&'static str, [usize; 4]>,
+    // Absolute selective settings, offered only on untouched controls.
+    pub(crate) treatments: std::collections::BTreeMap<&'static str, f64>,
+}
+
+pub fn guide(image: &RgbImage) -> Guide {
+    use std::collections::BTreeMap;
+    let metrics = measure(image);
+    let [bright, detail, sky] = crate::inspection::Inspection::locate(image).regions;
+    let (w, h, side) = (image.width, image.height, bright[2]);
+    let mut regions = BTreeMap::from([
+        ("Highlights", bright),
+        ("Detail", detail),
+        ("Sky", sky),
+        ("Top left", [0, 0, side, side]),
+        ("Top right", [w - side, 0, side, side]),
+        ("Bottom left", [0, h - side, side, side]),
+        ("Bottom right", [w - side, h - side, side, side]),
+    ]);
+    let mut treatments = BTreeMap::new();
+    let luma = |x: usize, y: usize| {
+        let p = &image.data[3 * (y * w + x)..];
+        0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
+    };
+    // Look for a compact peak with a lit neighbour, rejecting isolated hot
+    // pixels and broad cores. Count occupied samples, not individual stars.
+    let mut best = 0.;
+    let mut peaks = 0;
+    let step = ((w * h) as f64 / 1_000_000.).sqrt().ceil().max(1.) as usize;
+    for y in (5..h.saturating_sub(5)).step_by(step) {
+        for x in (5..w.saturating_sub(5)).step_by(step) {
+            let center = luma(x, y);
+            if center < 0.55 {
+                continue;
+            }
+            let surround = luma(x - 5, y)
+                .max(luma(x + 5, y))
+                .max(luma(x, y - 5))
+                .max(luma(x, y + 5));
+            let contrast = center - surround;
+            if contrast < 0.3
+                || luma(x - 1, y)
+                    .max(luma(x + 1, y))
+                    .max(luma(x, y - 1))
+                    .max(luma(x, y + 1))
+                    < surround + 0.12
+            {
+                continue;
+            }
+            peaks += 1;
+            if contrast > best {
+                best = contrast;
+                regions.insert(
+                    "Stars",
+                    [
+                        x.saturating_sub(side / 2).min(w - side),
+                        y.saturating_sub(side / 2).min(h - side),
+                        side,
+                        side,
+                    ],
+                );
+            }
+        }
+    }
+    if metrics.upper > metrics.median + 0.05 {
+        if metrics.scatter.is_some_and(|s| s < 0.015)
+            && metrics.median < 0.18
+            && metrics.upper < 0.7
+            && metrics.clipped < 0.0005
+            && metrics.bright < 0.001
+        {
+            treatments.insert("subjectLight", 0.18);
+        }
+        if metrics.scatter.is_some_and(|s| s >= 0.004) {
+            treatments.insert("skyColor", -0.22);
+        }
+        if peaks >= 16.max(w * h / (step * step * 2000)) {
+            treatments.insert("starsLight", -0.18);
+        }
+    }
+    Guide {
+        metrics,
+        regions,
+        treatments,
+    }
+}
+
+#[test]
+fn guidance_is_bounded_and_ignores_flat_fields_and_hot_pixels() {
+    for (w, h) in [(1, 1), (8, 64), (400, 300)] {
+        let mut frame = RgbImage::new(w, h, vec![0.1; w * h * 3]);
+        assert!(guide(&frame).treatments.is_empty());
+        frame.data[..3].fill(1.);
+        let g = guide(&frame);
+        assert!(!g.regions.contains_key("Stars"));
+        for [x, y, a, b] in g.regions.values() {
+            assert!(x + a <= w && y + b <= h);
+        }
+    }
+    let mut frame = RgbImage::new(300, 300, vec![0.1; 300 * 300 * 3]);
+    for y in (10..290).step_by(12) {
+        for x in (10..290).step_by(12) {
+            let i = 3 * (y * 300 + x);
+            frame.data[i..i + 6].fill(0.8);
+        }
+    }
+    let g = guide(&frame);
+    assert!(g.regions.contains_key("Stars"));
+    assert!(g.treatments.contains_key("starsLight"));
+}

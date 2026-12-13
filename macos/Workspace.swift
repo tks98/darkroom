@@ -146,8 +146,8 @@ struct Workspace: View {
                 }
                 if let item = library.current, library.job == nil {
                     Button { library.analyzing = true } label: {
-                        Label("Analyze", systemImage:"wand.and.stars")
-                    }.disabled(!library.canExport).help("Analyze this edit locally (⌘J)")
+                        Label("Guide", systemImage:"wand.and.stars")
+                    }.disabled(!library.canExport).help("Guided finishing (⌘J)")
                     Button { library.showingLooks ? library.closeLooks() : library.openLooks() } label: {
                         Label(library.showingLooks ? "Edit" : "Looks", systemImage:"photo.on.rectangle")
                     }

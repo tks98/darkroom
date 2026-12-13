@@ -102,6 +102,12 @@ fn compare_recover_and_restrict_images() {
         .map(|v| v["metrics"]["median"].as_f64().unwrap())
         .collect();
     assert!(medians[1] > medians[0] && medians[0] > medians[2]);
+    let analysis = f.rpc(&["--metrics-only"], &[json!({"name":"darkroom_analyze"})]);
+    let guide = &analysis[1]["result"]["structuredContent"]["renders"][0];
+    assert_eq!(guide["regions"]["Highlights"], json!([0, 2, 35, 35]));
+    assert_eq!(guide["treatments"], json!({}));
+    assert!(guide["metrics"]["median"].is_number());
+    assert!(!analysis[1].to_string().contains("image/jpeg"));
     let restricted = f.rpc(
         &["--metrics-only"],
         &[

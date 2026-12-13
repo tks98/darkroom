@@ -424,6 +424,16 @@ let advice = Analysis(median:0.12,upper:0.84,bright:0.012,clipped:0.003,scatter:
 let suggestions = advice.suggestions(for:session.initial)
 precondition(suggestions.map(\.id) == ["hdr","chroma"])
 precondition(Analysis(median:0,upper:0,bright:0,clipped:0,scatter:nil).suggestions(for:session.initial).isEmpty)
+precondition(measurement.regions["Highlights"] == [0,0,96,96])
+var guided = Analysis(median:0.12,upper:0.52,bright:0,clipped:0,scatter:0.006,
+                      regions:["Detail":[40,100,256,256]],treatments:["subjectLight":0.18])
+let zoomed = guided.position("Detail",size:CGSize(width:600,height:800),scale:2)
+precondition(zoomed.zoom == 1 && zoomed.offset == CGSize(width:66,height:86))
+let starting = session.initial.merging(["cropX":10,"skyLight":0.3]) { _,new in new }
+let lift = guided.suggestions(for:starting).first { $0.id == "subjectLight" }!
+let gentle = lift.settings(from:starting,gentle:true)
+precondition(gentle["subjectLight"] == 0.09 && gentle["cropX"] == 10 && gentle["skyLight"] == 0.3)
+precondition(!guided.suggestions(for:gentle).contains { $0.id == "subjectLight" })
 let testLibrary = Library()
 testLibrary.current = session
 let proposed = session.initial.merging(["hdr":0.3]) { _, new in new }
@@ -432,6 +442,8 @@ precondition(testLibrary.current?.preview == nil && testLibrary.current?.values 
 testLibrary.acceptPreview(provisional,settings:proposed,source:session)
 precondition(testLibrary.current?.preview == provisional && !testLibrary.previewing)
 precondition(testLibrary.current?.history.index == 1)
+testLibrary.acceptPreview(original,settings:gentle,source:session)
+precondition(testLibrary.current?.preview == provisional && testLibrary.current?.values == proposed)
 testLibrary.step(-1)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
 

@@ -116,7 +116,7 @@ commands.add("View", [
 ])
 menu.items.last?.submenu?.items.last?.keyEquivalentModifierMask = [.command,.control]
 commands.add("Looks", [("Selective Edits…",#selector(WorkspaceCommands.selective),"m",true),
-                      ("Analyze Image…",#selector(WorkspaceCommands.analyze),"j",false),
+                      ("Guided Finishing…",#selector(WorkspaceCommands.analyze),"j",false),
                        ("Show or Hide Presets",#selector(WorkspaceCommands.looks),"k",false)])
 if let presets = menu.items.last?.submenu {
     presets.addItem(.separator())
