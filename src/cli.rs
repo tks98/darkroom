@@ -34,6 +34,8 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
+    #[command(hide = true)]
+    ImportWorker,
     /// Run a single JSON tool call from stdin against a private editing snapshot
     Agent(crate::agent::Options),
     /// Serve a single editing snapshot over MCP stdio
@@ -494,6 +496,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Doctor { .. } => unreachable!(),
         Cmd::Agent(options) => crate::agent::run(options, false),
+        Cmd::ImportWorker => crate::import::execute().map_err(|e| StageError::new(e.to_string())),
         Cmd::Mcp(options) => crate::agent::run(options, true),
         Cmd::Init {
             work, subs, dark, dark_library, no_dark, bias, flats, camera, look, name, force,

@@ -5,6 +5,8 @@ description: Process deep-sky astrophotography sub-frames into a finished image 
 
 # darkroom: sub-frames to finished deep-sky image
 
+For an MCP source grant, follow the [processing workflow](../docs/agent-workflow.md#process-a-new-project). Inspect first, use the returned digest, confirm ambiguous linearity and poll to completion. Compare matched previews before exporting. Never substitute a different source or overwrite an original.
+
 For a Mac shared project or agent snapshot, use the [agent workflow](../docs/agent-workflow.md) instead of running the pipeline. For library access, list approved projects first and pass the chosen project ID. Check the revision and permissions, compare matched inspection sheets with `inspect: true`, and inspect highlights and star halos at native scale. Only propose a version when requested. Respect measurements-only sessions and keep the uncropped base private.
 
 darkroom is a command-line pipeline. Each stage reads the file of the previous

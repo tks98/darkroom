@@ -8,6 +8,9 @@ struct Scan: Codable {
     let dark: String?
     let darkDelta: Double?
     let starNet: Bool
+    var imageFormat: String?
+    var width, height: Int?
+    var displayOnly, calibrate: Bool?
     var group: String?
     var priorCount, otherLights: Int?
     var priorLook, priorMode: String?
@@ -21,7 +24,7 @@ struct ImportRequest: Codable {
     let subs: String
     var remembered, library, work, digest, look: String?
     var separate, skip_dark, resume: Bool?
-    var recovery_id: String?
+    var recovery_id, image_mode: String?
     var group, mode, parent: String?
     var excluded: [Int]?
 }
@@ -99,6 +102,12 @@ struct ImportJob {
         var steps = [("stack","Aligning and combining exposures"), ("bge","Removing sky gradients"),
                      ("color","Calibrating colour with Gaia stars"), ("denoise","Reducing noise"),
                      ("stretch","Revealing faint detail")]
+        if let mode = request.image_mode {
+            steps.removeAll { key, _ in
+                mode == "display" || key == "stack" || (mode == "stretch" && key != "stretch") ||
+                    (key == "color" && scan?.calibrate != true)
+            }
+        }
         if separate && look != "cluster" { steps.append(("starnet","Separating stars")) }
         return steps + [("finish","Finishing the image")]
     }
@@ -112,7 +121,7 @@ extension Engine {
         let decoder = JSONDecoder()
         if let catalog = try? decoder.decode(ExposureCatalog.self,from:data) { return .catalog(catalog) }
         let scan = try decoder.decode(Scan.self,from:data)
-        guard scan.frames?.count == scan.count, scan.previews?.count == scan.count else {
+        guard scan.imageFormat != nil || (scan.frames?.count == scan.count && scan.previews?.count == scan.count) else {
             throw CocoaError(.fileReadCorruptFile)
         }
         return .ready(scan)
@@ -182,7 +191,12 @@ extension Library {
     }
 
     func chooseExposures() {
-        if let url = chooseFolder("Choose a Seestar folder containing one or more targets.") { startImport(url) }
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.message = "Choose a Seestar folder or a FITS, TIFF, PNG or JPEG image."
+        panel.prompt = "Import"
+        if panel.runModal() == .OK, let url = panel.url { startImport(url) }
     }
 
     func drop(_ urls: [URL]) -> Bool {
@@ -194,10 +208,6 @@ extension Library {
 
     func startImport(_ url: URL) {
         guard !busy else { return }
-        guard (try? url.resourceValues(forKeys:[.isDirectoryKey]).isDirectory) == true else {
-            error = "Choose a folder of exposures, not a single file."
-            return
-        }
         let folder = url.resolvingSymlinksInPath()
         let fm = FileManager.default
         if fm.fileExists(atPath: folder.appendingPathComponent("final.tif").path) &&
@@ -386,6 +396,8 @@ struct ImportView: View {
                 } else if let scan = job.scan {
                     if let stage = job.stage {
                         processing(job, scan, stage)
+                    } else if let format = scan.imageFormat {
+                        imageReview(scan, format)
                     } else {
                         review(job, scan)
                     }
@@ -402,14 +414,14 @@ struct ImportView: View {
                         .foregroundStyle(Color(red:0.47,green:0.77,blue:1))
                         .frame(width:88,height:88).background(.blue.opacity(0.12),in:Circle())
                     VStack(spacing:10) {
-                        Text("Drop a Seestar folder here").font(.largeTitle.bold())
-                        Text("Choose a target or a collection of nights. Darkroom groups compatible Light files and checks their quality.")
+                        Text("Drop an image or folder here").font(.largeTitle.bold())
+                        Text("Start with Seestar exposures, an RGB stack or a photograph you want to edit.")
                             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:370)
                     }
                     Button { library.chooseExposures() } label: {
-                        Label("Choose exposures…",systemImage:"folder").frame(minWidth:170)
+                        Label("Import…",systemImage:"folder").frame(minWidth:170)
                     }.controlSize(.large).buttonStyle(.borderedProminent).keyboardShortcut("i")
-                    Text("Seestar S30 and S30 Pro").font(.caption).foregroundStyle(.secondary)
+                    Text("Seestar S30 / S30 Pro   ·   FITS   ·   TIFF   ·   PNG   ·   JPEG").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,45).frame(width:540)
                     .background(.blue.opacity(0.035),in:RoundedRectangle(cornerRadius:22))
                     .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.blue.opacity(0.45),
@@ -419,6 +431,36 @@ struct ImportView: View {
                 }.buttonStyle(.plain).foregroundStyle(.blue).keyboardShortcut("o")
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
+    }
+
+    func imageReview(_ scan: Scan, _ format: String) -> some View {
+        VStack(alignment:.leading, spacing:16) {
+            Label(scan.target, systemImage:"photo").font(.title.bold()).lineLimit(1)
+            Text("\(format)  ·  \(scan.width ?? 0) × \(scan.height ?? 0)  ·  New project").foregroundStyle(.secondary)
+            Divider()
+            if scan.displayOnly != true {
+                Text("How has this image been processed?").font(.headline)
+                if min(scan.width ?? 0, scan.height ?? 0) >= 256 {
+                    Button("1   Process a linear stack") { beginImage("linear") }.keyboardShortcut("1",modifiers:[])
+                    Text(scan.calibrate == true ? "Remove gradients, calibrate colour with Gaia, denoise and stretch." :
+                         "Remove gradients, keep the existing colour balance, denoise and stretch.")
+                        .foregroundStyle(.secondary)
+                }
+                Button("2   Stretch only") { beginImage("stretch") }.keyboardShortcut("2",modifiers:[])
+                Text("For a dark, linear image you’ve already cleaned and calibrated.").foregroundStyle(.secondary)
+                Button("3   Edit an already stretched image") { beginImage("display") }.keyboardShortcut("3",modifiers:[])
+                Text("Choose this if the photograph already looks bright and detailed.").foregroundStyle(.secondary)
+            } else {
+                Text("Edit this photograph without stretching it again. Your original stays unchanged.")
+                Button("Open in editor") { beginImage("display") }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }
+            Button("Cancel") { library.job = nil }.keyboardShortcut(.cancelAction)
+        }.padding(24).frame(width:510).background(.quaternary,in:RoundedRectangle(cornerRadius:16))
+    }
+
+    func beginImage(_ mode: String) {
+        library.job?.request.image_mode = mode
+        library.process()
     }
 
     var cancelButton: some View {

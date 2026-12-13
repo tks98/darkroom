@@ -38,6 +38,16 @@ fn tools(session: &Router) -> Vec<Value> {
     if session.proposals {
         list.push(tool("darkroom_propose","Write one new candidate for human review at the configured destination. Leaves the active version unchanged.",json!({"revision":{"type":"string"},"name":{"type":"string","minLength":1,"maxLength":80},"settings":settings}),vec!["revision","name","settings"]));
     }
+    if session.processing.is_some() {
+        let index = json!({"type":"integer","minimum":0});
+        list.push(tool("darkroom_inspect_source","Inspect the approved image or lights. If groups are returned, inspect again with one group index.",json!({"group":index}),vec![]));
+        list.push(tool("darkroom_frames","Read up to 100 inspected light quality records by zero-based offset.",json!({"offset":index}),vec![]));
+        list.push(tool("darkroom_process","Start one new project using the inspection digest. For images choose display for stretched data, stretch for calibrated linear data, or linear for background removal and denoising. JPEG and PNG require display. For lights omit image_mode.",json!({"digest":{"type":"string"},"mode":{"enum":["recommended","integration","detail"],"type":"string"},"look":{"type":"string","enum":["galaxy","nebula","cluster"]},"excluded":{"type":"array","items":index},"image_mode":{"type":"string","enum":["display","stretch","linear"]}}),vec!["digest"]));
+        list.push(tool("darkroom_processing","Poll until complete before editing. Cancel or resume a checkpoint in this session.",json!({"action":{"type":"string","enum":["status","cancel","resume"]}}),vec!["action"]));
+        if !session.metrics_only {
+            list.push(tool("darkroom_export","Render a new full-resolution file inside the finished project.",json!({"format":{"type":"string","enum":["jpeg","tiff"]},"settings":settings}),vec!["format"]));
+        }
+    }
     if session.library.is_some() {
         for entry in &mut list {
             let schema = &mut entry["inputSchema"];

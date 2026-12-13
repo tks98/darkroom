@@ -12,6 +12,7 @@ pub(super) struct Router {
     pub library: Option<PathBuf>,
     pub metrics_only: bool,
     pub proposals: bool,
+    pub processing: Option<processing::Processing>,
     cached: Option<Session>,
     pub mcp: bool,
     job: Option<jobs::Job>,
@@ -49,7 +50,11 @@ impl Router {
         let metrics_only = options.metrics_only;
         let library = options.library.clone();
         let proposals = options.proposal.is_some() || options.allow_proposals;
-        let cached = if library.is_none() {
+        let processing = if let Some(source) = options.source.as_deref() {
+            if !mcp { return Err(invalid("Source processing requires MCP")) }
+            Some(processing::Processing::new(source, options.output.as_deref().unwrap(), options.darks.as_deref())?)
+        } else { None };
+        let cached = if library.is_none() && processing.is_none() {
             Some(Session::open(
                 options
                     .session
@@ -65,6 +70,7 @@ impl Router {
             library,
             metrics_only,
             proposals,
+            processing,
             cached,
             mcp,
             job: None,
@@ -102,6 +108,12 @@ impl Router {
         }
         if name == "darkroom_job" {
             return Err(invalid("No current job"));
+        }
+        if let Some(worker) = &mut self.processing {
+            if matches!(name, "darkroom_inspect_source" | "darkroom_frames" | "darkroom_process" | "darkroom_processing" | "darkroom_export") {
+                return worker.call(name, args, &mut self.cached, self.metrics_only)
+            }
+            if self.cached.is_none() { return Err(invalid("Finish processing before editing")) }
         }
         let Some(root) = self.library.clone() else {
             let response = self.dispatch(name, args, None);

@@ -1,4 +1,23 @@
-# Agent editing preview · Alpha 9
+# Agent workflow · Alpha 10
+
+## Process a new project
+
+Launch the CLI as a local MCP stdio server. Set the input and destination yourself in the client configuration. Use the bundled `darkroom-cli` on Mac or the standalone Rust binary. The output directory must be new, outside both input trees. Allow disk space for intermediates.
+
+```sh
+darkroom mcp --source "$LIGHTS" --output "$NEW_PROJECT" --darks "$DARK_LIBRARY"
+darkroom mcp --source "$PHOTO" --output "$ANOTHER_NEW_PROJECT"
+```
+
+Each command authorizes one project, including writing the processed files. Only approve trusted folders. A folder grant includes its visible subfolders. Select original folders without symbolic links. Without `--darks`, no dark library is searched. Set up the models and star profiles before full processing. Colour calibration can download Gaia data for the field. Stars stay in the image. Keep configuration, logs, FITS, project files and paths private. A connected provider can see requested measurements and previews. `--metrics-only` disables visual responses and separate exports. Processing still creates local project outputs.
+
+1. Call `darkroom_inspect_source` with `{}`. If it lists groups, choose one by zero-based `group` and repeat inspection. For lights, page through `darkroom_frames` with `offset` in steps of 100. Check the compatible count, calibration match and flags. A flagged light is a review suggestion.
+2. Pass the returned `digest` to `darkroom_process`. For lights, optional fields are `look` (galaxy, nebula, cluster), `mode` (recommended, detail, integration) and `excluded` (zero-based frame indices). Defaults use the suggested look and recommended stacking. For a file, pass `image_mode` following the [import guide](../macos/README.md#import-a-photograph-in-alpha-10). Use `linear` for full processing, `stretch` for clean linear data, or `display` for finished photos. JPEG and PNG require display. Ask when unsure.
+3. Poll `darkroom_processing` with `{"action":"status"}` until complete. To stop use `cancel`. When resumable, use `resume` on the same connection with unchanged files. Closing the server stops the worker. After disconnect, use a fresh destination for another run.
+4. Inspect the processed image with `darkroom_analyze`, `darkroom_preview` and the comparison tools below. Call `darkroom_export` with `{"format":"tiff","settings":{"subjectLight":0.1}}` or choose `jpeg`. Each export writes a fresh file in the approved project. Omit settings for the unchanged result. Open the project folder in the Mac app to continue from the processed base. Separate exports do not modify version history.
+
+## Edit an existing project
+
 
 Use the shared library for ongoing work or a standalone snapshot for a single edit. In both modes, the Rust engine measures the image and renders selective adjustments. An agent can propose a version. You choose whether to keep it. These tools cannot run the raw processing pipeline or change the active edit.
 
@@ -75,7 +94,7 @@ Choose **File → Import Agent Proposal** from the same project and edit. Darkro
 
 [Experiment](../src/experiment.rs) takes normalized RGB pixels, regional controls and an optional crop in memory. It has no dependency on a display, a running app or an MCP client. The [desktop adapter](../src/agent/mod.rs) owns snapshot decoding, JSON and proposal files. The [native Mac adapter](../macos/Agent.swift) owns file pickers and version handoff. The manifest is version 1. Its SHA-256 over the exact JSON bytes is the revision. The parent is an opaque digest of project identity and current settings. The native history file stays private.
 
-See the [roadmap](project-direction.md) for the remaining work on shared history, processing jobs and future platforms.
+See the [roadmap](project-direction.md) for the remaining work on shared history, multi-night agent revisions and future platforms.
 
 ## Preview validation
 
@@ -95,3 +114,11 @@ On all four fields the native snapshot base matched the earlier unedited TIFF. S
 ### Shared library checks
 
 A local MCP client listed four explicitly shared fields, paused and resumed a three-variant comparison for each, read matched inspection sheets, and submitted a candidate per field. The Sonoma VM test used the packaged CLI on a real multi-night M31 edit. **Versions** offered the incoming suggestion alongside an earlier saved version. Saving left subject brightness at +30, restoring the suggestion changed it to +18, and Undo returned to the starting edit. Stopping sharing removed M31 from the agent listing. The automated suite also checks revocation during a background comparison.
+
+## Alpha 10 validation
+
+On Apple silicon, the MCP client processed 36 real lights each from multi-night M31 and M42 sessions with matched darks. M31 was cancelled after stacking and resumed on the same connection. Analysis, direct preview, a selective JPEG edit and a neutral TIFF export succeeded on each project. Both neutral exports matched their respective final TIFFs byte for byte. These were samples of the sessions.
+
+Separate imports covered full-size M81 and M110 Seestar RGB FITS stacks through background extraction, Gaia colour calibration, denoising and stretch. A stretched M31 TIFF survived display import byte for byte. A multi-night M42 stack went through stretch and finish only.
+
+In a Sonoma VM, the local disk image passed its checksum and signature checks. The app opened M42 FITS and a small M31 JPEG. The native M42 export matched the VM project exactly. Comparing the same FITS input through the packaged helper on the host, 9 of 15,576,480 colour samples differed by at most 2 out of 65,535. The cause is unconfirmed. The bundled MCP server also processed the JPEG and exported an identical copy of its final TIFF.

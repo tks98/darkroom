@@ -220,3 +220,133 @@ fn shared_projects_are_opt_in_and_revocable() {
     drop(input);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+fn process_one_source_and_export_without_changing_original() {
+    use std::io::{BufRead, BufReader};
+    let f = Fixture::new();
+    let source = f.0.join("base.tif");
+    let original = fs::read(&source).unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_darkroom"))
+        .current_dir(&f.0)
+        .args(["mcp", "--source", "base.tif", "--output", "new project"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut writer = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap()).lines();
+    writeln!(writer, "{}", json!({"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-11-25"}})).unwrap();
+    assert!(reader.next().unwrap().unwrap().contains("protocolVersion"));
+    writeln!(
+        writer,
+        "{}",
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"})
+    )
+    .unwrap();
+    let mut call = |name: &str, args: Value| -> Value {
+        writeln!(writer,"{}",json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).unwrap();
+        let line = reader.next().unwrap().unwrap();
+        assert!(!line.contains("base.tif") && !line.contains("darkroom agent"));
+        serde_json::from_str::<Value>(&line).unwrap()["result"].clone()
+    };
+    assert_eq!(
+        call("darkroom_inspect_source", json!({"path":"other"}))["isError"],
+        true
+    );
+    let scan = call("darkroom_inspect_source", json!({}))["structuredContent"].clone();
+    assert_eq!(scan["imageFormat"], "TIFF");
+    let digest = scan["digest"].as_str().unwrap();
+    for invalid in [
+        json!({"digest":digest}),
+        json!({"digest":"stale","image_mode":"display"}),
+    ] {
+        assert_eq!(call("darkroom_process", invalid)["isError"], true);
+    }
+    let project = f.0.join("new project");
+    assert!(!project.exists());
+    assert_eq!(
+        call(
+            "darkroom_process",
+            json!({"digest":digest,"image_mode":"display"})
+        )["structuredContent"]["state"],
+        "running"
+    );
+    let poll = json!({"action":"status"});
+    for _ in 0..500 {
+        let reply = call("darkroom_processing", poll.clone());
+        if reply["structuredContent"]["state"] != "running" {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(
+        call("darkroom_processing", poll)["structuredContent"]["state"],
+        "complete"
+    );
+    assert_eq!(
+        call(
+            "darkroom_export",
+            json!({"format":"tiff","path":"base.tif"})
+        )["isError"],
+        true
+    );
+    let export = call("darkroom_export", json!({"format":"tiff"}));
+    assert_eq!(
+        fs::read(project.join(export["structuredContent"]["file"].as_str().unwrap())).unwrap(),
+        original
+    );
+    assert_eq!(fs::read(&source).unwrap(), original);
+    assert!(!project.join("stack.fit").exists());
+    drop(writer);
+    assert!(child.wait().unwrap().success());
+}
+
+#[test]
+fn integer_fits_display_keeps_brightness_and_orients_planes() {
+    let f = Fixture::new();
+    let src = f.0.join("rgb.fit");
+    let mut data = Vec::new();
+    for (key, value) in [
+        ("SIMPLE", "T"),
+        ("BITPIX", "16"),
+        ("NAXIS", "3"),
+        ("NAXIS1", "32"),
+        ("NAXIS2", "32"),
+        ("NAXIS3", "3"),
+        ("BZERO", "32768"),
+    ] {
+        data.extend(format!("{:<80}", format!("{key:<8}= {value:>20}")).as_bytes());
+    }
+    data.extend(b"END");
+    data.resize(2880, b' ');
+    for channel in 0..3 {
+        for i in 0..1024 {
+            let value: i16 = if i < 512 && channel == 0 {
+                32767
+            } else {
+                -32768
+            };
+            data.extend(value.to_be_bytes());
+        }
+    }
+    data.resize(data.len().div_ceil(2880) * 2880, 0);
+    fs::write(&src, data).unwrap();
+    let output = f.0.join("display");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_darkroom"))
+        .arg("import-worker")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    write!(
+        child.stdin.take().unwrap(),
+        "{}",
+        json!({"subs":src,"work":output,"image_mode":"display","digest":sha256_file(&src).unwrap()})
+    )
+    .unwrap();
+    assert!(child.wait().unwrap().success());
+    let img = darkroom::image_io::read_tiff_rgb(&output.join("final.tif")).unwrap();
+    assert_eq!(&img.data[..3], &[0., 0., 0.]);
+    assert_eq!(&img.data[img.data.len() - 3..], &[1., 0., 0.]);
+}

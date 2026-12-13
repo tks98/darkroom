@@ -33,7 +33,7 @@ impl Prior {
         let m = &marker["import"];
         if marker["project"] != json!(parent)
             || !parent.join("final.tif").is_file()
-            || marker["config"] != darkroom::models::sha256_file(&parent.join("darkroom.toml"))?
+            || marker["config"] != crate::models::sha256_file(&parent.join("darkroom.toml"))?
         {
             return Err("The previous project moved or its recipe changed. Open the original project or import all nights together.".into());
         }

@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Alpha 8, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Alpha 10, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -37,7 +37,7 @@ Current limits include a beginner import path aimed at original S30 and S30 Pro 
 
 ## Release sequence
 
-### Alpha 9 · Shared engine and agent access — in progress
+### Alpha 9 · Shared engine and agent access
 
 The [working preview](agent-workflow.md) covers opt-in project discovery, automatic updates, six regional controls, matched inspection sheets, background comparisons and a proposal inbox in Versions. Standalone snapshots still work. Raw processing jobs, richer provenance, cross-client history and durable job recovery remain open.
 
@@ -50,7 +50,11 @@ The [working preview](agent-workflow.md) covers opt-in project discovery, automa
 - Keep decoded buffers, masks, inference sessions and GPU resources only when reusable. Key caches by inputs and relevant settings. Bound memory on 8, 16 and 32 GB machines. Separate thumbnail, draft, native inspection, full validation and export. Avoid recomputing unaffected stages.
 - Validate M31 variants, M42 highlight protection, M81 detail, M110 background and byte-identical native handoff. Measure time, peak memory, calls, bytes transferred and stages reused. Test concurrent editing, stale revisions, malformed requests, interruption and recovery.
 
-### Alpha 10 · Open existing photographs
+### Alpha 10 · Open existing photographs and process approved sources
+
+The [Mac import guide](../macos/README.md#import-a-photograph-in-alpha-10) and [agent workflow](agent-workflow.md) share one Rust import path. Source access is a separate launch grant for one new project. It covers frame review, processing, same-session cancellation and recovery, selective experiments and new exports. Adding a night through MCP, reconnecting to interrupted jobs and reusable recipes remain follow-ups.
+
+**Scope and follow-up**
 
 Accept original observations, supported linear stacked FITS from Seestar or other tools, linear and stretched TIFFs, JPEG/PNG and existing projects. Detect colour layout, linearity, orientation and metadata, ask when ambiguous and show the chosen entry stage. Never silently double-stretch, recalibrate or restack an integrated image. Validate S50 compatibility on real data before advertising it. Provide clear guidance for unsupported mono, Bayer or missing calibration data. Begin controlled comparisons with Siril and Seti Astro Suite Pro.
 

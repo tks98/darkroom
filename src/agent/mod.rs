@@ -2,6 +2,7 @@
 mod jobs;
 mod library;
 mod protocol;
+mod processing;
 use crate::{
     analysis,
     error::{Result, StageError},
@@ -23,8 +24,17 @@ use tiff::decoder::{Decoder, DecodingResult};
 #[derive(clap::Args)]
 pub(crate) struct Options {
     /// Private directory containing session.json and base.tif
-    #[arg(long, required_unless_present = "library", conflicts_with = "library")]
+    #[arg(long, required_unless_present_any = ["library","source"], conflicts_with_all = ["library","source"])]
     session: Option<PathBuf>,
+    /// Approve one input image or light folder for processing over MCP
+    #[arg(long, requires = "output", conflicts_with_all = ["library","session","proposal"])]
+    source: Option<PathBuf>,
+    /// Fresh project directory for processed files and exports
+    #[arg(long, requires = "source")]
+    output: Option<PathBuf>,
+    /// Optional approved calibration library
+    #[arg(long, requires = "source")]
+    darks: Option<PathBuf>,
     /// Folder of approved snapshots managed by the Mac app
     #[arg(long, conflicts_with = "proposal")]
     library: Option<PathBuf>,

@@ -558,3 +558,26 @@ agentLibrary.stopSharing([shared.folder])
 wait { !agentLibrary.busy }
 precondition(shared.grant == nil && !FileManager.default.fileExists(atPath:shared.folder.appendingPathComponent("base.tif").path))
 print("Agent sharing, Versions inbox, refresh and revocation passed")
+
+for (type, format) in [(NSBitmapImageRep.FileType.tiff,"TIFF"), (.png,"PNG"), (.jpeg,"JPEG")] {
+    let source = root.appendingPathComponent("Andromeda Ω." + format.lowercased())
+    let bytes = bitmap.representation(using:type,properties:[:])!
+    try bytes.write(to:source)
+    let importer = Library()
+    precondition(importer.drop([source]))
+    wait { !importer.busy }
+    guard let scan = importer.job?.scan else { fatalError(importer.error ?? "Missing image review") }
+    precondition(scan.imageFormat == format && scan.width == 96 && scan.height == 96)
+    precondition(scan.displayOnly == (format != "TIFF"))
+    importer.job?.destination = root
+    importer.job?.request.image_mode = "display"
+    precondition(importer.job?.stages.map { $0.0 } == ["finish"])
+    importer.process()
+    wait { !importer.busy }
+    guard let photo = importer.current else { fatalError(importer.error ?? "Import failed") }
+    precondition(photo.info.nativeProject == false && photo.scan?.imageFormat == format)
+    precondition(!FileManager.default.fileExists(atPath:photo.id.appendingPathComponent("stack.fit").path))
+    let after = try Data(contentsOf:source)
+    precondition(after == bytes)
+}
+print("Standalone TIFF, JPEG and PNG imports passed")

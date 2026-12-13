@@ -161,7 +161,7 @@ struct ResultPanel: View {
                     }.disabled(!library.canExport)
                 }
                 Button("Show project in Finder") { NSWorkspace.shared.open(item.id) }.buttonStyle(.link)
-                Text("Original exposures are unchanged.").font(.callout).foregroundStyle(.secondary)
+                Text("Your original files are unchanged.").font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Choose a look").font(.headline)
                 Text("Hover to preview. Click to apply. Your crop stays in place.").font(.callout).foregroundStyle(.secondary)

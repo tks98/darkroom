@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 9
+Darkroom for Mac · Alpha 10
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -12,6 +12,13 @@ On the welcome screen, let Darkroom check your Mac. Choose Download files
 for the missing models and camera profiles. Allow about 700 MB plus space
 for your project. The first colour calibration for a target also needs an
 internet connection. StarNet is optional and is not included.
+
+Use File → Import (Command-I) to open an RGB FITS or TIFF. Choose Process
+for a linear stack, Stretch only for cleaned linear data, or Edit for a
+finished photograph. JPEG and PNG go straight to editing. Darkroom creates
+a separate project and retains the original. A new MCP source session can
+also process a selected folder or file into a fresh project. Only grant
+access to inputs you trust. Keep projects and configuration private.
 
 Drop a Seestar S30 or S30 Pro folder into the window. Check the
 frame count, suggested look and calibration. Choose Process. Check elapsed

@@ -63,7 +63,7 @@ Keep the work directory outside the folders that hold your raw images and calibr
 
 See the [project direction](docs/project-direction.md) for the native app, agent integration, release priorities and comparison plan.
 
-- [Agent editing preview](docs/agent-workflow.md) · local MCP and structured CLI access to Mac snapshots
+- [Agent workflow](docs/agent-workflow.md) · process an approved source over MCP, compare edits and export, or work on shared Mac snapshots
 - [Getting started](docs/getting-started.md): from install to a first finished image
 - [Installing](docs/install.md)
 - [Running darkroom in Docker](docs/docker.md)

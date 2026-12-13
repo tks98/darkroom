@@ -1,7 +1,8 @@
-use darkroom::{config::{self, Val}, darks, fits, inspect, paths, pipeline, starnet};
+use crate::{config::{self, Val}, darks, fits, inspect, paths, pipeline, starnet};
 use serde::Deserialize;
 #[path = "catalog.rs"]
 mod catalog;
+mod single;
 #[path = "living.rs"]
 mod living;
 use serde_json::json;
@@ -12,6 +13,9 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Deserialize)]
 struct Request {
     subs: PathBuf,
+    image_mode: Option<String>,
+    #[serde(default)]
+    agent: bool,
     parent: Option<PathBuf>,
     group: Option<String>,
     mode: Option<String>,
@@ -121,7 +125,7 @@ fn checkpoint(work: &Path, identity: &serde_json::Value, resume: bool) -> Result
     let config = work.join("darkroom.toml");
     let expected = json!({
         "project": work, "import": identity,
-        "config": darkroom::models::sha256_file(&config)?,
+        "config": crate::models::sha256_file(&config)?,
     });
     if resume {
         let saved = fs::read(&marker).ok()
@@ -148,9 +152,31 @@ fn lock_project(work: &Path) -> Result<fs::File> {
     Ok(dir)
 }
 
+// A source grant covers the selected tree only. The native app may also
+// open projects containing links to previously approved exposures.
+fn reject_links(root: &Path) -> Result<()> {
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with('.') { continue; }
+        let kind = entry.file_type()?;
+        if kind.is_symlink() { return Err("Select original folders without symbolic links.".into()); }
+        if kind.is_dir() { reject_links(&entry.path())?; }
+    }
+    Ok(())
+}
+
 pub fn execute() -> Result<()> {
     let q: Request = serde_json::from_reader(std::io::stdin())?;
     let subs = q.subs.canonicalize()?;
+    if subs.is_file() {
+        if q.parent.is_some() {return Err("Only original light folders can add a night.".into())}
+        return single::import(q,&subs)
+    }
+    if q.agent {
+        for root in std::iter::once(&subs).chain(q.library.iter()) {
+            reject_links(root)?;
+        }
+    }
     let mut presets = BTreeMap::new();
     for name in config::camera_preset_names().into_iter().filter(|s| s.starts_with("seestar-")) {
         presets.insert(name.to_string(), config::load_camera(name, None)?.1);
@@ -326,7 +352,7 @@ pub fn execute() -> Result<()> {
     } else {
         let previews: Vec<_> = (0..files.len()).map(|_| std::sync::OnceLock::new()).collect();
         let report = inspect::inspect_files(&subs, &files, dark.as_deref(), |i,data,w,h| {
-            let _ = previews[i].set(catalog::thumbnail(data,w,h));
+            if !q.agent {let _ = previews[i].set(catalog::thumbnail(data,w,h));}
         })?;
         let previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
@@ -341,7 +367,7 @@ pub fn execute() -> Result<()> {
             "priorCount":prior.files.len(), "otherLights":incompatible, "priorMode":prior.mode,
             "priorLook":prior.look, "priorSeparate":prior.separate,
             "count": files.len(), "flagged": report.flagged_count, "digest": digest,
-            "look": look, "reason": reason, "starNet": star_ready(),
+            "look": look, "reason": reason, "starNet": !q.agent && star_ready(),
             "darkDelta": dark_delta,
             "dark": dark.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
         }));

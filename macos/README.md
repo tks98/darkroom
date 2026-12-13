@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 9
+## Local Alpha 10
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 9. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 10. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -42,6 +42,21 @@ Darkroom checks the processing engine, Metal support, the two required GraXpert 
 **StarNet is optional.** Without it, processing keeps stars in the photograph. To add separate star controls, expand **StarNet**, follow the official download link and review the licence yourself. Select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup neither accepts the licence nor changes macOS security settings.
 
 The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
+
+## Import a photograph in Alpha 10
+
+Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open project** for existing work. Only original Seestar S30 and S30 Pro light folders support adding nights.
+
+| Input | What to choose |
+| --- | --- |
+| Linear RGB FITS or TIFF stack | **Process a linear stack** removes gradients, denoises and stretches. Gaia colour calibration runs only for recognized Seestar camera and filter headers with pointing information. Other stacks retain their existing colour calibration. |
+| Cleaned and calibrated linear RGB | **Stretch only** starts at stretch, then finishes. |
+| Stretched FITS or TIFF | **Edit an already stretched image** keeps display brightness. Floating-point display samples must be in 0–1. |
+| JPEG or PNG | **Open in editor** skips stacking and stretching. |
+
+The app asks about FITS and TIFF because the file type alone cannot establish linearity. FITS requires three colour planes and defaults to bottom-up unless ROWORDER says TOP-DOWN. Import Bayer lights as a folder. Flatten transparency first. Use standard RGB colour because custom ICC profiles are not converted. The limit is 32 Mi pixels, up to 65,535 per side. Full processing needs at least 256 pixels per side.
+
+[Process an approved input with an agent](../docs/agent-workflow.md) using the bundled darkroom-cli. Existing sharing permissions stay separate.
 
 ## Agent editing preview in Alpha 9
 
@@ -277,7 +292,7 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 ## Local checks
 
-Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked --example workspace` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
+Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
 ## Next increments
 

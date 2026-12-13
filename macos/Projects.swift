@@ -214,12 +214,12 @@ struct ProjectBrowser: View {
                 HStack {
                     VStack(alignment:.leading,spacing:6) {
                         Text("Recent projects").font(.largeTitle.bold())
-                        Text("Open a project or drop a Seestar folder here.").foregroundStyle(.secondary)
+                        Text("Open a project or drop an image or Seestar folder here.").foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Open project…") { library.open() }.keyboardShortcut("o")
                     Button { library.chooseExposures() } label: {
-                        Label("Import exposures…",systemImage:"plus")
+                        Label("Import…",systemImage:"plus")
                     }.buttonStyle(.borderedProminent).keyboardShortcut("i")
                 }.controlSize(.large)
                 ForEach(library.projects.interrupted ?? []) { pending in
