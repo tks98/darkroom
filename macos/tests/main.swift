@@ -241,3 +241,50 @@ precondition(Library(indexFile:index).projects.interrupted?.isEmpty == true)
 let intact = try Data(contentsOf:work.appendingPathComponent("final.tif"))
 precondition(intact == original)
 print("Comparison and recovery checks passed")
+
+// macos/test.sh redirects all helper paths into this test's private directory.
+let welcome = Library()
+let suite = "darkroom.setup.tests." + UUID().uuidString
+let prefs = UserDefaults(suiteName:suite)!
+defer { prefs.removePersistentDomain(forName:suite) }
+welcome.start([],discoverIn:nil,preferences:prefs)
+wait { !welcome.busy }
+let missingFiles = welcome.setup!.report!
+precondition(missingFiles.missing.count == 3 && missingFiles.star == "missing" && !missingFiles.ready)
+precondition(missingFiles.downloadLabel.contains("696"))
+precondition(!welcome.drop([work]))
+welcome.leaveSetup()
+precondition(!prefs.bool(forKey:"completedSetupV1"))
+welcome.checkSetup()
+wait { !welcome.busy }
+let home = root.appendingPathComponent("home")
+let bge = home.appendingPathComponent("background/model.onnx")
+precondition(missingFiles.files.first?.path == bge.path)
+// Create a conflict after inspection. The downloader must fail before opening a connection.
+try FileManager.default.createDirectory(at:bge,withIntermediateDirectories:true)
+welcome.downloadSetup()
+wait { !welcome.busy }
+precondition(welcome.setup?.failure?.contains("Check again") == true && welcome.setup?.downloading == nil)
+try FileManager.default.removeItem(at:bge)
+let bad = Data("damaged".utf8)
+try bad.write(to:bge)
+let db = home.appendingPathComponent("colour")
+for part in ["osc_sensors","wb_refs"] {
+    try FileManager.default.createDirectory(at:db.appendingPathComponent(part),withIntermediateDirectories:true)
+}
+welcome.checkSetup()
+wait { !welcome.busy }
+let invalid = welcome.setup!.report!
+precondition(invalid.files.map(\.state) == ["invalid","missing","invalid"])
+let retained = try Data(contentsOf:bge)
+precondition(retained == bad)
+let verified = missingFiles.files.map { SetupFile(id:$0.id,state:"ready",path:$0.path,bytes:$0.bytes) }
+welcome.setup?.report = SetupReport(gpu:nil,runtime:true,star:"missing",files:verified)
+welcome.leaveSetup()
+precondition(prefs.bool(forKey:"completedSetupV1"))
+let returning = Library()
+returning.start([work],discoverIn:nil,preferences:prefs)
+wait { !returning.busy }
+precondition(returning.setup == nil && returning.current?.id == session.id)
+returning.stopPreview()
+print("First-launch checks passed")

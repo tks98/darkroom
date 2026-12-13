@@ -53,16 +53,27 @@ struct ImportJob {
 extension Engine {
     // Only explicit helper records drive the UI. Other lines are bounded diagnostics.
     static func run(_ request: ImportRequest, handle: OperationHandle, onStage: @escaping (String) -> Void) throws -> Scan? {
+        let data = try stream(["--session"], inputData:JSONEncoder().encode(request), handle:handle, onStage:onStage)
+        if request.work != nil { return nil }
+        return try JSONDecoder().decode(Scan.self, from:data)
+    }
+
+    static func stream(_ arguments: [String], inputData: Data = Data(), handle: OperationHandle,
+                       onStage: @escaping (String) -> Void) throws -> Data {
         let process = Process()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
-        process.arguments = ["--session"]
+        process.arguments = arguments
+        if let dir = UserDefaults.standard.string(forKey:"starNetFolder") {
+            var environment = ProcessInfo.processInfo.environment
+            environment["DARKROOM_STARNET_DIR"] = dir
+            process.environment = environment
+        }
         let input = Pipe(), output = Pipe()
         process.standardInput = input
         process.standardOutput = output
         process.standardError = output
-        let data = try JSONEncoder().encode(request)
         try process.run()
-        input.fileHandleForWriting.write(data)
+        input.fileHandleForWriting.write(inputData)
         input.fileHandleForWriting.closeFile()
         handle.attach(process)
         var pending = Data(), result: Data?
@@ -85,8 +96,7 @@ extension Engine {
             throw NSError(domain:"Darkroom", code:1, userInfo:[NSLocalizedDescriptionKey:
                 diagnostic.isEmpty ? "Processing stopped. Check disk space and the project logs." : diagnostic])
         }
-        if request.work != nil { return nil }
-        return try JSONDecoder().decode(Scan.self, from: result ?? Data())
+        return result ?? Data()
     }
 }
 
@@ -105,7 +115,7 @@ extension Library {
     }
 
     func drop(_ urls: [URL]) -> Bool {
-        guard cropImage == nil, !busy, let url = urls.first, url.isFileURL else { return false }
+        guard setup == nil, cropImage == nil, !busy, let url = urls.first, url.isFileURL else { return false }
         guard urls.count == 1 else { error = "Drop one target folder at a time."; return false }
         startImport(url)
         return true
@@ -279,6 +289,10 @@ struct ImportView: View {
                                     .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
                             }
                         }.padding()
+                        if stage == "color" {
+                            Text("A new field may need a Gaia star catalogue download. Keep your internet connection active.")
+                                .multilineTextAlignment(.center).frame(maxWidth:440)
+                        }
                         Text("You can stop and resume from the library. Completed stages will be checked before reuse.").foregroundStyle(.secondary)
                         cancelButton
                     } else {

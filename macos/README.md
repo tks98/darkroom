@@ -7,6 +7,20 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
+## First launch
+
+Darkroom checks the processing engine, Metal support, the two required GraXpert models, camera colour profiles and optional StarNet installation. The checks run locally. A Mac without an available GPU can still stack on the CPU.
+
+1. Choose **Download files** to get missing models and profiles. A fresh installation needs about 696 MB for the two models plus the Siril profile database. Darkroom can reuse files already installed by GraXpert and Siril. You do not need either application.
+2. Wait for the checks to finish. Downloaded models are checked by size and SHA-256. The downloaded Siril database is checked against a pinned digest. Setup also reads the Seestar sensor, filter and white-reference curves from the selected database. See [models and data](../docs/install.md) for licensing and cache locations.
+3. Choose **Continue** when the three files show Ready. Darkroom remembers successful setup. Use the gear button or ⌘, to reopen it. **Later** lets you browse now. Processing fetches missing files on demand, and setup returns on your next launch if unfinished.
+
+**Stop after this file** finishes the current download before pausing. Check your connection and disk space if a transfer fails, then choose **Retry download**. If a file fails validation, use **Review in Finder**, move it aside and choose **Check again**. Keep the original until you have verified the replacement.
+
+**StarNet is optional.** Without it, processing keeps stars in the photograph. To add separate star controls, expand **StarNet**, follow the official download link and review the licence yourself. Select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup neither accepts the licence nor changes macOS security settings.
+
+The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
+
 ## From exposures to a photograph
 
 1. Drag a Seestar S30 or S30 Pro target folder onto the window or choose **Import** (⌘I). Use the original Light FITS files, with one target, filter, exposure and gain. A folder of night folders also works. Keep the exposures connected throughout processing.
@@ -75,6 +89,7 @@ AppKit window + SwiftUI workspace
 
 The helper links the existing darkroom crate. It ships inside the local app bundle and uses no shell, network service or CLI log parsing. Cargo builds it as an explicit example so the normal CLI and default install stay unchanged.
 
+- **Setup** uses `--setup check` for local readiness and a separate request for each missing file. The helper reports numeric model progress and reuses the CLI download checks.
 - **Import** uses the helper’s `--session` mode. A JSON request without a work path inspects the frames. A request with a work path validates the selection digest and creates a fresh project. Explicit `@scan` and `@stage` records carry the scan result and stage transitions. The regular pipeline handles model checks, progress logs and skip records. A resume request also supplies the original import identifier. The helper checks the project marker and recipe checksum under a project lock before reusing the existing folder.
 - **Inspect** takes the project directory as its only argument. The response contains resolved finish values and optional target, camera, look, frame count and exposure. Only selected fields leave the FITS header.
 - **Render** also takes a new output directory. Standard input contains a JSON object of allowed numeric finish overrides. Rust validates them with the CLI configuration rules and reads the existing TIFF inputs. It requires a fresh destination. Swift loads the completed TIFF and removes the private scratch directory on success or failure. A failed request leaves the last preview intact.
@@ -82,7 +97,7 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 ## Local checks
 
-Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked --example workspace` for the Rust import checks. The Swift checks exercise drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
+Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked --example workspace` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
 ## Next increments
 

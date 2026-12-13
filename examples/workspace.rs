@@ -1,5 +1,7 @@
 #[path = "workspace/session.rs"]
 mod session;
+#[path = "workspace/setup.rs"]
+mod setup;
 // Private, single-request helper for the macOS workspace prototype.
 use darkroom::{config, finish, pipeline};
 use std::{collections::HashMap, path::PathBuf};
@@ -9,6 +11,9 @@ const KEYS: &[&str] = &["mid", "black", "hdr", "sat", "chroma", "green", "sharpe
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let work = PathBuf::from(args.next().ok_or("missing work folder")?);
+    if work == std::path::Path::new("--setup") {
+        return setup::execute(args.next().and_then(|s| s.into_string().ok()).as_deref());
+    }
     if work == std::path::Path::new("--session") {
         // Isolate optional child processes (StarNet) for whole-job cancellation.
         #[cfg(target_os = "macos")]

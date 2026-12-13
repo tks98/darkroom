@@ -143,12 +143,25 @@ struct Workspace: View {
     @State var sidebar = true
     @State var hovering = false
     var body: some View {
+        if let setup = library.setup {
+            SetupView(library:library,state:setup)
+        } else {
+            editor
+        }
+    }
+
+    var editor: some View {
         VStack(spacing: 0) {
             HStack(spacing: 18) {
                 if library.current != nil && library.job == nil && !library.showingLooks {
                     Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle sessions")
                 }
                 Text("Darkroom").font(.headline)
+                if library.job == nil {
+                    Button { library.checkSetup() } label: { Image(systemName:"gearshape") }
+                        .accessibilityLabel("Setup").help("Check downloads and optional tools")
+                        .keyboardShortcut(",").disabled(library.busy || library.previewing)
+                }
                 if library.current != nil && library.job == nil {
                     Button { library.showProjects(); zoom = 0 } label: {
                         Label("Library",systemImage:"square.grid.2x2")

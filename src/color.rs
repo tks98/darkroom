@@ -262,6 +262,21 @@ fn load_white_ref(db: &Path, name: &str) -> Result<[f64; N_WL]> {
     )))
 }
 
+/// Exercise the same curve readers as colour calibration, without a network request.
+pub fn check_seestar_database(db: &Path) -> Result<()> {
+    for name in ["seestar-s30", "seestar-s30-pro"] {
+        let (preset, meta, _, _) = crate::config::load_camera(name, None)?;
+        let sensor = preset.get("color").and_then(|v| v.get("sensor")).and_then(|v| v.as_str())
+            .ok_or_else(|| StageError::new(format!("missing sensor for {name}")))?;
+        load_osc_sensor(db, sensor)?;
+        for filter in meta.filters.values() {
+            load_osc_filter(db, filter)?;
+        }
+    }
+    load_white_ref(db, "Average Spiral Galaxy")?;
+    Ok(())
+}
+
 fn integrate_band(y: &[f64; N_WL], min_wl: f64, max_wl: f64) -> f64 {
     if min_wl <= WL_MIN && max_wl >= xpsampled_wl(N_WL - 1) {
         let mut s = 0.5 * (y[0] + y[N_WL - 1]);

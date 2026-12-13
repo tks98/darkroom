@@ -168,6 +168,7 @@ fn download_verified<F: FnMut(&str)>(
     dst: &Path,
     expected_bytes: u64,
     expected_sha256: &str,
+    mut progress: impl FnMut(u64),
     mut log: F,
 ) -> Result<()> {
     if let Some(parent) = dst.parent() {
@@ -207,6 +208,7 @@ fn download_verified<F: FnMut(&str)>(
             let pct = (total * 100) / expected_bytes.max(1);
             if pct >= last_pct + 10 {
                 last_pct = pct;
+                progress(pct);
                 log(&format!(
                     "  {:.1}/{:.1} MB ({pct}%)  {:.0}s",
                     total as f64 / 1e6,
@@ -242,7 +244,13 @@ fn download_verified<F: FnMut(&str)>(
     Ok(())
 }
 
-pub fn ensure_model<F: FnMut(&str)>(path: &Path, spec: &ModelSpec, mut log: F) -> Result<PathBuf> {
+pub fn ensure_model<F: FnMut(&str)>(path: &Path, spec: &ModelSpec, log: F) -> Result<PathBuf> {
+    ensure_model_with_progress(path, spec, log, |_| {})
+}
+
+pub fn ensure_model_with_progress(
+    path: &Path, spec: &ModelSpec, mut log: impl FnMut(&str), progress: impl FnMut(u64),
+) -> Result<PathBuf> {
     if path.is_file() {
         verify_model(path, spec)?;
         log(&format!(
@@ -254,7 +262,7 @@ pub fn ensure_model<F: FnMut(&str)>(path: &Path, spec: &ModelSpec, mut log: F) -
         return Ok(path.to_path_buf());
     }
     let url = format!("{HF_BASE}/{}", spec.hf_file);
-    download_verified(&url, path, spec.bytes, spec.sha256, &mut log)?;
+    download_verified(&url, path, spec.bytes, spec.sha256, progress, &mut log)?;
     // Also fetch the CC BY-NC-SA 4.0 license file alongside model.onnx (best-effort)
     if let Some(parent) = path.parent() {
         let lic_url = format!("{HF_BASE}/{}", spec.license_file);
@@ -344,9 +352,8 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
 
     let parent = dir.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
-    let tmp_dir = parent.join(format!(".spcc-db-tmp-{}", std::process::id()));
-    let _ = fs::remove_dir_all(&tmp_dir);
-    fs::create_dir_all(&tmp_dir)?;
+    let tmp_dir = temp_beside(&dir);
+    fs::create_dir(&tmp_dir)?;
 
     let mut json_entries: Vec<(String, String)> = Vec::new();
     let unpack_res = (|| -> Result<()> {
@@ -405,10 +412,11 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
             "downloaded SPCC database archive did not contain osc_sensors/ and wb_refs/",
         ));
     }
-    if dir.exists() {
-        let _ = fs::remove_dir_all(&dir);
+    // Never remove a user-selected or partially populated database to install a download.
+    if let Err(e) = fs::rename(&tmp_dir, &dir) {
+        let _ = fs::remove_dir_all(&tmp_dir);
+        return Err(StageError::new(format!("cannot install SPCC database in {}: {e}", dir.display())));
     }
-    fs::rename(&tmp_dir, &dir)?;
     log(&format!("SPCC database installed in {}", dir.display()));
     Ok(dir)
 }

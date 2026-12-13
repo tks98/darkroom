@@ -118,6 +118,9 @@ struct Session: Identifiable {
 }
 
 final class Library: ObservableObject {
+    @Published var setup: SetupState?
+    var afterSetup: (() -> Void)?
+    var setupPreferences = UserDefaults.standard
     @Published var showingLooks = false
     @Published var thumbnails = [Look:NSImage]()
     let thumbnailQueue = DispatchQueue(label:"Darkroom.looks", qos:.utility)
