@@ -114,6 +114,13 @@ the main stack, run `darkroom stack --work WORK --framing coverage --out stack_c
 At least 95% of selected frames cover the crop, and up to three others
 contribute wherever they overlap. Check the edges for noise.
 
+To test a crop based on actual sample counts, use
+`darkroom stack --work WORK --crop-coverage 95 --out trial`. It integrates
+the full canvas, then takes an upright crop. Inspect its dimensions and
+corners before adopting it. Sparse drizzle and mosaics can need a much
+lower percentage. With `--maps` the matching full canvas is `full.fit`
+inside the snapshot. See [measured coverage](../docs/tuning.md#crop-by-measured-coverage).
+
 For suspected trails or thin edges, add `--maps` to an actual stack.
 Read the logged maps directory. Add `coverage.fit`, `rejected_low.fit`
 and `rejected_high.fit` per channel for the frame count before clipping.

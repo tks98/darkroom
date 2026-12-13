@@ -80,6 +80,9 @@ pub(crate) enum Cmd {
         /// min (default), coverage (at least 95%, single field at 1x), cog, or max
         #[arg(long)]
         framing: Option<String>,
+        /// Crop the full canvas to a minimum percentage of peak RGB coverage (1-100, 0 off)
+        #[arg(long)]
+        crop_coverage: Option<i64>,
         #[arg(long)]
         keep_fwhm: Option<f64>,
         #[arg(long)]
@@ -538,7 +541,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             star_reduce::run_star_reduce(&input, &output, amount, iters, radius, k, mask.as_deref())
         }
         Cmd::Stack {
-            work, config, subs, dark, dark_library, no_dark, bias, flats, framing,
+            work, config, subs, dark, dark_library, no_dark, bias, flats, framing, crop_coverage,
             keep_fwhm, keep_round, keep_bkg, keep_stars, mosaic, no_mosaic, mosaic_crop,
             drizzle, pixfrac, cpu, out, report, report_only, report_frames, maps,
         } => {
@@ -553,6 +556,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             }
             if let Some(b) = bias { ov.insert(("target".into(), "bias".into()), Val::Str(b)); }
             if let Some(f) = flats { ov.insert(("target".into(), "flats".into()), Val::Str(f)); }
+            if let Some(v) = crop_coverage { ov.insert(("stack".into(), "crop_coverage".into()), Val::Int(v)); }
             if let Some(fr) = framing { ov.insert(("stack".into(), "framing".into()), Val::Str(fr)); }
             if let Some(v) = keep_fwhm { ov.insert(("stack".into(), "keep_fwhm".into()), Val::Float(v)); }
             if let Some(v) = keep_round { ov.insert(("stack".into(), "keep_round".into()), Val::Float(v)); }

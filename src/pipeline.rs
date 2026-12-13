@@ -170,6 +170,7 @@ pub struct StackTable {
     pub dark_candidates: Vec<(f64, PathBuf)>,
     pub sub_glob: String,
     pub framing: Framing,
+    pub crop_coverage: u8,
     pub keep_fwhm: f64,
     pub keep_round: f64,
     pub keep_bkg: f64,
@@ -303,7 +304,8 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
 
     let mosaic_on = s.get_bool("stack", "mosaic");
     let framing_s = s.get_str("stack", "framing").unwrap_or("min");
-    let framing = if mosaic_on {
+    let crop_coverage = s.get_i64("stack", "crop_coverage") as u8;
+    let framing = if mosaic_on || crop_coverage > 0 {
         Framing::Max
     } else {
         Framing::parse(framing_s).unwrap_or(Framing::Min)
@@ -347,6 +349,7 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
         dark_candidates,
         sub_glob: glob,
         framing,
+        crop_coverage,
         keep_fwhm: s.get_f64("stack", "keep_fwhm"),
         keep_round: s.get_f64("stack", "keep_round"),
         keep_bkg: s.get_f64("stack", "keep_bkg"),
@@ -476,7 +479,7 @@ pub(crate) fn stack_with_report(
         drizzle: table.drizzle,
         pixfrac: table.pixfrac,
     };
-    let Some(summary) = run_stack_mode(&cfg, report, maps, |m| slog.log(m))? else {
+    let Some(summary) = run_stack_mode(&cfg, report, maps, table.crop_coverage, |m| slog.log(m))? else {
         return Ok(());
     };
     slog.log(&format!(
@@ -488,7 +491,7 @@ pub(crate) fn stack_with_report(
         summary.backend,
         summary.total_secs
     ));
-    if table.mosaic && table.mosaic_crop != "none" {
+    if table.mosaic && table.crop_coverage == 0 && table.mosaic_crop != "none" {
         let full = work.join(format!("{out_stem}_full.fit"));
         mosaic::crop_to_data(&stacked, &full, &table.mosaic_crop, |m| slog.log(m))?;
     }
@@ -702,7 +705,13 @@ pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Re
 // Offline reuse must never mask a typo, a setting change or a failed re-stack.
 fn stack_request(s: &Settings) -> serde_json::Value {
     let mut request = serde_json::Map::new();
+    let crop = s.get_i64("stack", "crop_coverage") > 0;
     for ((section, key), value) in &s.values {
+        // Preserve old records when disabled. The active crop fixes framing and orientation.
+        if section == "stack" && ((!crop && key == "crop_coverage")
+            || (crop && matches!(key.as_str(), "framing" | "mosaic_crop"))) {
+            continue;
+        }
         if section == "stack" || (section == "target" && key == "camera")
             || (section == "color" && matches!(key.as_str(), "focal" | "pixel") && s.get_bool("stack", "mosaic"))
         {
@@ -798,7 +807,9 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             }
             if t.mosaic {
                 m.insert("mosaic".into(), serde_json::json!(true));
-                m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
+                if t.crop_coverage == 0 {
+                    m.insert("mosaic_crop".into(), serde_json::json!(t.mosaic_crop));
+                }
                 m.insert("focal".into(), serde_json::json!(t.focal));
                 m.insert("pixel".into(), serde_json::json!(t.pixel));
                 // Mosaics now match panels by offset only and feather frame edges, so a

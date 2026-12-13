@@ -52,6 +52,7 @@ The stack record identifies the selected calibration inputs by path and content.
 | Key | Default | Meaning |
 |---|---|---|
 | `framing` | `min` | `min`, `coverage`, `cog` or `max` (see [tuning](tuning.md#framing)) |
+| `crop_coverage` | 0 (off) | Minimum percentage of peak per-pixel RGB coverage, integer 1–100. Uses the full canvas and an upright crop, overriding `framing` and `mosaic_crop`. See [coverage crop](tuning.md#crop-by-measured-coverage) (flag `--crop-coverage`). |
 | `keep_fwhm` | 90 | percent of frames kept, sharpest first (weighted FWHM) |
 | `keep_round` | 90 | percent of frames kept, roundest stars first |
 | `keep_bkg` | 100 (off) | percent of frames kept, darkest sky first |
@@ -67,17 +68,17 @@ The stack record identifies the selected calibration inputs by path and content.
 
 `darkroom stack --work DIR --maps` saves [coverage and rejection maps](tuning.md#coverage-and-rejection-maps) alongside the stack. This command flag leaves saved settings and the stack cache key unchanged.
 
-For a single field at 1×, `darkroom stack --report-only` previews the selection and crop. `--report` includes the same report while stacking. Both take `--work DIR` and optionally `--report-frames` for per-sub details. These [command flags](tuning.md#preview-the-crop-and-frame-selection) leave saved settings and the stack cache key unchanged.
+For a single field at 1×, `darkroom stack --report-only` previews the selection and geometric framing. A measured `crop_coverage` rectangle needs a complete integration. `--report` includes the same report while stacking. Both take `--work DIR` and optionally `--report-frames` for per-sub details. These [command flags](tuning.md#preview-the-crop-and-frame-selection) leave saved settings and the stack cache key unchanged.
 
 `drizzle = 2` makes an image with twice the width and height, so every later stage works on four times the pixels. Settings in pixels keep their numbers, so they cover half the sky that they did. Double `[finish] crop` when it is in pixels (`"x,y,w,h"`), `crop_center` and `sharpen_radius`. A crop given as a shape (`"2:3"`) needs no change. `color` reads the drizzle factor from the stack and halves the pixel size for the plate solve by itself.
 
 Drizzle helps most when the stars are small, about 2 pixels across or less. Seestar stars are about 4 pixels across, so the gain is small. I tried it on M81 and M42 on 10 December 2026. At the same image size, drizzle made the stars a little smaller and the sky a little smoother. It showed no new detail, M81's arms came out softer, and the run took three times as long (2 min 4 s against 37 s on M81). Most of that extra time is in `denoise` and StarNet.
 
-Use `framing = "coverage"` for a single field at 1× to keep the [wider candidate](tuning.md#preview-the-crop-and-frame-selection) while using every selected exposure where it overlaps. At most three frames and at most 5% of the selected set can have partial coverage. If no wider candidate qualifies, darkroom uses the verified full-coverage crop. If neither crop exists, the stack stops with an error. Combining `coverage` with a mosaic or 2× drizzle gives an error.
+With `crop_coverage = 0`, use `framing = "coverage"` for a single field at 1× to keep the [wider candidate](tuning.md#preview-the-crop-and-frame-selection) while using every selected exposure where it overlaps. At most three frames and at most 5% of the selected set can have partial coverage. If no wider candidate qualifies, darkroom uses the verified full-coverage crop. If neither crop exists, the stack stops with an error. Combining `coverage` with a mosaic or 2× drizzle gives an error.
 
 With `mosaic = true`, darkroom uses `max` for any other framing setting. Both regular stacking and 2× drizzle taper the contribution of each panel over the outer 64 source pixels to soften seams.
 
-`mosaic_crop` (flag `--mosaic-crop`) decides that crop:
+When `crop_coverage` is off, `mosaic_crop` (flag `--mosaic-crop`) decides that crop:
 
 - `rotate`, the default, tries every angle. It turns the image when the largest rectangle at the best angle keeps at least 10% more pixels than the largest upright one. Otherwise it crops upright. A turned image no longer has north up, and darkroom resamples it once more (cubic spline).
 - `rect` always crops upright and keeps the orientation. This is what darkroom did before `rotate` existed.

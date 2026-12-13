@@ -634,7 +634,7 @@ fn fallback_dark_index(dark: Option<&Path>, candidates: &[(f64, PathBuf)]) -> us
 }
 
 pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, log: F) -> Result<StackSummary> {
-    run_stack_mode(cfg, None, false, log)?.ok_or_else(|| StageError::new("missing stack result"))
+    run_stack_mode(cfg, None, false, 0, log)?.ok_or_else(|| StageError::new("missing stack result"))
 }
 
 struct MeasuredFrame {
@@ -652,6 +652,7 @@ pub(crate) fn run_stack_mode(
     cfg: &StackConfig,
     report: Option<crate::stack_report::Report>,
     write_maps: bool,
+    crop_coverage: u8,
     mut log: impl FnMut(&str),
 ) -> Result<Option<StackSummary>> {
     let preview = report.is_some_and(|r| r.only);
@@ -1160,6 +1161,9 @@ pub(crate) fn run_stack_mode(
         .iter()
         .map(|&i| regs[i].as_ref().unwrap())
         .collect();
+    if crop_coverage > 0 {
+        log(&format!("stack: crop_coverage={crop_coverage}% uses max framing and an upright crop. Final bounds require integration."));
+    }
     // Share the exact same rectangle between preview and integration. Partial
     // frames only affect the bounds, never kept_indices or the stack weights.
     let plan = (report.is_some() || cfg.framing == Framing::Coverage)
@@ -1256,7 +1260,9 @@ pub(crate) fn run_stack_mode(
         ));
     }
 
-    let mut maps = write_maps.then(|| MapWriter::new(&cfg.out, out_w, out_h, weights.len())).transpose()?;
+    let mut maps = MapWriter::for_stack(
+        &cfg.out, out_w, out_h, weights.len(), write_maps, crop_coverage > 0,
+    )?;
     let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
         let label = gpu.label();
         log(&format!("stack: {label} backend"));
@@ -1418,7 +1424,26 @@ pub(crate) fn run_stack_mode(
     log(&format!("stack phase done in {:.2}s", stack_secs));
     crate::profile::report(|m| log(m));
 
-    let mut out_hdr = ref_header.clone();
+    let mut out_hdr = if crop_coverage > 0 && !cfg.mosaic {
+        // The full canvas is expressed in the registration reference's pixel grid.
+        let mut header = crate::fits::read_header(&cfg.subs[ref_idx_num])?;
+        let scale = drizzle as f64;
+        for (key, offset) in [("CRPIX1", canvas.ox), ("CRPIX2", canvas.oy)] {
+            if let Some(v) = header.get_f64(key) {
+                header.set_f64(key, (v - offset as f64 - 0.5) * scale + 0.5);
+            }
+        }
+        if drizzle > 1 {
+            for key in ["CD1_1", "CD1_2", "CD2_1", "CD2_2", "CDELT1", "CDELT2"] {
+                if let Some(v) = header.get_f64(key) {
+                    header.set_f64(key, v / scale);
+                }
+            }
+        }
+        header
+    } else {
+        ref_header.clone()
+    };
     if drizzle > 1 {
         let df = drizzle as f64;
         out_hdr.set_f64("DRIZZLE", df);
@@ -1451,23 +1476,33 @@ pub(crate) fn run_stack_mode(
     } else {
         "2-pass RCD".to_string()
     };
-    write_rgb_f32_fits(
-        &cfg.out,
-        out_w,
-        out_h,
-        &out_r,
-        &out_g,
-        &out_b,
-        Some(&out_hdr),
-        Some(kept_indices.len()),
-        &[format!(
-            "darkroom v2 stack ({backend}, {} of {} frames, {method_str}, Winsorized)",
-            kept_indices.len(),
-            cfg.subs.len()
-        )],
-    )?;
+    let history = [format!(
+        "darkroom v2 stack ({backend}, {} of {} frames, {method_str}, Winsorized)",
+        kept_indices.len(), cfg.subs.len()
+    )];
+    let (out_w, out_h) = if let Some(writer) = maps.as_mut().filter(|_| crop_coverage > 0) {
+        let crop = writer.crop(out_w, out_h, crop_coverage)?;
+        log(&format!(
+            "coverage crop: {}x{} at x={}, y={} of {}x{}, at least {} of {} samples per colour before clipping ({}%)",
+            crop.w, crop.h, crop.x, crop.y, out_w, out_h, crop.floor, crop.peak, crop.percent
+        ));
+        if crop.w * crop.h < out_w * out_h / 10 {
+            log("WARNING: coverage crop keeps under 10% of the canvas. Check the result or lower --crop-coverage.");
+        }
+        if write_maps {
+            let full = writer.full_path();
+            write_rgb_f32_fits(&full, out_w, out_h, &out_r, &out_g, &out_b,
+                Some(&out_hdr), Some(kept_indices.len()), &history)?;
+        }
+        crop.apply([&mut out_r, &mut out_g, &mut out_b], out_w, &mut out_hdr);
+        (crop.w, crop.h)
+    } else {
+        (out_w, out_h)
+    };
+    write_rgb_f32_fits(&cfg.out, out_w, out_h, &out_r, &out_g, &out_b,
+        Some(&out_hdr), Some(kept_indices.len()), &history)?;
 
-    if let Some(writer) = maps {
+    if let Some(writer) = maps.filter(|_| write_maps) {
         let dir = writer.finish(&cfg.out)?;
         log(&format!("stack: full-canvas diagnostic maps in {}", dir.display()));
     }

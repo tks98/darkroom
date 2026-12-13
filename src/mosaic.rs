@@ -200,13 +200,18 @@ pub fn valid_mask_planes(planes: &[&[f32]], width: usize, height: usize, max_hol
 
 /// Largest axis-aligned all-True rectangle `(y, x, h, w)` via exact histogram stack algorithm.
 pub fn largest_rectangle(mask: &[bool], width: usize, height: usize) -> (usize, usize, usize, usize) {
+    largest_rectangle_by(width, height, 1, |i| mask[i])
+}
+
+pub(crate) fn largest_rectangle_by(
+    width: usize, height: usize, min_side: usize, valid: impl Fn(usize) -> bool,
+) -> (usize, usize, usize, usize) {
     let mut best = (0usize, 0usize, 0usize, 0usize, 0usize); // (area, y, x, h, w)
     let mut heights = vec![0usize; width];
     let mut stack: Vec<(usize, usize)> = Vec::with_capacity(width + 1);
     for r in 0..height {
-        let row = &mask[r * width..(r + 1) * width];
-        for c in 0..width {
-            heights[c] = if row[c] { heights[c] + 1 } else { 0 };
+        for (c, h) in heights.iter_mut().enumerate() {
+            *h = if valid(r * width + c) { *h + 1 } else { 0 };
         }
         stack.clear();
         for c in 0..=width {
@@ -216,7 +221,7 @@ pub fn largest_rectangle(mask: &[bool], width: usize, height: usize) -> (usize, 
                 if h0 >= h {
                     stack.pop();
                     let area = h0 * (c - s0);
-                    if area > best.0 {
+                    if area > best.0 && h0 >= min_side && c - s0 >= min_side {
                         best = (area, r + 1 - h0, s0, h0, c - s0);
                     }
                     start = s0;
@@ -426,7 +431,7 @@ fn resample_plane(
     out
 }
 
-fn shift_wcs(hdr: &mut FitsHeader, x0: usize, y0: usize) {
+pub(crate) fn shift_wcs(hdr: &mut FitsHeader, x0: usize, y0: usize) {
     if let Some(v) = hdr.get_f64("CRPIX1") {
         hdr.set_f64("CRPIX1", v - x0 as f64);
     }
