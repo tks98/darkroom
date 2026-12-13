@@ -1,0 +1,26 @@
+Darkroom for Mac · Alpha 1
+Apple silicon · macOS Sonoma 14 or later
+
+This local test build has an ad hoc signature. It has no Apple Developer ID
+signature or notarization. Keep it private. If macOS blocks the app, leave
+security settings in place and record the message for the developer.
+
+Copy Darkroom Alpha to Applications before opening it. Keep your originals
+and your existing projects backed up. Use a fresh test project.
+
+On the welcome screen, let Darkroom check your Mac. Choose Download files
+for the missing models and camera profiles. Allow about 700 MB plus space
+for your project. The first colour calibration for a target also needs an
+internet connection. StarNet is optional and is not included.
+
+Drop one Seestar S30 or S30 Pro exposure folder into the window. Check the
+frame count, suggested look and calibration. Choose Process. Try a look,
+crop the image, press B to compare and export a JPEG. Reopen Darkroom to
+check that your work resumes.
+
+If something goes wrong, note your Mac model, macOS version, stage and
+the exact message. Keep FITS, TIFF, project settings and logs private.
+Check screenshots for local paths or observing details before sharing.
+
+This build is based on darkroom, licensed under GPL-3.0-or-later.
+The licence is in the application bundle under Contents/Resources.

@@ -7,6 +7,24 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
+## Local Alpha 1
+
+Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
+
+```sh
+bash macos/test.sh
+bash macos/package-alpha.sh
+(cd target/alpha && shasum -a 256 -c *.dmg.sha256)
+```
+
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 1. The CLI has its own version. **About Darkroom** identifies the build.
+
+The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
+
+**Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+
+The alpha has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
+
 ## First launch
 
 Darkroom checks the processing engine, Metal support, the two required GraXpert models, camera colour profiles and optional StarNet installation. The checks run locally. A Mac without an available GPU can still stack on the CPU.
@@ -105,4 +123,4 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 2. **Interactive display.** Profile pan and zoom on mosaics before introducing an MTKView and tiled textures. Keep a SwiftUI fallback. Use reduced-resolution renders while dragging only after comparing them against full-resolution Rust output. A display preview must never become the export source.
 3. **Advanced processing.** Add stage history, input quality, stretch, masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
 
-This is a local development app. Distribution packaging, signing, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.
+This is a local development app. Developer ID distribution, notarization, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.

@@ -5,6 +5,8 @@ app.setActivationPolicy(.regular)
 app.appearance = NSAppearance(named: .darkAqua)
 let menu = NSMenu()
 let application = NSMenu()
+application.addItem(withTitle: "About Darkroom", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+application.addItem(.separator())
 application.addItem(withTitle: "Quit Darkroom", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
 let appItem = NSMenuItem()
 menu.addItem(appItem)
@@ -21,7 +23,7 @@ let window = NSWindow(contentRect:NSRect(x:0,y:0,width:min(1360, screen.width),h
     styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
 window.titlebarAppearsTransparent = true
 window.titleVisibility = .hidden
-window.title = "Darkroom"
+window.title = Bundle.main.object(forInfoDictionaryKey:"CFBundleName") as? String ?? "Darkroom"
 window.minSize = NSSize(width: 980,height:660)
 window.isReleasedWhenClosed = false
 let host = NSHostingView(rootView: Workspace(library:library))
