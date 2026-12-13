@@ -61,6 +61,8 @@ Keep the work directory outside the folders that hold your raw images and calibr
 
 ## Documentation
 
+See the [project direction](docs/project-direction.md) for the native app, agent integration, release priorities and comparison plan.
+
 - [Getting started](docs/getting-started.md): from install to a first finished image
 - [Installing](docs/install.md)
 - [Running darkroom in Docker](docs/docker.md)

@@ -1,0 +1,71 @@
+# Darkroom project direction
+
+**Baseline** · Mac Alpha 8, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+
+## The promise
+
+A smart telescope owner drops in last night’s observations, gets a photograph worth sharing, learns what they captured and adds another night next month without losing their favourite edit. An experienced photographer can inspect, reproduce and refine each decision. An agent can do the same work without operating a window.
+
+Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the library and reversible editing of Lightroom, the processing depth of PixInsight where it matters, and the sense of discovery of Stellarium. Start with native macOS. Keep the Rust engine usable from the CLI on macOS, Windows and Linux and leave room for other native applications.
+
+## Where we are
+
+The [Mac alpha](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions and automatic subject, star and background edits. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
+
+Current limits include a beginner import path aimed at original S30 and S30 Pro lights, controls split between Swift and Rust, per-render helper launches and Mac-only edit history. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
+
+## What to learn from other tools
+
+| Reference | What to bring into Darkroom |
+| --- | --- |
+| [Seestar](https://www.seestar.com/blogs/tutorial/deep-sky-stack) | Immediate first result and an obvious benefit for transferring data to a computer |
+| [Siril](https://siril.org/tutorials/seestar/) | Transparent processing, scripting and entry at different stages |
+| [PixInsight workflows](https://adamblockstudios.com/learning-path/pixinsight-core/) and [RC Astro](https://www.rc-astro.com/stand-alone-rc-astro-tools/) | Inspectable decisions, faithful detail restoration, masks and repeatable processes. Evaluate separately licensed tools separately |
+| [Astro Pixel Processor](https://www.astropixelprocessor.com/) | Integration across nights, local normalization and mosaic seams |
+| [Seti Astro Suite Pro](https://www.setiastro.com/seti-astro-suite-pro) | Guided setup, calibration matching and reusable histories |
+| [GraXpert](https://graxpert.com/) | Effective background and noise correction with minimal setup |
+
+## Release sequence
+
+### Alpha 9 · Shared engine and agent access — in progress
+
+**Acceptance task** — Find an authorised M31 project, inspect the current edit and masks, try three dust-lane treatments, compare identical areas, explain the choice and save a candidate the photographer can open in the native Versions menu. No screenshots, UI scripting or writes to the source photographs.
+
+- Share Rust operations between the app, structured CLI and a local [MCP](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) server over standard input and output. Keep the existing CLI and [editing skill](../skill/SKILL.md). Publish tool schemas, defaults, units, bounds, version information, structured errors and examples. No separate runtime or network listener.
+- Start with a selected project, metrics, direct image previews, masks, matched crops and disposable experiments. Allow file-based CLI use and inline image results for compatible clients. Return measurements with the image. Limit response size.
+- Add project discovery, settings, version proposals and human review. Preserve Alpha 7 and 8 histories. Share a version model with parent revision, source identity, settings, engine version, author, time, explanation, thumbnail and measurements. Reject stale writes. Keep drafts separate from current edits. Support compare, accept and discard.
+- Expand to frame inspection, import, adding a night, processing, job progress, cancellation, recovery, reusable recipes and explicit export. Document which operations require consent. Consider App Intents and Shortcuts after the shared API stabilises.
+- Keep decoded buffers, masks, inference sessions and GPU resources only when reusable. Key caches by inputs and relevant settings. Bound memory on 8, 16 and 32 GB machines. Separate thumbnail, draft, native inspection, full validation and export. Avoid recomputing unaffected stages.
+- Validate M31 variants, M42 highlight protection, M81 detail, M110 background and byte-identical native handoff. Measure time, peak memory, calls, bytes transferred and stages reused. Test concurrent editing, stale revisions, malformed requests, interruption and recovery.
+
+### Alpha 10 · Open existing photographs
+
+Accept original observations, supported linear stacked FITS from Seestar or other tools, linear and stretched TIFFs, JPEG/PNG and existing projects. Detect colour layout, linearity, orientation and metadata, ask when ambiguous and show the chosen entry stage. Never silently double-stretch, recalibrate or restack an integrated image. Validate S50 compatibility on real data before advertising it. Provide clear guidance for unsupported mono, Bayer or missing calibration data. Begin controlled comparisons with Siril and Seti Astro Suite Pro.
+
+### Alpha 11 · Guided finishing and visual experiments
+
+Combine analysis and masks. Suggest a few explainable edits for faint detail, bright cores, sky colour, star prominence, gradients, framing, clipping or oversharpening. Offer before/after, one-step undo and no change when evidence is weak. Add automatic inspection sheets for subject, highlights, dust lanes, faint structure, stars, background and corners. Keep coordinates and display mappings fixed between variants. Bring the agent comparison workflow into the UI.
+
+### Alpha 12 · Detail and restoration
+
+Evaluate PSF-aware deconvolution, multiscale detail, local contrast, star-aware sharpening, structure-aware denoising, improved mask boundaries and interactive gradient models. Inspect halos, ringing, colour shifts, false detail and loss of faint signal at 100%. Keep changes opt-in until proven on multiple fields. Preserve astronomical structure.
+
+### Alpha 13 · Explore the sky
+
+Use plate solutions for interactive object labels, star identification, constellation and coordinate overlays, field of view, object information and annotated exports. Carry geometry through rotation, mosaics and cropping. Explain uncertain or failed solutions. Build a personal atlas with integration totals across nights.
+
+### Alpha 14 · Advanced controls
+
+Keep brightness, colour, detail, background, stars and recommendations simple. Reveal histograms, stretch and RGB curves, black and white points, channel balance, manual masks, gradient and restoration controls, stage history, coverage and rejection maps, drizzle, mosaic options and reusable recipes on demand. Both modes edit the same document. Revisit heterogeneous sessions and normalization where comparisons show a visible benefit.
+
+### Beta and 1.0
+
+Beta 1 focuses on beginner usability, crash recovery, migration, accessible keyboard and small-screen workflows, private test distribution and external feedback. Beta 2 expands hardware, storage, operating system and compatibility testing. For public Mac distribution obtain Developer ID signing and notarization and verify a downloaded build on another Mac. Ship 1.0 when a new user can import, finish, resume, add observations and export reliably.
+
+## Evidence and safeguards
+
+- Use M31 for dust lanes, M42 for the Trapezium, M81 for small spiral structure, M110 for faint signal and M13 for crowded stars. Add emission nebula, light-polluted, short-integration and multi-night mosaic cases. Keep real data outside Git. Follow [repository rules](../AGENTS.md), including the StarNet restrictions.
+- Compare Seestar, automatic and manually refined Darkroom, Siril and Seti Astro. Add PixInsight and APP with appropriate licences. Record exact inputs, versions, hardware, operator time, decisions, time to first image, total runtime, peak RAM and temporary storage. Separate default workflows from expert tuning.
+- Inspect matched native crops blind. Report background level, gradient and noise, chromatic scatter, clipping, stellar width, eccentricity and colour, local contrast, halos, faint structure, registration, coverage and rejection. State measurement limits. Avoid a universal quality score.
+- Keep originals and masters read-only. Scope agent access explicitly. No arbitrary shell, automatic publishing, implicit licence acceptance or destructive export. Keep paths, site and device metadata private. Rebuild previews from pixels. A remote agent may receive returned images, so support measurements-only use. Require explicit permission for external sharing.
+- Defer general PixelMath, a new scripting language, mono/LRGB, planetary workflows, mount and observatory control, generative detail synthesis and training foundation models. Reopen stacking performance work for measured user impact or regressions.
