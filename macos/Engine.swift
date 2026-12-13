@@ -100,10 +100,15 @@ struct Info: Decodable {
     }
     var integration: String? {
         guard let count, let seconds = exposure else { return nil }
-        let minutes = (count * seconds / 60).rounded()
-        guard minutes.isFinite, minutes > 0, minutes < 1e8 else { return nil }
-        let total = Int(minutes)
-        return total < 60 ? "\(total)m" : "\(total/60)h \(total%60)m"
+        let duration = count * seconds
+        guard duration.isFinite, duration > 0, duration < 6e9 else { return nil }
+        let total = Int(duration.rounded())
+        if total == 0 { return "<1s" }
+        var parts: [String] = []
+        if total >= 3600 { parts.append("\(total/3600)h") }
+        if total/60 % 60 > 0 { parts.append("\(total/60 % 60)m") }
+        if total % 60 > 0 { parts.append("\(total % 60)s") }
+        return parts.joined(separator:" ")
     }
 
     func details(for id: URL) -> String {
@@ -232,6 +237,7 @@ final class Library: ObservableObject {
         shown = item.preview.flatMap(pixelImage) ?? item.image
     }
     func open() {
+        guard canChooseSource else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

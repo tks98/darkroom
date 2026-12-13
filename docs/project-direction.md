@@ -92,6 +92,8 @@ Keep new editing surfaces, the personal atlas and additional stacking options on
 
 **Next, check the automatic result on independent nights.** Beta 1 build 16 improved M81’s weak Gaia solution and uneven background. Check for lost faint colour around galaxies, sparse-field failures and excess smoothing on longer integrations. Compare the automatic export with a carefully edited one at the same scale. A beginner should get a usable result without discovering curves or diagnosing a plate solution.
 
+**Interface review.** [Build 18 findings and test checklist](beta-ui-review.md) cover first launch, opening folders, review, editing and export. Keep the native layout checks in CI and verify accessibility on hardware.
+
 **Exit test.** Observe new users importing one night, returning with another, recovering a cancelled job, comparing versions and exporting privately without guidance. Record where they stop, time to first image, mistakes and recovery. Prioritise repeated problems. Revisit advanced stretch, gradient tools, stage history, diagnostics, drizzle and reusable recipes only with a demonstrated user need.
 
 ### Beta and 1.0

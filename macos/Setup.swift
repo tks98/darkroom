@@ -174,7 +174,7 @@ struct SetupView: View {
                             Text("A file failed its check. Move the highlighted file or folder aside, then check again. Your existing files were left in place.").foregroundStyle(.orange)
                         }
                     }.padding(18).background(.white.opacity(0.065),in:RoundedRectangle(cornerRadius:14))
-                    starNet(report.star)
+                    if library.afterSetup == nil { starNet(report.star) }
                     if !report.missing.isEmpty {
                         Text("Choose Later to browse now. Processing will download any files it needs.").font(.callout).foregroundStyle(.secondary)
                     }

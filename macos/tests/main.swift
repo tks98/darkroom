@@ -29,6 +29,7 @@ precondition(library.drop([work]))
 wait { !library.busy }
 guard let session = library.current else { fatalError(library.error ?? "Open failed") }
 defer { try? FileManager.default.removeItem(at:session.historyFile) }
+checkWorkspaceLayout(session)
 var values = session.initial
 for key in ["sharpen", "hdr", "gamma"] {
     precondition(!DraftRenderer.supports([key:0.2], [key:0.5]))
@@ -326,6 +327,9 @@ precondition(returning.setup == nil && returning.current?.id == session.id)
 returning.stopPreview()
 print("First-launch checks passed")
 
+let timed = Info(values:[:],target:"M42",camera:nil,look:nil,subs:nil,count:31,exposure:30)
+precondition(timed.integration == "15m 30s")
+precondition(WorkProgress.elapsed(.infinity) == "—")
 precondition(WorkProgress.elapsed(0) == "0:00:00")
 precondition(WorkProgress.elapsed(3661) == "1:01:01")
 for invalid in ["tiles 1 0", "tiles -1 5", "rows 8 7", "frames 2", "unknown 1 2", "tiles 1 2 extra"] {
@@ -385,6 +389,10 @@ precondition(pixels.pixelsWide == 257 && pixels.pixelsHigh == 32)
 precondition(pixels.colorAt(x:30,y:4)!.redComponent > 0.8 && pixels.colorAt(x:30,y:27)!.redComponent < 0.2)
 let monitor = Library(), owner = OperationHandle()
 monitor.job = processing
+monitor.job?.stage = nil
+monitor.job?.excluded = [1]
+precondition(!monitor.drop([work]) && monitor.job?.excluded == [1])
+monitor.job?.stage = "finish"
 monitor.importing = owner
 monitor.previewInput(for:"finish",folder:inputs,owner:owner)
 wait { monitor.job?.stageImage != nil }

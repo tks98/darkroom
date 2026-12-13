@@ -191,11 +191,13 @@ struct ResultPanel: View {
                         else if highlighted == look { highlighted = nil }
                     }
                 }
+                Button("Adjust framing…") { library.beginCrop() }.disabled(!library.canFrame)
+            }.padding(20)
+        }.safeAreaInset(edge:.bottom,spacing:0) {
+            VStack(spacing:10) {
                 if !library.previewing && item.values != (item.rendered ?? item.initial) {
                     Button("Resume preview") { library.refresh() }.disabled(library.busy)
                 }
-                Button("Adjust framing…") { library.beginCrop() }.disabled(!library.canFrame)
-                Divider()
                 Button { library.export(jpeg:true) } label: {
                     Label("Export JPEG…",systemImage:"square.and.arrow.up").frame(maxWidth:.infinity)
                 }.buttonStyle(.borderedProminent).controlSize(.large).disabled(!library.canFrame)
@@ -204,7 +206,8 @@ struct ResultPanel: View {
                     Spacer()
                     Button("Continue editing") { library.closeLooks() }
                 }
-            }.padding(20)
+            }.padding(.horizontal,20).padding(.vertical,12)
+                .background(.bar)
         }.frame(width:344)
         .onChange(of:item.values.filter { noCrop[$0.key] != nil }) { _,_ in
             library.buildLookPreviews(item)

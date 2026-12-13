@@ -17,17 +17,17 @@ let library = Library(indexFile:ProjectIndex.file)
 // AppKit owns the main menu. A shortcut nested inside a SwiftUI Menu is
 // otherwise only available while that menu is open on Sonoma.
 final class WorkspaceCommands: NSObject, NSMenuItemValidation {
+    @objc func openFolder() { library.open() }
     @objc func importSource() { library.chooseExposures() }
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         if item.action == #selector(copyConfig) { return true }
         if item.action == #selector(revokeAll) {
             return !library.busy && NSApp.modalWindow == nil && FileManager.default.fileExists(atPath:AgentAccess.root.path)
         }
-        guard (library.current != nil || item.action == #selector(importSource)), library.setup == nil, library.job == nil,
-              !library.comparingStacks, !library.exploring, !library.selecting, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
-              NSApp.modalWindow == nil else { return false }
+        guard library.canChooseSource, NSApp.modalWindow == nil else { return false }
+        if item.action == #selector(importSource) || item.action == #selector(openFolder) { return true }
+        guard library.current != nil else { return false }
         switch item.action {
-        case #selector(importSource): return true
         case #selector(agentAccess):
             let shared = library.current.map { AgentAccess($0).grant != nil } ?? false
             item.title = shared ? "Stop Sharing This Project" : "Share Project with Agents…"
@@ -97,6 +97,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
 }
 let commands = WorkspaceCommands()
 commands.add("File", [
+    ("Open Folder…",#selector(WorkspaceCommands.openFolder),"o",false),
     ("Import…",#selector(WorkspaceCommands.importSource),"i",false),
     ("Add Observations…",#selector(WorkspaceCommands.addNight),"a",true),
     ("Compare Nights…",#selector(WorkspaceCommands.compareNights),"y",false),

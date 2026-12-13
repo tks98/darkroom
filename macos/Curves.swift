@@ -145,7 +145,7 @@ struct Curves: View {
             HStack {
                 Text("Feather")
                 Slider(value:Binding(get:{values["maskFeather",default:0]},set:{change("maskFeather",$0)}),in:-1...1)
-                    .disabled(mode==0)
+                    .disabled(mode==0).accessibilityLabel("Mask feather")
                 Button("Reset all") {
                     values.merge(toneDefaults) { _,v in v }
                     mask=false; drawing=false; render()

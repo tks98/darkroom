@@ -145,7 +145,7 @@ struct Workspace: View {
                 Spacer()
                 if library.current != nil && library.job == nil {
                     Button { library.chooseExposures() } label: { Label("Import", systemImage:"plus") }
-                    .keyboardShortcut("i").disabled(library.busy)
+                        .disabled(!library.canChooseSource)
                     Divider().frame(height:18)
                 }
                 if let item = library.current, library.job == nil {
@@ -221,7 +221,7 @@ struct Workspace: View {
                         }
                         Divider()
                         Button { library.open() } label: { Label("Open folder…",systemImage:"folder.badge.plus") }
-                            .buttonStyle(.plain).padding(10).keyboardShortcut("o")
+                            .buttonStyle(.plain).padding(10)
                     }.padding(.horizontal,10).padding(.top,18).padding(.bottom,6).frame(width:222)
                     Divider()
                 }
@@ -256,7 +256,7 @@ struct Workspace: View {
                                         Image(systemName:"sparkles").accessibilityLabel("Explore the sky")
                                     }.disabled(!library.canExport).help("Explore the sky (⇧⌘X)")
                                     VersionPicker(library:library,compact:compact)
-                                        .frame(width:compact ? 54 : 124,height:24)
+                                        .frame(width:compact ? 66 : 124,height:24)
                                         .help("Save or restore versions")
                                     let zoom = Picker("Zoom", selection:Binding(get:{ position.zoom },set:{ position = CanvasPosition(zoom:$0) })) {
                                         Text("Fit").tag(0.0)
@@ -312,7 +312,7 @@ struct Workspace: View {
         .overlay { if hovering { RoundedRectangle(cornerRadius:14).stroke(.blue,lineWidth:4).allowsHitTesting(false) } }
         .dropDestination(for:URL.self) { urls, _ in
             library.drop(urls)
-        } isTargeted: { hovering = $0 && !library.busy }
+        } isTargeted: { hovering = $0 && library.canChooseSource }
         .alert("Darkroom", isPresented: Binding(get:{ library.error != nil },set:{ if !$0 { library.error = nil } })) {
             Button("OK") { library.error = nil }
         } message: { Text(library.error ?? "") }

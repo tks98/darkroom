@@ -70,7 +70,8 @@ struct WorkProgress {
     }
 
     static func elapsed(_ seconds: TimeInterval) -> String {
-        let n = max(0, Int(seconds))
+        guard seconds.isFinite, seconds < Double(Int.max) else { return "—" }
+        let n = Int(max(0, seconds))
         return String(format:"%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
     }
 }
@@ -192,7 +193,13 @@ extension Library {
         return panel.runModal() == .OK ? panel.url : nil
     }
 
+    var canChooseSource: Bool {
+        setup == nil && job == nil && cropImage == nil && !busy && !opening &&
+            !dragging && !comparingStacks && !exploring && !selecting && !analyzing
+    }
+
     func chooseExposures() {
+        guard canChooseSource else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
@@ -202,7 +209,7 @@ extension Library {
     }
 
     func drop(_ urls: [URL]) -> Bool {
-        guard setup == nil, cropImage == nil, !busy, let url = urls.first, url.isFileURL else { return false }
+        guard canChooseSource, let url = urls.first, url.isFileURL else { return false }
         guard urls.count == 1 else { error = "Drop one target folder at a time."; return false }
         startImport(url)
         return true
@@ -464,7 +471,7 @@ struct ImportView: View {
                     }
                     Button { library.chooseExposures() } label: {
                         Label("Import…",systemImage:"folder").frame(minWidth:170)
-                    }.controlSize(.large).buttonStyle(.borderedProminent).keyboardShortcut("i")
+                    }.controlSize(.large).buttonStyle(.borderedProminent)
                     Text("Seestar S30 / S30 Pro   ·   FITS   ·   TIFF   ·   PNG   ·   JPEG").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,45).frame(width:540)
                     .background(.blue.opacity(0.035),in:RoundedRectangle(cornerRadius:22))
@@ -472,7 +479,7 @@ struct ImportView: View {
                         style:StrokeStyle(lineWidth:1.5,dash:[6,6])) }
                 Button { library.open() } label: {
                     Label("Open folder…",systemImage:"folder.badge.gearshape")
-                }.buttonStyle(.plain).foregroundStyle(.blue).keyboardShortcut("o")
+                }.buttonStyle(.plain).foregroundStyle(.blue)
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
     }
@@ -591,7 +598,8 @@ struct ImportView: View {
                 if scan.duplicates > 0 {
                     Label("Skipped \(scan.duplicates) duplicate exposures. Originals untouched.", systemImage:"doc.on.doc")
                 }
-                Label(scan.flagged == 0 ? "No quality warnings" : "\(scan.flagged) quality warnings. Final selection happens during stacking.",
+                let warnings = scan.flagged == 1 ? "1 quality warning" : "\(scan.flagged) quality warnings"
+                Label(scan.flagged == 0 ? "No quality warnings" : warnings + ". Final selection happens during stacking.",
                       systemImage:scan.flagged == 0 ? "checkmark.circle" : "info.circle")
                 Divider()
                 Text("Recommended look").font(.headline)
@@ -601,10 +609,8 @@ struct ImportView: View {
                     }
                 }.labelsHidden().pickerStyle(.segmented)
                 Text(job.look == scan.look ? scan.reason : "Using your selected look.").foregroundStyle(.secondary)
-                if job.look != "cluster" {
+                if scan.starNet && job.look != "cluster" {
                     Toggle("Separate stars with StarNet", isOn:Binding(get:{ job.separate },set:{ library.job?.separate = $0 }))
-                        .disabled(!scan.starNet)
-                    if !scan.starNet { Text("StarNet is unavailable. Stars will stay in the image.").foregroundStyle(.secondary) }
                 }
                 Divider()
                 HStack {
@@ -648,7 +654,7 @@ struct ImportView: View {
             }.frame(maxWidth:490).padding(24).background(Color(white:0.135), in:RoundedRectangle(cornerRadius:18)).padding(16)
         }.safeAreaInset(edge:.bottom, spacing:0) {
             HStack {
-                Button("Cancel") { library.job = nil }
+                Button("Cancel") { library.job = nil }.keyboardShortcut(.cancelAction)
                 Spacer()
                 Text("\(scan.count - job.excluded.count) selected · " + WorkProgress.elapsed(Double(scan.count - job.excluded.count)*scan.exposure))
                     .font(.callout.monospacedDigit())

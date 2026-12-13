@@ -216,10 +216,10 @@ struct ProjectBrowser: View {
                         Text("Open a project or drop an image or Seestar folder here.").foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("Open folder…") { library.open() }.keyboardShortcut("o")
+                    Button("Open folder…") { library.open() }
                     Button { library.chooseExposures() } label: {
                         Label("Import…",systemImage:"plus")
-                    }.buttonStyle(.borderedProminent).keyboardShortcut("i")
+                    }.buttonStyle(.borderedProminent)
                 }.controlSize(.large)
                 ForEach(library.projects.interrupted ?? []) { pending in
                     HStack(spacing:16) {
