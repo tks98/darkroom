@@ -48,6 +48,8 @@ pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
         // 4: common-footprint framing, negative CFA bounds and mosaic drizzle weights.
         "stack" => 4,
+        // Retry weak Gaia solutions before SPCC.
+        "color" => 3,
         // 3: odd-stride tiles can no longer overrun the padded image.
         "denoise" => 3,
         // 3: with sky_strength, the sky version is stretched with the target's curve.
@@ -63,9 +65,9 @@ pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
     let every = darks::list_subs(subs, "*.fit");
     let chosen = darks::list_subs(subs, sub_glob);
     if !chosen.is_empty() {
-        (chosen, true)
+        (darks::unique_lights(chosen), true)
     } else {
-        (every, false)
+        (darks::unique_lights(every), false)
     }
 }
 
@@ -510,6 +512,7 @@ pub fn run_stage_bge(work: &Path, s: &Settings) -> Result<()> {
         &dst,
         &bg_dst,
         s.get_f64("bge", "smoothing"),
+        s.get_bool("bge", "residual_chroma"),
         s.get_bool("bge", "cpu"),
         |m| slog.log(m),
     )?;
@@ -835,6 +838,9 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
         }
         "bge" => {
             let mut params = serde_json::json!({"smoothing": s.get_f64("bge", "smoothing")});
+            if s.get_bool("bge", "residual_chroma") {
+                params["residual_chroma"] = serde_json::json!(true);
+            }
             if s.get_bool("bge", "cpu") {
                 params["cpu"] = serde_json::json!(true);
             }
@@ -1128,6 +1134,29 @@ pub fn run_pipeline(
     force: bool,
     from_explicit: bool,
 ) -> Result<()> {
+    run_pipeline_observed(work, s, from, to, force, from_explicit, |_| {})
+}
+
+// The workspace helper handles exactly one job per process. CLI runs leave this
+// unset. The callback can run on a Rayon worker during frame preparation.
+type Progress = fn(&str, usize, usize);
+static PROGRESS: std::sync::OnceLock<Progress> = std::sync::OnceLock::new();
+
+pub fn set_progress_observer(observer: Progress) {
+    let _ = PROGRESS.set(observer);
+}
+
+pub(crate) fn progress(unit: &str, done: usize, total: usize) {
+    if let Some(report) = PROGRESS.get() {
+        report(unit, done, total);
+    }
+}
+
+/// Notify front ends only for stages that actually run.
+pub fn run_pipeline_observed(
+    work: &Path, s: &Settings, from: &str, to: &str, force: bool,
+    from_explicit: bool, mut started: impl FnMut(&str),
+) -> Result<()> {
     let work = resolve_path(work);
     fs::create_dir_all(&work)?;
     let i = STAGES
@@ -1189,6 +1218,7 @@ pub fn run_pipeline(
             starnet_checked = true;
         }
         forget_params(&work, stage);
+        started(stage);
         println!("== {stage}");
         let t0 = Instant::now();
         match stage {
@@ -1236,7 +1266,18 @@ pub struct InitArgs {
     pub force: bool,
 }
 
+pub(crate) fn recipe_key_allowed(section: &str, key: &str) -> bool {
+    matches!(section, "stretch" | "finish" | "denoise")
+        || (section == "bge" && key == "residual_chroma")
+        || (section == "stack" && matches!(key, "keep_fwhm" | "keep_round"))
+}
+
 pub fn run_init(a: &InitArgs) -> Result<()> {
+    run_init_with_recipe(a, HashMap::new())
+}
+
+/// Save front-end processing choices alongside the detected session settings.
+pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>) -> Result<()> {
     let work = resolve_path(&a.work);
     let dest = work.join(CONFIG_NAME);
     if dest.exists() && !a.force {
@@ -1357,6 +1398,12 @@ pub fn run_init(a: &InitArgs) -> Result<()> {
         }
     }
 
+    for ((section, key), value) in recipe {
+        if !recipe_key_allowed(&section, &key) {
+            return Err(StageError::new("unexpected recipe section"));
+        }
+        explicit.insert((section, key), value);
+    }
     let effective = resolve(&work, None, &explicit, false)?;
     let exp_str = match (sv.exposure(), sv.total_seconds()) {
         (Some(e), Some(tot)) => format!("{e} s each, {} in total", darks::format_duration(tot)),

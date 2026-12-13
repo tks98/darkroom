@@ -25,7 +25,7 @@ use crate::star_reduce;
 #[command(
     name = "darkroom",
     version,
-    about = "Pure-Rust cross-platform GPU astrophotography pipeline: stack, BGE, SPCC, denoise, deconv, stretch, star removal, finish."
+    about = "Stack and edit deep-sky images with the Darkroom Rust engine. Use the CLI directly or start an MCP session."
 )]
 pub(crate) struct Cli {
     #[command(subcommand)]
@@ -34,6 +34,20 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
+    /// Map catalogue objects to a solved project as JSON
+    Sky {
+        #[arg(long)] work: PathBuf,
+        /// Install the optional verified all-sky catalogue
+        #[arg(long)] download: bool,
+        /// Visible rectangle in top-left pixels (x y width height)
+        #[arg(long,num_args=4)] crop: Option<Vec<usize>>,
+    },
+    #[command(hide = true)]
+    ImportWorker,
+    /// Run a single JSON tool call from stdin against a private editing snapshot
+    Agent(crate::agent::Options),
+    /// Serve a single editing snapshot over MCP stdio
+    Mcp(crate::agent::Options),
     /// Write a commented darkroom.toml for a new target from the subs' FITS headers
     Init {
         #[arg(long)]
@@ -126,6 +140,9 @@ pub(crate) enum Cmd {
         config: Option<PathBuf>,
         #[arg(long)]
         smoothing: Option<f64>,
+        /// Suppress a broad single-channel cast in broadband galaxy fields
+        #[arg(long)]
+        residual_chroma: bool,
         #[arg(long)]
         cpu: bool,
     },
@@ -489,6 +506,14 @@ pub fn run_cli() -> i32 {
 fn dispatch(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Doctor { .. } => unreachable!(),
+        Cmd::Agent(options) => crate::agent::run(options, false),
+        Cmd::ImportWorker => crate::import::execute().map_err(|e| StageError::new(e.to_string())),
+        Cmd::Sky {work,download,crop} => {
+            let rect = crop.map(|v|v.try_into().unwrap()).unwrap_or([0;4]);
+            println!("{}", crate::sky::map(&work,rect,download)?);
+            Ok(())
+        }
+        Cmd::Mcp(options) => crate::agent::run(options, true),
         Cmd::Init {
             work, subs, dark, dark_library, no_dark, bias, flats, camera, look, name, force,
         } => run_init(&InitArgs {
@@ -587,8 +612,9 @@ fn dispatch(cmd: Cmd) -> Result<()> {
                 pipeline::stack_with_report(&work, &table, &out, options, maps)
             })
         }
-        Cmd::Bge { work, config, smoothing, cpu } => {
+        Cmd::Bge { work, config, smoothing, residual_chroma, cpu } => {
             let mut ov = HashMap::new();
+            if residual_chroma { ov.insert(("bge".into(),"residual_chroma".into()),Val::Bool(true)); }
             if let Some(v) = smoothing { ov.insert(("bge".into(), "smoothing".into()), Val::Float(v)); }
             if cpu { ov.insert(("bge".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;

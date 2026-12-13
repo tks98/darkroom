@@ -1,5 +1,7 @@
 # Using darkroom
 
+This page covers the CLI. For visual editing, project versions and export, see the [Mac guide](../macos/README.md).
+
 ## A new target
 
 Describe the target once, then run it:

@@ -1,6 +1,8 @@
 # Using darkroom with an AI agent
 
-`skill/SKILL.md` teaches an AI agent to run darkroom the way darkroom was developed. The agent runs one stage at a time on a new target and looks at the result of each stage before it continues. The skill follows the [Agent Skills](https://agentskills.io) format: a folder with a `SKILL.md` that has a `name` and a `description`. Any agent that loads skills from a folder can therefore use it. Claude Code is the only agent it has been used with.
+For a client that supports MCP, start with the [local agent workflow](agent-workflow.md). The shell skill below is another way to drive the CLI.
+
+`skill/SKILL.md` teaches an AI agent to run darkroom the way darkroom was developed. The agent runs one stage at a time on a new target and looks at the result of each stage before it continues. The skill follows the [Agent Skills](https://agentskills.io) format: a folder with a `SKILL.md` that has a `name` and a `description`. Any agent that loads skills from a folder can therefore use it.
 
 The agent needs to run shell commands. It should also be able to look at images. If it cannot, the skill tells it to report the measurements and to ask you to look at the previews instead.
 

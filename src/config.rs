@@ -327,6 +327,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "stack", key: "pixfrac", typ: Float, default: Val::Float(0.8), doc: "drop shrink factor for Bayer Drizzle (0.1 to 1.0; smaller = sharper but needs more dithered subs)" },
         SchemaEntry { section: "stack", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run stacking on the CPU instead of the GPU (Metal / DX12 / Vulkan via wgpu)" },
         // [bge]
+        SchemaEntry { section: "bge", key: "residual_chroma", typ: Bool, default: Val::Bool(false), doc: "reduce a broad single-channel cast in broadband galaxy fields" },
         SchemaEntry { section: "bge", key: "smoothing", typ: Float, default: Val::Float(0.1), doc: "GraXpert background smoothing" },
         SchemaEntry { section: "bge", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run on the CPU instead of the GPU" },
         // [color]

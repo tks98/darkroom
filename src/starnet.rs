@@ -317,6 +317,9 @@ pub fn check_gatekeeper(backend: &StarNetBackend) -> GatekeeperVerdict {
 }
 
 pub fn require_runnable(backend: &StarNetBackend) -> Result<()> {
+    if !is_exec(&backend.exe()) {
+        return Err(StageError::new("The selected StarNet command is not executable.".to_string()));
+    }
     let v = check_gatekeeper(backend);
     if let Some(prob) = v.problem {
         let fix = v.fix.map(|f| format!(". {f}")).unwrap_or_default();

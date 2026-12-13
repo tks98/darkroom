@@ -31,6 +31,7 @@ dist/
 process/
 logs/
 .denoise-prediction.bin
+.darkroom-import.json
 *.maps*/stack.sha256
 work/
 work-*/

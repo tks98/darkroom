@@ -985,6 +985,7 @@ impl GpuStacker {
                 drop(view);
                 stage_b[slot].unmap();
                 result.transpose()?;
+                crate::pipeline::progress("rows", p_y0 + p_npix / out_w, out_h);
             }
             Ok(())
         };
@@ -1576,6 +1577,7 @@ impl GpuStacker {
                 drop(view);
                 stage_b[slot].unmap();
                 result.transpose()?;
+                crate::pipeline::progress("rows", p_y0 + p_npix / out_w, out_h);
             }
             Ok(())
         };

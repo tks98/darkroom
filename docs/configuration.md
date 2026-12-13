@@ -97,11 +97,16 @@ Compare before you rely on them. In the M13 data, thin cloud crossed several fra
 | Key | Default | Meaning |
 |---|---|---|
 | `smoothing` | 0.1 | background smoothing of GraXpert's model |
+| `residual_chroma` | false | check for a broad single-channel cast after the model and subtract a bounded estimate before colour calibration |
 | `cpu` | false | run on the CPU instead of the GPU |
 
 If `bge_background.fits` shows the outline of the target, the model has taken real signal with it. Then raise `smoothing`.
 
+Use `darkroom bge --residual-chroma` for broadband galaxy fields. The check looks for coherent variation in one channel exceeding three times the spread in each of the others. The saved background includes any correction. Disable it for emission fields or if real diffuse colour appears in the background model.
+
 ## [color]
+
+When the first plate solution is weak, darkroom retries with green-channel stars and a smaller Gaia search area. Calibration requires at least 15 matches with a measured RMS error of at most 1.5 pixels. If it stops on a sparse field, check the pointing, focal length and pixel size before retrying.
 
 | Key | Default | Meaning |
 |---|---|---|

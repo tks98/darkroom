@@ -262,6 +262,21 @@ fn load_white_ref(db: &Path, name: &str) -> Result<[f64; N_WL]> {
     )))
 }
 
+/// Exercise the same curve readers as colour calibration, without a network request.
+pub fn check_seestar_database(db: &Path) -> Result<()> {
+    for name in ["seestar-s30", "seestar-s30-pro"] {
+        let (preset, meta, _, _) = crate::config::load_camera(name, None)?;
+        let sensor = preset.get("color").and_then(|v| v.get("sensor")).and_then(|v| v.as_str())
+            .ok_or_else(|| StageError::new(format!("missing sensor for {name}")))?;
+        load_osc_sensor(db, sensor)?;
+        for filter in meta.filters.values() {
+            load_osc_filter(db, filter)?;
+        }
+    }
+    load_white_ref(db, "Average Spiral Galaxy")?;
+    Ok(())
+}
+
 fn integrate_band(y: &[f64; N_WL], min_wl: f64, max_wl: f64) -> f64 {
     if min_wl <= WL_MIN && max_wl >= xpsampled_wl(N_WL - 1) {
         let mut s = 0.5 * (y[0] + y[N_WL - 1]);
@@ -776,6 +791,30 @@ pub fn plate_solve(
     Ok((wcs, n_final, rms))
 }
 
+fn reliable_solution(count:usize,rms:f64)->bool {
+    // A zero RMS is the unrefined triangle hypothesis, with no measured residual.
+    count >= 15 && rms > 0. && rms <= 1.5
+}
+
+// Reduce confusion from stars outside the short side of a rectangular frame.
+// Only narrow the matching catalogue, never the subsequent photometry.
+pub(crate) fn solve_green(xy:&[(f64,f64)], cat:&[GaiaXpStar], ra:f64, dec:f64,
+    w:usize,h:usize,focal:f64,pixel:f64) -> Option<(TanWcs,usize,f64)> {
+    let solve = |stars:&[GaiaXpStar]| plate_solve(xy,stars,ra,dec,w,h,focal,pixel)
+        .ok().filter(|(_,n,rms)| reliable_solution(*n,*rms));
+    let side = w.min(h) as f64 * crate::mosaic::scale_arcsec(focal,pixel) / 3600.;
+    solve(cat).or_else(|| {
+        // Try the inscribed circle, then leave a margin for field rotation
+        // and a small difference between pointing and image centre.
+        [0.51, 0.45].into_iter().find_map(|fraction| {
+            let center: Vec<_> = cat.iter()
+                .filter(|s| crate::mosaic::separation_deg(ra,dec,s.ra,s.dec) <= side * fraction)
+                .cloned().collect();
+            solve(&center)
+        })
+    })
+}
+
 // ---------------------------------------------------------------- Photometry & Siegel SPCC
 
 fn aperture_flux(
@@ -989,8 +1028,16 @@ pub fn run_color<F: FnMut(&str)>(
         lum[i] = 0.2126 * r[i] + 0.7152 * g[i] + 0.0722 * b[i];
     }
     let (img_xy, med_fwhm) = detect_stars_lum(&lum, w, h, 160);
-    let (wcs, n_match, rms_px) =
-        plate_solve(&img_xy, &cat, ra0, dec0, w, h, p.focal, p.pixel)?;
+    let first = plate_solve(&img_xy, &cat, ra0, dec0, w, h, p.focal, p.pixel);
+    let (wcs, n_match, rms_px) = match first {
+        Ok(solution) if reliable_solution(solution.1, solution.2) => solution,
+        _ => {
+            log("color: weak initial solve, retrying on green with a central Gaia search");
+            let (xy, _) = detect_stars_lum(g, w, h, 220);
+            solve_green(&xy, &cat, ra0, dec0, w, h, p.focal, p.pixel)
+                .ok_or_else(|| StageError::new("Cannot confirm the plate solution for colour calibration. Check the pointing, camera profile and image scale."))?
+        }
+    };
     log(&format!(
         "color: local plate solve matched {n_match} Gaia stars (RMS {rms_px:.2} px, scale {:.2}\"/px, center RA {:.4}, Dec {:+.4}) in {:.2}s",
         wcs.pixel_scale_arcsec(),
@@ -1211,4 +1258,12 @@ pub fn run_color<F: FnMut(&str)>(
         t0.elapsed().as_secs_f64()
     ));
     Ok(())
+}
+
+#[test]
+fn calibration_requires_measured_residuals() {
+    assert!(!reliable_solution(93, 0.));
+    assert!(!reliable_solution(6, 2.12));
+    assert!(!reliable_solution(30, f64::NAN));
+    assert!(reliable_solution(16, 0.61));
 }

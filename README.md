@@ -1,12 +1,24 @@
-# darkroom
+# Darkroom
 
-Fast, pure-Rust astrophotography editing from the command line, with cross-platform GPU acceleration. Use it directly or through an agent.
+Turn a folder of Seestar exposures into a finished deep-sky photograph. **Darkroom for Mac** guides you through choosing frames, stacking, editing and exporting. Add another night later and compare both results without losing your earlier edits.
 
-Point it at a folder of sub-frames from a night of imaging. **darkroom** calibrates, registers, and stacks them on the GPU (`wgpu`: Metal on macOS, DirectX 12 on Windows, Vulkan on Windows/Linux, with automatic multi-core CPU fallback), removes the sky gradient and noise with [GraXpert](https://graxpert.com)'s ONNX models (CoreML / DirectML / CUDA / CPU via `ort`), plate-solves and calibrates colour locally against ESA Gaia star spectra, stretches the linear data, optionally separates stars with [StarNet](https://www.starnetastro.com), and finishes the image. It is a single native binary with **no Python, Siril, or GraXpert program to install**.
+The same Rust engine powers a **command-line tool** on macOS, Windows and Linux. For automation, the current source also provides an opt-in local **MCP server** that can process approved inputs, compare previews and propose edits.
+
+[Mac beta](#darkroom-for-mac) · [CLI quick start](#quick-start) · [Agent workflow](docs/agent-workflow.md) · [Gallery](docs/gallery.md)
 
 ![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-gold core, a golden inner disk with brown dust lanes and fainter lilac outer arms. Right: M42, the Orion Nebula, a pink-magenta cloud with folds of bright gas at its centre, blue-white outer wings and dark dust, with the blue Running Man Nebula above it.](docs/images/m31_m42_2026-12-12.jpg)
 
 I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 9 h 49 min of 30 s subs. Right, M42: two nights, 5 h 52 min. Both were processed with the Rust version. The [gallery](docs/gallery.md) also includes M81/M82, M110 and M13. See the 1:1 crops for examples of [highlight protection and colour noise reduction](docs/tuning.md#highlight-protection-and-colour-noise-reduction).
+
+## Darkroom for Mac
+
+**Beta 1 · Build 20** runs on Apple silicon with macOS Sonoma 14 or later. See the [installation options](docs/install.md#darkroom-for-mac) and [Build 20 notes](docs/releases/macos-0.1.0-beta.1-build.20.md). The test DMG is ad hoc signed and macOS may block it. Back up projects before opening them in the beta.
+
+![Darkroom showing the Orion Nebula after stacking 31 exposures, with the Balanced look selected and JPEG and TIFF export options](docs/images/mac_workspace_beta1_20_2026-12-13.png)
+
+1. Drop in a Seestar S30 or S30 Pro folder. Review the frames and click **Process**. Already have an image? [Import a photograph](macos/README.md#import-a-photograph).
+2. Click a look, compare with **B**, and save versions with **⌘S**. Use Guide, curves or selective edits to refine the result.
+3. Export with **⌘E**. To combine sessions, [add observations](macos/README.md#living-projects) and compare nights.
 
 ## Compared with the Seestar's own stack
 
@@ -31,6 +43,8 @@ darkroom runs seven stages. Each stage reads the previous stage's output from a 
 An optional `deconv` stage sharpens the linear image with GraXpert's deconvolution ONNX model. darkroom skips a stage when its output is up to date. A change to a finishing setting therefore reruns only the last stage or two. [How it works](docs/pipeline.md) has the details.
 
 ## Quick start
+
+**Command line.** The stable v2.0.0 archives contain the CLI. Build from this source for the latest features, including `sky` and `mcp`. Neither workflow requires Python, Siril or the GraXpert application. StarNet is optional.
 
 The [releases page](https://github.com/tks98/darkroom/releases) has ready-built programs for macOS on Apple Silicon, Windows and Linux (see [install](docs/install.md#download-a-release)). To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
 
@@ -59,6 +73,11 @@ Keep the work directory outside the folders that hold your raw images and calibr
 
 ## Documentation
 
+To identify objects in a solved project, run `darkroom sky --work WORK --download` once to install the optional catalogue. Omit `--download` for offline use. The command returns JSON with pixel positions. The [Mac sky viewer](macos/README.md#explore-the-sky) can export a labelled JPEG.
+
+See the [project direction](docs/project-direction.md) for the native app, agent integration, release priorities and comparison plan.
+
+- [Agent workflow](docs/agent-workflow.md) · process an approved source over MCP, compare edits and export, or work on shared Mac snapshots
 - [Getting started](docs/getting-started.md): from install to a first finished image
 - [Installing](docs/install.md)
 - [Running darkroom in Docker](docs/docker.md)
