@@ -163,7 +163,7 @@ fn http_agent() -> ureq::Agent {
         .build()
 }
 
-fn download_verified<F: FnMut(&str)>(
+pub(crate) fn download_verified<F: FnMut(&str)>(
     url: &str,
     dst: &Path,
     expected_bytes: u64,

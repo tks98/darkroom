@@ -24,7 +24,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
             return !library.busy && NSApp.modalWindow == nil && FileManager.default.fileExists(atPath:AgentAccess.root.path)
         }
         guard (library.current != nil || item.action == #selector(importSource)), library.setup == nil, library.job == nil,
-              !library.comparingStacks, !library.selecting, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
+              !library.comparingStacks, !library.exploring, !library.selecting, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
               NSApp.modalWindow == nil else { return false }
         switch item.action {
         case #selector(importSource): return true
@@ -35,7 +35,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
         case #selector(addNight): return library.canExport && library.current?.info.nativeProject == true
         case #selector(compareNights): return library.canExport && !library.relatedStacks.isEmpty
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
-        case #selector(snapshot), #selector(proposal), #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
+        case #selector(explore), #selector(snapshot), #selector(proposal), #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
         case #selector(redoEdit): return library.current?.history.canRedo == true
         case #selector(reset): return library.current?.adjustmentCount != 0
@@ -50,6 +50,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     @objc func snapshot() { library.agentSnapshot(importing:false) }
     @objc func proposal() { library.agentSnapshot(importing:true) }
     @objc func selective() { library.selecting = true }
+    @objc func explore() { library.exploring = true }
     @objc func analyze() { library.analyzing = true }
     @objc func saveVersion() { library.nameVersion() }
     @objc func restoreLatest() {
@@ -109,6 +110,7 @@ commands.add("Edit", [
 ])
 
 commands.add("View", [
+    ("Explore the Sky…",#selector(WorkspaceCommands.explore),"x",true),
     ("Zoom In",#selector(WorkspaceCommands.zoomIn),"=",false),
     ("Zoom Out",#selector(WorkspaceCommands.zoomOut),"-",false),
     ("Fit Image",#selector(WorkspaceCommands.fit),"0",false),

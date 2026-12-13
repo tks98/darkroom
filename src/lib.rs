@@ -12,6 +12,7 @@
 pub mod analysis;
 mod detail;
 pub mod selective;
+pub mod sky;
 pub mod experiment;
 mod agent;
 pub mod archive;

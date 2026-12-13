@@ -109,6 +109,10 @@ struct Workspace: View {
                 if let item = library.current {
                     StackComparison(library:library,item:item,choices:library.relatedStacks)
                 }
+            }.sheet(isPresented:$library.exploring) {
+                if let item = library.current, let shown = library.shown {
+                    SkySheet(library:library,item:item,image:shown)
+                }
             }.sheet(isPresented:$library.selecting) {
                 if let item = library.current, let shown = library.shown {
                     SelectiveSheet(library:library,item:item,base:shown)
@@ -244,6 +248,9 @@ struct Workspace: View {
                                     } label: { Label("Nights",systemImage:"moon.stars") }
                                     .fixedSize().disabled(!library.canExport)
                                 }
+                                Button { library.exploring = true } label: {
+                                    Image(systemName:"sparkles").accessibilityLabel("Explore the sky")
+                                }.disabled(!library.canExport).help("Explore the sky (⇧⌘X)")
                                 VersionPicker(library:library,compact:sidebar && !library.showingLooks)
                                     .frame(width:sidebar && !library.showingLooks ? 48 : 112,height:24)
                                     .help("Save or restore versions")

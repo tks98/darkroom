@@ -39,6 +39,7 @@ fn tools(session: &Router) -> Vec<Value> {
         list.push(tool("darkroom_propose","Write one new candidate for human review at the configured destination. Leaves the active version unchanged.",json!({"revision":{"type":"string"},"name":{"type":"string","minLength":1,"maxLength":80},"settings":settings}),vec!["revision","name","settings"]));
     }
     if session.processing.is_some() {
+        list.push(tool("darkroom_sky","List catalogue objects and constellation segments in the completed project. Uses local data only. Pixel positions start at the top-left edge.",json!({}),vec![]));
         let index = json!({"type":"integer","minimum":0});
         list.push(tool("darkroom_inspect_source","Inspect the approved image or lights. If groups are returned, inspect again with one group index.",json!({"group":index}),vec![]));
         list.push(tool("darkroom_frames","Read up to 100 inspected light quality records by zero-based offset.",json!({"offset":index}),vec![]));

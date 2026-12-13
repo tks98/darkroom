@@ -297,6 +297,7 @@ fn process_one_source_and_export_without_changing_original() {
         )["isError"],
         true
     );
+    assert_eq!(call("darkroom_sky", json!({}))["isError"], true);
     let export = call("darkroom_export", json!({"format":"tiff"}));
     assert_eq!(
         fs::read(project.join(export["structuredContent"]["file"].as_str().unwrap())).unwrap(),

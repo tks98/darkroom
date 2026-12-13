@@ -1,4 +1,4 @@
-# Agent workflow · Alpha 12
+# Agent workflow · Alpha 13
 
 ## Process a new project
 
@@ -176,6 +176,14 @@ M42 stack processed with stretch and finish.
 The Sonoma VM ran the packaged app on a small M31 JPEG and the full M42
 stack. Checks included matched inspection, switching treatments, cancellation,
 applying a selective edit and undoing it.
+
+## Sky identification in Alpha 13
+
+After a `--source` job completes, call `darkroom_sky` with `{}`. It returns the frame dimensions, approximate arcseconds per pixel, catalogue objects at pixel positions measured from the top-left edge, constellation segments and star-match counts. Object names reveal the target even with metrics-only access. Treat deep-sky entries as predicted positions. Avoid claiming a detection from a label alone.
+
+This tool uses local data only. Install the [optional catalogue](../macos/README.md#explore-the-sky-in-alpha-13) in the app or with `darkroom sky --work WORK --download` with permission. Unsupported projects return an error. Library and snapshot sessions do not offer sky identification. For a region use the CLI with `--crop X Y WIDTH HEIGHT` to get crop-relative positions.
+
+On real projects the full-frame checks confirmed 5 of 6 catalogue stars on M31, 18 of 24 on M42, 6 of 6 on M81 and 6 of 6 on M110. M81 needed a fresh local solve with 45 Gaia matches. A stretch-only M42 project recovered with 206 matches. These narrow fields contained no constellation segments, so line clipping was checked synthetically.
 
 ## Alpha 12 validation
 

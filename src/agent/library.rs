@@ -110,7 +110,7 @@ impl Router {
             return Err(invalid("No current job"));
         }
         if let Some(worker) = &mut self.processing {
-            if matches!(name, "darkroom_inspect_source" | "darkroom_frames" | "darkroom_process" | "darkroom_processing" | "darkroom_export") {
+            if matches!(name, "darkroom_inspect_source" | "darkroom_frames" | "darkroom_process" | "darkroom_processing" | "darkroom_export" | "darkroom_sky") {
                 return worker.call(name, args, &mut self.cached, self.metrics_only)
             }
             if self.cached.is_none() { return Err(invalid("Finish processing before editing")) }

@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Alpha 12, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Alpha 13, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -72,7 +72,9 @@ The [Detail control](../macos/README.md#detail-and-restoration-in-alpha-12) adds
 
 ### Alpha 13 · Explore the sky
 
-Use plate solutions for interactive object labels, star identification, constellation and coordinate overlays, field of view, object information and annotated exports. Carry geometry through rotation, mosaics and cropping. Explain uncertain or failed solutions. Build a personal atlas with integration totals across nights.
+[Explore the sky](../macos/README.md#explore-the-sky-in-alpha-13) uses verified plate solutions for interactive catalogue labels, bright stars, constellation figures and boundaries, field of view and annotated JPEGs. The CLI and source-based agents share the Rust projection code.
+
+**Follow-up** — Test more wide fields and mosaics, carry geometry through finish-stage crops, add optional coordinate grids and build a personal atlas with integration totals across nights. Investigate weak colour-stage solutions separately before changing calibration defaults.
 
 ### Alpha 14 · Advanced controls
 

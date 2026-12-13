@@ -135,6 +135,7 @@ final class Library: ObservableObject {
     var setupPreferences = UserDefaults.standard
     @Published var hoveringLook: Look?
     @Published var comparingStacks = false
+    @Published var exploring = false
     @Published var selecting = false
     @Published var analyzing = false
     @Published var showingLooks = false
@@ -209,7 +210,7 @@ final class Library: ObservableObject {
         if panel.runModal() == .OK { openProjects(panel.urls) }
     }
     var canExport: Bool {
-        canFrame && !selecting && !comparingStacks && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
+        canFrame && !exploring && !selecting && !comparingStacks && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
     }
 
     func export(jpeg: Bool) {

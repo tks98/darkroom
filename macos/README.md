@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 12
+## Local Alpha 13
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 12. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 13. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -63,6 +63,16 @@ The app asks about FITS and TIFF because the file type alone cannot establish li
 Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Configuration** provides local MCP settings. Review incoming candidates under **Versions**. Stop sharing from File to revoke access and remove the shared copy.
 
 For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
+
+## Explore the sky in Alpha 13
+
+Open a processed project and choose **View → Explore the Sky** (Shift-Command-X) or click the sparkles beside Versions. On first use, approve the optional 9 MB [D3-Celestial catalogue](https://github.com/ofrohn/d3-celestial/tree/7e720a3de062059d4c5400a379146a601d9010e0/data). Darkroom downloads seven fixed files from GitHub, checks their lengths and SHA-256 hashes and caches them locally. Your image and pointing stay on your Mac.
+
+Click a label or list entry to centre it at 3×. Toggle deep-sky objects with D and bright stars with S. The list includes object types and magnitudes where available. A catalogue entry can be too faint to see. Labels that would overlap may be omitted. The constellation name describes the centre of the frame. The lines control is available when a figure or boundary crosses the image.
+
+Press E to save a separate annotated JPEG of the full edited crop, including the enabled layers. Zoom only changes the preview. The labels reveal your target. The export excludes source metadata and leaves the project untouched.
+
+Darkroom checks a TAN plate solution against bright stars in the image. When needed, it can try another solve using a matching linear image and previously cached Gaia data. This affects the overlay only. A weak solution, missing project files, a finish-stage crop that changed the dimensions, or a frame above 32 megapixels can prevent identification. Use the editor for cropping. A standalone JPEG has no usable plate solution.
 
 ## Detail and restoration in Alpha 12
 

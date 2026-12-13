@@ -61,6 +61,8 @@ Keep the work directory outside the folders that hold your raw images and calibr
 
 ## Documentation
 
+To identify objects in a solved project, run `darkroom sky --work WORK --download` once to install the optional catalogue. Omit `--download` for offline use. The command returns JSON with pixel positions. The [Mac sky viewer](macos/README.md#explore-the-sky-in-alpha-13) can export a labelled JPEG.
+
 See the [project direction](docs/project-direction.md) for the native app, agent integration, release priorities and comparison plan.
 
 - [Agent workflow](docs/agent-workflow.md) · process an approved source over MCP, compare edits and export, or work on shared Mac snapshots

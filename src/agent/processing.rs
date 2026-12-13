@@ -189,6 +189,11 @@ impl Processing {
         metrics_only: bool,
     ) -> Result<Value> {
         if self.done {
+            if name == "darkroom_sky" && args == json!({}) {
+                let map = crate::sky::map(&self.output, [0;4], false)
+                    .map_err(|_| invalid("A confirmed sky solution and installed sky catalogue are required"))?;
+                return Ok(response(map));
+            }
             if name == "darkroom_processing" && args == json!({"action":"status"}) {
                 return Ok(response(self.progress.lock().unwrap().clone()));
             }

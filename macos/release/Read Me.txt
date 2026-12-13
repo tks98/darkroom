@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 12
+Darkroom for Mac · Alpha 13
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -35,6 +35,11 @@ Check screenshots for local paths or observing details before sharing.
 
 This build is based on darkroom, licensed under GPL-3.0-or-later.
 The licence is in the application bundle under Contents/Resources.
+
+Choose View → Explore the Sky (Shift-Command-X) on a solved image.
+Download the optional D3-Celestial catalogue when prompted. Toggle stars
+with S and deep-sky objects with D. Click an object to zoom. Press E to
+export a separate annotated JPEG. Labels reveal the target.
 
 Try Selective Edits (Shift-Command-M) on a galaxy or nebula. Select
 Subject and compare Enhance (D) with Smooth (S) at 100%. Neutral resets

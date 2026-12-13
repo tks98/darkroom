@@ -604,3 +604,19 @@ for (type, format) in [(NSBitmapImageRep.FileType.tiff,"TIFF"), (.png,"PNG"), (.
     precondition(after == bytes)
 }
 print("Standalone TIFF, JPEG and PNG imports passed")
+
+// Exercise the real SwiftUI renderer and metadata-free JPEG encoder.
+let skyFixture = SkyMap(width:640,height:480,scale:2,checked:8,matched:7,recovered:nil,
+    constellation:"Test",lines:[SkyMap.Segment(kind:"figure",points:[[0,0],[300,300]])],
+    objects:[SkyMap.Object(id:"Object",name:"Object",kind:"Galaxy",x:120,y:180,mag:nil)])
+let plate = SkyPlate(map:skyFixture,image:session.image,objects:skyFixture.objects,
+                     lines:true,selected:nil,zoom:1,unit:1,pick:{ _ in })
+let tags = plate.labels(2,CGPoint(x:10,y:20),CGRect(x:0,y:0,width:1280,height:960))
+precondition(tags.count == 1 && tags[0].point == CGPoint(x:250,y:380))
+let skyPixels = try MainActor.assumeIsolated { try plate.renderedTIFF() }
+let skyJPEG = try Engine.jpeg(skyPixels)
+precondition(pixelImage(skyJPEG)?.size == skyFixture.size)
+for tag in ["Exif","ICC_PROFILE","xmpmeta"] {
+    precondition(skyJPEG.range(of:Data(tag.utf8)) == nil)
+}
+print("Sky labels and full-size annotated export passed")

@@ -34,6 +34,14 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
+    /// Map catalogue objects to a solved project as JSON
+    Sky {
+        #[arg(long)] work: PathBuf,
+        /// Install the optional verified all-sky catalogue
+        #[arg(long)] download: bool,
+        /// Visible rectangle in top-left pixels (x y width height)
+        #[arg(long,num_args=4)] crop: Option<Vec<usize>>,
+    },
     #[command(hide = true)]
     ImportWorker,
     /// Run a single JSON tool call from stdin against a private editing snapshot
@@ -497,6 +505,11 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         Cmd::Doctor { .. } => unreachable!(),
         Cmd::Agent(options) => crate::agent::run(options, false),
         Cmd::ImportWorker => crate::import::execute().map_err(|e| StageError::new(e.to_string())),
+        Cmd::Sky {work,download,crop} => {
+            let rect = crop.map(|v|v.try_into().unwrap()).unwrap_or([0;4]);
+            println!("{}", crate::sky::map(&work,rect,download)?);
+            Ok(())
+        }
         Cmd::Mcp(options) => crate::agent::run(options, true),
         Cmd::Init {
             work, subs, dark, dark_library, no_dark, bias, flats, camera, look, name, force,
