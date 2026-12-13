@@ -405,3 +405,21 @@ versionMenu.performActionForItem(at:3)
 wait { versions.canFrame }
 precondition(versions.current?.values == saved.settings)
 print("Version menu passed")
+
+// A provisional full-resolution render must leave the session untouched.
+let measurement = try Engine.analyze(original,handle:OperationHandle())
+precondition(measurement.upper > measurement.median)
+let advice = Analysis(median:0.12,upper:0.84,bright:0.012,clipped:0.003,scatter:0.009)
+let suggestions = advice.suggestions(for:session.initial)
+precondition(suggestions.map(\.id) == ["hdr","chroma"])
+precondition(Analysis(median:0,upper:0,bright:0,clipped:0,scatter:nil).suggestions(for:session.initial).isEmpty)
+let testLibrary = Library()
+testLibrary.current = session
+let proposed = session.initial.merging(["hdr":0.3]) { _, new in new }
+let provisional = try Engine.render(work, edits:proposed)
+precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
+testLibrary.acceptPreview(provisional,settings:proposed,source:session)
+precondition(testLibrary.current?.preview == provisional && !testLibrary.previewing)
+precondition(testLibrary.current?.history.index == 1)
+testLibrary.step(-1)
+precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)

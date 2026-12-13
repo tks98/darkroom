@@ -19,17 +19,18 @@ let library = Library(indexFile:ProjectIndex.file)
 final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard library.current != nil, library.setup == nil, library.job == nil,
-              !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
+              !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
               NSApp.modalWindow == nil else { return false }
         switch item.action {
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
-        case #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
+        case #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
         case #selector(redoEdit): return library.current?.history.canRedo == true
         case #selector(reset): return library.current?.adjustmentCount != 0
         default: return true
         }
     }
+    @objc func analyze() { library.analyzing = true }
     @objc func saveVersion() { library.nameVersion() }
     @objc func restoreLatest() {
         if let id = library.current?.history.versions?.first?.id { library.restoreVersion(id) }
@@ -86,7 +87,8 @@ commands.add("View", [
     ("Toggle Full Screen",#selector(WorkspaceCommands.fullScreen),"f",false)
 ])
 menu.items.last?.submenu?.items.last?.keyEquivalentModifierMask = [.command,.control]
-commands.add("Looks", [("Show or Hide Presets",#selector(WorkspaceCommands.looks),"k",false)])
+commands.add("Looks", [("Analyze Image…",#selector(WorkspaceCommands.analyze),"j",false),
+                       ("Show or Hide Presets",#selector(WorkspaceCommands.looks),"k",false)])
 if let presets = menu.items.last?.submenu {
     presets.addItem(.separator())
     for (i,look) in Look.allCases.enumerated() {

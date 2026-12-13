@@ -1,3 +1,5 @@
+#[path = "workspace/analysis.rs"]
+mod analysis;
 #[path = "workspace/session.rs"]
 mod session;
 #[path = "workspace/setup.rs"]
@@ -25,9 +27,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         return session::execute();
     }
-    if work == std::path::Path::new("--jpeg") {
+    if work == std::path::Path::new("--jpeg") || work == std::path::Path::new("--analyze") {
         let directory = PathBuf::from(args.next().ok_or("missing scratch folder")?);
         let image = darkroom::image_io::read_tiff_rgb(&directory.join("input.tif"))?;
+        if work == std::path::Path::new("--analyze") {
+            let report = serde_json::to_vec(&analysis::measure(&image))?;
+            std::fs::write(directory.join("analysis.json"), report)?;
+            return Ok(());
+        }
         darkroom::image_io::write_jpeg_rgb(&directory.join("share.jpg"), &image, 95)?;
         return Ok(());
     }

@@ -26,17 +26,26 @@ struct Engine {
     }
 
     static func jpeg(_ tiff: Data) throws -> Data {
+        try inspectPixels(tiff, analyze:false)
+    }
+
+    static func analyze(_ tiff: Data, handle: OperationHandle) throws -> Analysis {
+        try JSONDecoder().decode(Analysis.self, from:inspectPixels(tiff, analyze:true, handle:handle))
+    }
+
+    private static func inspectPixels(_ tiff: Data, analyze: Bool, handle: OperationHandle? = nil) throws -> Data {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: folder) }
         try tiff.write(to: folder.appendingPathComponent("input.tif"), options:.withoutOverwriting)
         let process = Process()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
-        process.arguments = ["--jpeg", folder.path]
+        process.arguments = [analyze ? "--analyze" : "--jpeg", folder.path]
         try process.run()
+        handle?.attach(process)
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { throw CocoaError(.fileWriteUnknown) }
-        return try Data(contentsOf: folder.appendingPathComponent("share.jpg"))
+        return try Data(contentsOf: folder.appendingPathComponent(analyze ? "analysis.json" : "share.jpg"))
     }
 
     static func render(_ work: URL, edits: Settings, handle: OperationHandle? = nil) throws -> Data {
@@ -122,6 +131,7 @@ final class Library: ObservableObject {
     var afterSetup: (() -> Void)?
     var setupPreferences = UserDefaults.standard
     @Published var hoveringLook: Look?
+    @Published var analyzing = false
     @Published var showingLooks = false
     @Published var thumbnails = [Look:NSImage]()
     let thumbnailQueue = DispatchQueue(label:"Darkroom.looks", qos:.utility)
@@ -193,7 +203,7 @@ final class Library: ObservableObject {
         if panel.runModal() == .OK { openProjects(panel.urls) }
     }
     var canExport: Bool {
-        canFrame && !opening && !dragging && job == nil && setup == nil && cropImage == nil
+        canFrame && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
     }
 
     func export(jpeg: Bool) {

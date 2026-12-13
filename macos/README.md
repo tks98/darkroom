@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 4
+## Local Alpha 5
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 4. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 5. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -138,3 +138,46 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 3. **Advanced processing.** Add stage history, input quality, stretch, masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
 
 This is a local development app. Developer ID distribution, notarization, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.
+
+## Analyze an edit in Alpha 5
+
+Choose **Analyze** (⌘J) after rendering finishes. Darkroom samples the current
+TIFF, including the crop and applied edits, on this Mac. No extra model or
+network connection is needed. The first suggestion renders automatically.
+Choose another to preview it from the same starting point. Drag the divider
+to compare, press B to toggle the split, or select 100% to inspect detail.
+
+**Cancel** discards the preview. **Apply** keeps the rendered pixels and adds
+one undo step. Use ⌘Z to undo or save a version to revisit it later. A preview
+doesn't change the project TIFF, the crop, saved versions or exports.
+
+The percentages estimate brightness, broad highlights and pixels reaching
+white in at least one channel. Dark colour variation measures the median
+absolute change in red-minus-green and blue-minus-green against four neighbours
+four pixels away in relatively even, dark areas. Real texture can contribute.
+Too few samples suppress noise and faint-detail advice. A bright neighbourhood
+favours highlight compression, while a dim image with little clipping and
+modest colour variation can get a midtone lift. No setting changes automatically.
+
+### Four-field check
+
+These are sampled measurements from full-resolution renders of existing
+stretched images using the default finish with stars kept. Each comparison
+changes only the first suggested control. The figures describe these fields,
+not an image quality score.
+
+| Field | Preview | Before → after |
+| --- | --- | --- |
+| M31 | Midtone level 0.450 → 0.425 | Median brightness 10.94% → 11.97%, clipping unchanged at 0.038% |
+| M42 | Highlight compression 0 → 0.30 | 99th percentile brightness 84.65% → 68.34%, median steady at 17.98% |
+| M81 | Colour noise reduction 0 → 0.35 | Dark colour variation 0.490% → 0.359%, clipping 0.008% → 0.012% |
+| M110 | Colour noise reduction 0 → 0.55 | Dark colour variation 1.530% → 0.853% |
+
+The M110 frame also contains M31. Measurements cover the entire current frame.
+Inspect bright stars when smoothing colour and check the background after
+lifting midtones. Compression cannot restore detail lost during capture.
+
+On the Sonoma VM, Alpha 5 reopened an edited 50-frame M31 project from
+Alpha 4. The suggested midtone change from 0.440 to 0.415 produced a different
+16-bit TIFF after Apply. Exports after Cancel and after one Undo both matched
+the pre-upgrade TIFF checksum.

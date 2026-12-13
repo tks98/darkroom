@@ -105,7 +105,11 @@ struct Workspace: View {
         if let setup = library.setup {
             SetupView(library:library,state:setup)
         } else {
-            editor
+            editor.sheet(isPresented:$library.analyzing) {
+                if let item = library.current, let shown = library.shown {
+                    AnalysisSheet(library:library, item:item, base:shown)
+                }
+            }
         }
     }
 
@@ -133,6 +137,9 @@ struct Workspace: View {
                     Divider().frame(height:18)
                 }
                 if let item = library.current, library.job == nil {
+                    Button { library.analyzing = true } label: {
+                        Label("Analyze", systemImage:"wand.and.stars")
+                    }.disabled(!library.canExport).help("Analyze this edit locally (⌘J)")
                     Button { library.showingLooks ? library.closeLooks() : library.openLooks() } label: {
                         Label(library.showingLooks ? "Edit" : "Looks", systemImage:"photo.on.rectangle")
                     }

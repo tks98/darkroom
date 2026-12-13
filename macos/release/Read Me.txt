@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 4
+Darkroom for Mac · Alpha 5
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -28,3 +28,7 @@ Check screenshots for local paths or observing details before sharing.
 
 This build is based on darkroom, licensed under GPL-3.0-or-later.
 The licence is in the application bundle under Contents/Resources.
+
+Choose Analyze (Command-J) to inspect the current edit on this Mac.
+Drag the divider to compare, or press B to see the full preview. Choose
+Cancel to discard it or Apply to keep it. Command-Z undoes the change.
