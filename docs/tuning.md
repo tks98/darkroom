@@ -142,6 +142,29 @@ That writes `stack_cog.fit` and leaves `stack.fit` alone. To adopt one, set `[st
 
 Mosaics use `max`. Both mosaics and 2× drizzle reject `coverage`. See [configuration](configuration.md#stack) for how darkroom crops a mosaic.
 
+### Coverage and rejection maps
+
+To see where the wider crop costs you signal, run a stack with `--maps`. For example, to leave the main stack alone, use
+
+```sh
+darkroom stack --work m42 --framing coverage --out wide --maps
+```
+
+Open the four 32-bit RGB FITS files in `m42/wide.maps/`. Each plane gives the count for one colour at the matching pixel of `wide.fit`. The numbers are in frames. Use a display stretch to see small differences.
+
+| File | What it shows |
+|---|---|
+| `coverage.fit` | Frames that contributed after sigma clipping. Look for thin edges and gaps. |
+| `rejected_low.fit` | Samples below the final low cut. |
+| `rejected_high.fit` | Samples above the final high cut. A bright line can show a trail that clipping removed. |
+| `effective.fit` | Equivalent number of equally weighted frames after clipping, computed as `sum(w)² / sum(w²)`. A few dominant frames lower this number. |
+
+Add coverage and both rejection maps to see how many selected frames reached each pixel before clipping. A missing sample contributes zero to all four maps. With 2× Bayer drizzle a frame may reach a red sample and miss a blue one. The weights include sharpness and, where applicable, mosaic feathering and drizzle overlap. Effective counts describe the distribution of weights. Exposure times can vary, so treat the values as frame counts.
+
+The maps use the full stack canvas. For a cropped mosaic compare them with `<out>_full.fit`. This option works on CPU and GPU and can be combined with `--report`. It requires a real stack, so `--report-only` excludes it.
+
+Without `--out`, look for `stack.maps/`. Each run with `--maps` saves a new directory (`stack.maps-2/`, `stack.maps-3/`, and so on) and logs its path. The four files take about 48 MB per million output pixels. The `stack.sha256` file identifies the corresponding full stack by its SHA-256 digest. Later stacks leave earlier snapshots in place. Delete unneeded snapshots to free the space.
+
 ## A cleaner sky with the target unchanged: `sky_strength`
 
 A stronger denoise cleans a grainy sky, but it can make the target paler. The stretch (the autostretch, and GHS with `ghs_sp = "auto"`) takes its measurements from the sky. On a cleaner sky it stretches harder and lifts the bright target toward white. So a mix of two denoise strengths before the stretch changes nothing. The mix has to happen after the stretch.

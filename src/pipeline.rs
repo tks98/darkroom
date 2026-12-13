@@ -387,7 +387,7 @@ pub(crate) fn preview_stack(work: &Path, s: &Settings, frames: bool) -> Result<(
     }
     dir.create(&scratch)?;
     let result = stack_table(s, Some(work), false, Some(&scratch)).and_then(|table| {
-        stack_with_report(work, &table, "stack", Some(Report { only: true, frames }))
+        stack_with_report(work, &table, "stack", Some(Report { only: true, frames }), false)
     });
     let cleanup = fs::remove_dir_all(&scratch);
     result?;
@@ -396,11 +396,11 @@ pub(crate) fn preview_stack(work: &Path, s: &Settings, frames: bool) -> Result<(
 }
 
 pub fn run_stage_stack(work: &Path, table: &StackTable, out_stem: &str) -> Result<()> {
-    stack_with_report(work, table, out_stem, None)
+    stack_with_report(work, table, out_stem, None, false)
 }
 
 pub(crate) fn stack_with_report(
-    work: &Path, table: &StackTable, out_stem: &str, report: Option<Report>,
+    work: &Path, table: &StackTable, out_stem: &str, report: Option<Report>, maps: bool,
 ) -> Result<()> {
     let work = resolve_path(work);
     let preview = report.is_some_and(|r| r.only);
@@ -476,7 +476,7 @@ pub(crate) fn stack_with_report(
         drizzle: table.drizzle,
         pixfrac: table.pixfrac,
     };
-    let Some(summary) = run_stack_mode(&cfg, report, |m| slog.log(m))? else {
+    let Some(summary) = run_stack_mode(&cfg, report, maps, |m| slog.log(m))? else {
         return Ok(());
     };
     slog.log(&format!(

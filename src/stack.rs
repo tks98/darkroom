@@ -13,6 +13,7 @@ use crate::framestore::{FitsFrameSource, FrameStore};
 use crate::error::{Result, StageError};
 use crate::fits::{decode_pixels, read_fits, read_fits_raw, write_rgb_f32_fits, FitsHeader};
 use crate::gpu::GpuStacker;
+use crate::stack_maps::{MapWriter, PixelMaps};
 use crate::register::{
     choose_reference, compute_canvas, compute_wfwhm, select_frames, register_frame,
     register_frame_with_seed, Canvas, Framing, Homography, RefIndex, Registration,
@@ -297,6 +298,7 @@ fn cpu_stack_strip(
     out_r: &mut [f32],
     out_g: &mut [f32],
     out_b: &mut [f32],
+    mut maps: Option<&mut [PixelMaps]>,
 ) -> Result<()> {
     let n_frames = frames.len();
     let out_w = canvas.width;
@@ -337,8 +339,9 @@ fn cpu_stack_strip(
         .par_chunks_mut(out_w)
         .zip(out_g.par_chunks_mut(out_w))
         .zip(out_b.par_chunks_mut(out_w))
+        .zip(map_rows(maps.take(), out_w, strip_h))
         .enumerate()
-        .for_each(|(dy, ((row_r, row_g), row_b))| {
+        .for_each(|(dy, (((row_r, row_g), row_b), mut row_maps))| {
             let mut vals_r = Vec::with_capacity(n_frames);
             let mut vals_g = Vec::with_capacity(n_frames);
             let mut vals_b = Vec::with_capacity(n_frames);
@@ -360,9 +363,12 @@ fn cpu_stack_strip(
                     vals_w.push(weights[f] * fw);
                 }
 
-                row_r[x] = winsorized_weighted_mean(&vals_r, &vals_w, sigma_low, sigma_high);
-                row_g[x] = winsorized_weighted_mean(&vals_g, &vals_w, sigma_low, sigma_high);
-                row_b[x] = winsorized_weighted_mean(&vals_b, &vals_w, sigma_low, sigma_high);
+                row_r[x] = winsorized_weighted_mean(&vals_r, &vals_w, sigma_low, sigma_high,
+                    row_maps.as_deref_mut().map(|row| &mut row[x][0]));
+                row_g[x] = winsorized_weighted_mean(&vals_g, &vals_w, sigma_low, sigma_high,
+                    row_maps.as_deref_mut().map(|row| &mut row[x][1]));
+                row_b[x] = winsorized_weighted_mean(&vals_b, &vals_w, sigma_low, sigma_high,
+                    row_maps.as_deref_mut().map(|row| &mut row[x][2]));
             }
         });
     Ok(())
@@ -371,12 +377,41 @@ fn cpu_stack_strip(
 /// Source rows read above and below each band (see `gpu::CFA_MARGIN`).
 const CFA_MARGIN: usize = 8;
 
-fn winsorized_weighted_mean(vals: &[f32], weights: &[f32], sigma_low: f32, sigma_high: f32) -> f32 {
-    let n = vals.len();
-    if n == 0 {
-        return 0.0;
+fn map_rows(maps: Option<&mut [PixelMaps]>, width: usize, height: usize)
+    -> impl IndexedParallelIterator<Item = Option<&mut [PixelMaps]>>
+{
+    match maps {
+        Some(data) => rayon::iter::Either::Left(data.par_chunks_mut(width).map(Some)),
+        None => rayon::iter::Either::Right((0..height).into_par_iter().map(|_| None)),
     }
+}
+
+fn winsorized_weighted_mean(
+    vals: &[f32], weights: &[f32], sigma_low: f32, sigma_high: f32, map: Option<&mut [f32; 4]>,
+) -> f32 {
+    let n = vals.len();
+    // Use the exact cuts from this reduction, including the no-clipping cases.
+    let record = |lo: f32, hi: f32| {
+        if let Some(dst) = map {
+            let (mut low, mut high) = (0usize, 0usize);
+            let (mut sum, mut sum2) = (0.0f32, 0.0f32);
+            for (&v, &w) in vals.iter().zip(weights) {
+                if v < lo {
+                    low += 1;
+                } else if v > hi {
+                    high += 1;
+                } else {
+                    sum += w;
+                    sum2 += w * w;
+                }
+            }
+            let kept = (n - low - high) as f32;
+            let effective = if sum2 > 0.0 { (sum * sum / sum2).min(kept) } else { 0.0 };
+            *dst = [kept, low as f32, high as f32, effective];
+        }
+    };
     if n <= 2 {
+        record(f32::NEG_INFINITY, f32::INFINITY);
         let mut ws = 0.0f32;
         let mut vs = 0.0f32;
         for (&v, &w) in vals.iter().zip(weights.iter()) {
@@ -417,10 +452,12 @@ fn winsorized_weighted_mean(vals: &[f32], weights: &[f32], sigma_low: f32, sigma
         }
     }
     if sigma < 1e-7 {
+        record(f32::NEG_INFINITY, f32::INFINITY);
         return center;
     }
     let lo = center - sigma_low * sigma;
     let hi = center + sigma_high * sigma;
+    record(lo, hi);
     let mut ws = 0.0f32;
     let mut vs = 0.0f32;
     for (&v, &w) in vals.iter().zip(weights.iter()) {
@@ -453,6 +490,7 @@ fn cpu_drizzle_strip(
     out_r: &mut [f32],
     out_g: &mut [f32],
     out_b: &mut [f32],
+    mut maps: Option<&mut [PixelMaps]>,
 ) -> Result<()> {
     let n_frames = frames.len();
     let out_w = canvas.width * scale;
@@ -482,14 +520,18 @@ fn cpu_drizzle_strip(
             let mut r = vec![0.; tw * strip_h];
             let mut g = vec![0.; tw * strip_h];
             let mut b = vec![0.; tw * strip_h];
+            let mut tile_maps = maps.as_ref().map(|_| vec![PixelMaps::default(); tw * strip_h]);
             cpu_drizzle_strip(frames, src_w, src_h, bayer, scale, pixfrac, feather_px, tile, y0,
                 homographies, scales, offsets, weights, sigma_low, sigma_high, window_budget,
-                &mut r, &mut g, &mut b)?;
+                &mut r, &mut g, &mut b, tile_maps.as_deref_mut())?;
             for y in 0..strip_h {
                 let off = y * out_w + x0 * scale;
                 let src = y * tw..(y + 1) * tw;
                 out_r[off..off + tw].copy_from_slice(&r[src.clone()]);
                 out_g[off..off + tw].copy_from_slice(&g[src.clone()]);
+                if let (Some(dst), Some(data)) = (maps.as_deref_mut(), &tile_maps) {
+                    dst[off..off + tw].copy_from_slice(&data[src.clone()]);
+                }
                 out_b[off..off + tw].copy_from_slice(&b[src]);
             }
         }
@@ -508,8 +550,9 @@ fn cpu_drizzle_strip(
         .par_chunks_mut(out_w)
         .zip(out_g.par_chunks_mut(out_w))
         .zip(out_b.par_chunks_mut(out_w))
+        .zip(map_rows(maps.take(), out_w, strip_h))
         .enumerate()
-        .for_each(|(dy, ((row_r, row_g), row_b))| {
+        .for_each(|(dy, (((row_r, row_g), row_b), mut row_maps))| {
             let ry = canvas.oy as f64 + ((y0 + dy) as f64 + 0.5) * inv_scale - 0.5;
             let mut vr = Vec::with_capacity(n_frames);
             let mut wr = Vec::with_capacity(n_frames);
@@ -573,9 +616,12 @@ fn cpu_drizzle_strip(
                     }
                 }
 
-                row_r[x] = winsorized_weighted_mean(&vr, &wr, sigma_low, sigma_high);
-                row_g[x] = winsorized_weighted_mean(&vg, &wg, sigma_low, sigma_high);
-                row_b[x] = winsorized_weighted_mean(&vb, &wb, sigma_low, sigma_high);
+                row_r[x] = winsorized_weighted_mean(&vr, &wr, sigma_low, sigma_high,
+                    row_maps.as_deref_mut().map(|row| &mut row[x][0]));
+                row_g[x] = winsorized_weighted_mean(&vg, &wg, sigma_low, sigma_high,
+                    row_maps.as_deref_mut().map(|row| &mut row[x][1]));
+                row_b[x] = winsorized_weighted_mean(&vb, &wb, sigma_low, sigma_high,
+                    row_maps.as_deref_mut().map(|row| &mut row[x][2]));
             }
         });
     Ok(())
@@ -588,7 +634,7 @@ fn fallback_dark_index(dark: Option<&Path>, candidates: &[(f64, PathBuf)]) -> us
 }
 
 pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, log: F) -> Result<StackSummary> {
-    run_stack_mode(cfg, None, log)?.ok_or_else(|| StageError::new("missing stack result"))
+    run_stack_mode(cfg, None, false, log)?.ok_or_else(|| StageError::new("missing stack result"))
 }
 
 struct MeasuredFrame {
@@ -605,6 +651,7 @@ pub(crate) fn frame_weight(m: &FrameMetrics) -> f32 {
 pub(crate) fn run_stack_mode(
     cfg: &StackConfig,
     report: Option<crate::stack_report::Report>,
+    write_maps: bool,
     mut log: impl FnMut(&str),
 ) -> Result<Option<StackSummary>> {
     let preview = report.is_some_and(|r| r.only);
@@ -1209,11 +1256,12 @@ pub(crate) fn run_stack_mode(
         ));
     }
 
+    let mut maps = write_maps.then(|| MapWriter::new(&cfg.out, out_w, out_h, weights.len())).transpose()?;
     let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
         let label = gpu.label();
         log(&format!("stack: {label} backend"));
         let (r, g, b) = if drizzle > 1 {
-            gpu.stack_all_strips_drizzle(
+            gpu.stack_drizzle_with_maps(
                 &store,
                 w,
                 h,
@@ -1228,9 +1276,10 @@ pub(crate) fn run_stack_mode(
                 &weights,
                 cfg.sigma_low,
                 cfg.sigma_high,
+                maps.as_mut(),
             )?
         } else {
-            gpu.stack_all_strips(
+            gpu.stack_with_upload(
                 &store,
                 w,
                 h,
@@ -1244,6 +1293,8 @@ pub(crate) fn run_stack_mode(
                 cfg.sigma_low,
                 cfg.sigma_high,
                 feather_px,
+                true,
+                maps.as_mut(),
                 &mut log,
             )?
         };
@@ -1261,6 +1312,7 @@ pub(crate) fn run_stack_mode(
                 let sh = strip_h_max.min(out_h - y0);
                 let off = y0 * out_w;
                 let len = sh * out_w;
+                let mut strip = maps.as_ref().map(|_| vec![PixelMaps::default(); len]);
                 cpu_drizzle_strip(
                     &store,
                     w,
@@ -1281,7 +1333,11 @@ pub(crate) fn run_stack_mode(
                     &mut r[off..off + len],
                     &mut g[off..off + len],
                     &mut b[off..off + len],
+                    strip.as_deref_mut(),
                 )?;
+                if let (Some(writer), Some(data)) = (&mut maps, strip) {
+                    writer.write_strip(off, &data)?;
+                }
                 y0 += sh;
             }
         } else {
@@ -1291,6 +1347,7 @@ pub(crate) fn run_stack_mode(
                 let sh = strip_h_max.min(canvas.height - y0);
                 let off = y0 * canvas.width;
                 let len = sh * canvas.width;
+                let mut strip = maps.as_ref().map(|_| vec![PixelMaps::default(); len]);
                 cpu_stack_strip(
                     &store,
                     w,
@@ -1309,7 +1366,11 @@ pub(crate) fn run_stack_mode(
                     &mut r[off..off + len],
                     &mut g[off..off + len],
                     &mut b[off..off + len],
+                    strip.as_deref_mut(),
                 )?;
+                if let (Some(writer), Some(data)) = (&mut maps, strip) {
+                    writer.write_strip(off, &data)?;
+                }
                 y0 += sh;
             }
         }
@@ -1406,6 +1467,10 @@ pub(crate) fn run_stack_mode(
         )],
     )?;
 
+    if let Some(writer) = maps {
+        let dir = writer.finish(&cfg.out)?;
+        log(&format!("stack: full-canvas diagnostic maps in {}", dir.display()));
+    }
     let total_secs = t_total.elapsed().as_secs_f64();
     Ok(Some(StackSummary {
         total_subs: cfg.subs.len(),
@@ -1586,7 +1651,7 @@ mod tests {
             let (o, l) = (y0 * canvas.width, sh * canvas.width);
             cpu_stack_strip(
                 store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, y0, homs, &scales, &offsets,
-                &weights, 3.0, 3.0, 0.0, &mut r[o..o + l], &mut g[o..o + l], &mut b[o..o + l],
+                &weights, 3.0, 3.0, 0.0, &mut r[o..o + l], &mut g[o..o + l], &mut b[o..o + l], None,
             )
             .unwrap();
             y0 += sh;
@@ -1658,6 +1723,66 @@ mod tests {
         assert!(st.read_rows(0, 38, 3).is_err());
         drop(st);
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejection_and_effective_counts_follow_the_final_cuts() {
+        let check = |values: &[f32], weights: &[f32], expected: [f32; 4]| {
+            let mut counts = [f32::NAN; 4];
+            let with = winsorized_weighted_mean(values, weights, 3., 3., Some(&mut counts));
+            let without = winsorized_weighted_mean(values, weights, 3., 3., None);
+            assert_eq!(with.to_bits(), without.to_bits());
+            assert_eq!(counts, expected);
+        };
+        check(&[], &[], [0.; 4]);
+        check(&[0.2], &[2.], [1., 0., 0., 1.]);
+        check(&[0.1, 0.8], &[1., 3.], [2., 0., 0., 1.6]);
+        check(&[0.3; 4], &[1.; 4], [4., 0., 0., 4.]);
+        let mut values = [0.49, 0.51].repeat(20);
+        values.extend([0., 1., 1.]);
+        check(&values, &[1.; 43], [40., 1., 2., 40.]);
+    }
+
+    #[test]
+    fn gpu_maps_count_clips_per_channel_and_exclude_missing_samples() {
+        let Ok(gpu) = GpuStacker::try_new() else { return };
+        let (w, h, n) = (48, 36, 43);
+        let frames: Vec<_> = (0..n).map(|_| pack_cfa_f16(&vec![0.5; w * h])).collect();
+        let dir = std::env::temp_dir();
+        let store = store_of(&frames, w, h, true, &dir);
+        let canvas = Canvas { ox: -4, oy: 0, width: w, height: h };
+        let mut offsets = vec![[0.; 3]; n];
+        for (i, offset) in offsets[..40].iter_mut().enumerate() {
+            *offset = [if i % 2 == 0 { 0.01 } else { -0.01 }; 3];
+        }
+        offsets[40] = [-0.5, 0.5, 0.];
+        offsets[41] = [0.5, -0.5, 0.];
+        offsets[42] = [0.5, 0., 0.];
+        let path = crate::paths::temp_beside(&dir.join("map-test.fit"));
+        let mut writer = MapWriter::new(&path, w, h, n).unwrap();
+        let run = |maps| gpu.stack_with_upload(
+            &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &vec![Homography::identity(); n],
+            &vec![[1.; 3]; n], &offsets, &vec![1.; n], 3., 3., 0., true, maps, &mut |_| {},
+        ).unwrap();
+        let baseline = run(None);
+        let (r, g, b) = run(Some(&mut writer));
+        assert!(baseline == (r.clone(), g.clone(), b.clone()));
+        write_rgb_f32_fits(&path, w, h, &r, &g, &b, None, Some(n), &[]).unwrap();
+        let maps = writer.finish(&path).unwrap();
+        for (name, expected) in [
+            ("coverage", [40., 41., 43.]), ("effective", [40., 41., 43.]),
+            ("rejected_low", [1., 1., 0.]), ("rejected_high", [2., 1., 0.]),
+        ] {
+            let data = read_fits(&maps.join(format!("{name}.fit"))).unwrap().data;
+            for (plane, count) in data.chunks_exact(w * h).zip(expected) {
+                for row in plane.chunks_exact(w) {
+                    assert!(row[..4].iter().all(|&x| x == 0.));
+                    assert!(row[4..].iter().all(|&x| (x - count).abs() < 1e-4), "{name}: {row:?}");
+                }
+            }
+        }
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir_all(maps).unwrap();
     }
 
     #[test]
@@ -1748,7 +1873,7 @@ mod tests {
             let mut messages = Vec::new();
             let (r, g, b) = gpu.stack_with_upload(
                 &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas,
-                &homs, &scales, &offsets, &weights, 3.0, 3.0, 0.0, request_shared,
+                &homs, &scales, &offsets, &weights, 3.0, 3.0, 0.0, request_shared, None,
                 &mut |message| messages.push(message.to_owned()),
             ).unwrap();
             let pixels = r.into_iter().chain(g).chain(b).map(f32::to_bits).collect::<Vec<_>>();
@@ -1773,7 +1898,7 @@ mod tests {
         let mut messages = Vec::new();
         let error = gpu.stack_with_upload(
             &missing, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas,
-            &homs, &scales, &offsets, &weights, 3.0, 3.0, 0.0, true,
+            &homs, &scales, &offsets, &weights, 3.0, 3.0, 0.0, true, None,
             &mut |message| messages.push(message.to_owned()),
         ).unwrap_err();
         assert!(error.to_string().contains("frame was dropped"), "{error}");
@@ -1789,14 +1914,16 @@ mod tests {
         let homs = vec![Homography { m: [0., -1., 95., 1., 0., 0., 0., 0., 1.] }; n];
         let run = |budget| {
             let mut channels = vec![0.; 3 * 2 * canvas.width * 8];
+            let mut maps = vec![PixelMaps::default(); 2 * canvas.width * 8];
             let (r, gb) = channels.split_at_mut(2 * canvas.width * 8);
             let (g, b) = gb.split_at_mut(r.len());
             cpu_drizzle_strip(&store, w, h, BayerPattern::Grbg, 2, 0.8, 64., canvas, 0, &homs,
-                &[[1.; 3]; 4], &[[0.; 3]; 4], &[1.; 4], 3., 3., budget, r, g, b).unwrap();
-            channels
+                &[[1.; 3]; 4], &[[0.; 3]; 4], &[1.; 4], 3., 3., budget, r, g, b, Some(&mut maps)).unwrap();
+            (channels, maps)
         };
         let expected = run(1 << 30);
-        assert!(expected.iter().any(|&v| v > 0.));
+        assert!(expected.0.iter().any(|&v| v > 0.));
+        assert!(expected.1.iter().flatten().any(|v| v[0] > 0.));
         assert_eq!(expected, run(40_000));
     }
 
@@ -1840,7 +1967,7 @@ mod tests {
             let (o, l) = (y0 * out_w, sh * out_w);
             cpu_drizzle_strip(
                 &store, w, h, BayerPattern::Grbg, scale, pixfrac, feather, canvas, y0, &homs, &scales,
-                &offsets, &weights, 3.0, 3.0, 1 << 30, &mut cr[o..o + l], &mut cg[o..o + l], &mut cb[o..o + l],
+                &offsets, &weights, 3.0, 3.0, 1 << 30, &mut cr[o..o + l], &mut cg[o..o + l], &mut cb[o..o + l], None,
             )
             .unwrap();
             y0 += sh;
@@ -1855,6 +1982,12 @@ mod tests {
                     &offsets, &weights, 3.0, 3.0,
                 )
                 .unwrap();
+            let mut writer = MapWriter::new(&dir.join("drizzle.fit"), out_w, out_h, n).unwrap();
+            let with_maps = gpu.stack_drizzle_with_maps(
+                &store, w, h, BayerPattern::Grbg, scale, pixfrac, feather, canvas, &homs, &scales,
+                &offsets, &weights, 3., 3., Some(&mut writer),
+            ).unwrap();
+            assert!(with_maps.0 == gr && with_maps.1 == gg && with_maps.2 == gb);
             let g = [gr, gg, gb].concat();
             let mut diffs: Vec<f32> = cpu.iter().zip(&g).map(|(a, b)| (a - b).abs()).collect();
             diffs.sort_by(|a, b| a.total_cmp(b));

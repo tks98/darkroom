@@ -114,6 +114,14 @@ the main stack, run `darkroom stack --work WORK --framing coverage --out stack_c
 At least 95% of selected frames cover the crop, and up to three others
 contribute wherever they overlap. Check the edges for noise.
 
+For suspected trails or thin edges, add `--maps` to an actual stack.
+Read the logged maps directory. Add `coverage.fit`, `rejected_low.fit`
+and `rejected_high.fit` per channel for the frame count before clipping.
+Compare a line in the high map with the same area of the quick stretch.
+`effective.fit` measures equivalent equally weighted frames. For mosaics
+use the full canvas before cropping. Each snapshot costs 48 MB per
+million pixels. See [coverage and rejection maps](../docs/tuning.md#coverage-and-rejection-maps).
+
 Logs are in `WORK/logs/`. When a stage fails, read its log before you change
 anything.
 

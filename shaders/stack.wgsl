@@ -374,12 +374,41 @@ fn warp_rgb_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
 @group(0) @binding(4) var<storage, read_write> out_b: array<f32>;
 @group(0) @binding(5) var<uniform> sp: StackParams;
 
+// Only the maps entry points bind this output. Keep the clipping decision and
+// floating-point accumulation shared with the normal entry points.
+struct PixelMaps {
+    r: vec4<f32>,
+    g: vec4<f32>,
+    b: vec4<f32>,
+}
+@group(0) @binding(6) var<storage, read_write> maps: array<PixelMaps>;
+
+fn frame_counts(count: vec3<u32>, low: vec3<u32>, high: vec3<u32>,
+                sum: vec3<f32>, sum2: vec3<f32>) -> PixelMaps {
+    let accepted = vec3<f32>(count - low - high);
+    let effective = min(accepted, sum * sum / max(sum2, vec3<f32>(1e-30)));
+    let l = vec3<f32>(low);
+    let h = vec3<f32>(high);
+    return PixelMaps(vec4<f32>(accepted.r, l.r, h.r, effective.r),
+                     vec4<f32>(accepted.g, l.g, h.g, effective.g),
+                     vec4<f32>(accepted.b, l.b, h.b, effective.b));
+}
+
 @compute @workgroup_size(256, 1, 1)
 fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pix = gid.x;
-    if (pix >= sp.n_pixels) {
-        return;
+    if (gid.x < sp.n_pixels) {
+        _ = reduce_rgb(gid.x, false);
     }
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn winsorized_stack_maps(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < sp.n_pixels) {
+        maps[gid.x] = reduce_rgb(gid.x, true);
+    }
+}
+
+fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
 
     let tile_id = pix >> 5u;
     let lane = pix & 31u;
@@ -408,10 +437,11 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         out_r[pix] = 0.0;
         out_g[pix] = 0.0;
         out_b[pix] = 0.0;
-        return;
+        return PixelMaps();
     }
     if (count <= 2u) {
         var wsum: f32 = 0.0;
+        var w2: f32 = 0.0;
         var vsum = vec3<f32>(0.0);
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
             let p = strip_all_s[tile_base + f * 32u];
@@ -421,13 +451,18 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
                 let w = weights_s[f] * ba.y;
                 vsum = vsum + vec3<f32>(rg.x, rg.y, ba.x) * w;
                 wsum = wsum + w;
+                if (collect) { w2 += w * w; }
             }
         }
         let out_val = select(vec3<f32>(0.0), vsum / wsum, wsum > 0.0);
         out_r[pix] = out_val.x;
         out_g[pix] = out_val.y;
         out_b[pix] = out_val.z;
-        return;
+        if (collect) {
+            return frame_counts(vec3<u32>(count), vec3<u32>(0u), vec3<u32>(0u),
+                                vec3<f32>(wsum), vec3<f32>(w2));
+        }
+        return PixelMaps();
     }
 
     let inv_n = 1.0 / f32(count);
@@ -467,6 +502,9 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lo_cut = center - sp.sigma_low * sigma;
     let hi_cut = center + sp.sigma_high * sigma;
     let flat = (sigma < vec3<f32>(1e-7));
+    var low = vec3<u32>(0u);
+    var high = vec3<u32>(0u);
+    var w2 = vec3<f32>(0.0);
     var wsum = vec3<f32>(0.0);
     var vsum = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
@@ -477,6 +515,11 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
             let v = vec3<f32>(rg.x, rg.y, ba.x);
             let keep = flat | ((v >= lo_cut) & (v <= hi_cut));
             let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f] * ba.y), keep);
+            if (collect) {
+                low += select(vec3<u32>(0u), vec3<u32>(1u), !keep & (v < lo_cut));
+                high += select(vec3<u32>(0u), vec3<u32>(1u), !keep & (v > hi_cut));
+                w2 += w * w;
+            }
             vsum = vsum + v * w;
             wsum = wsum + w;
         }
@@ -485,6 +528,8 @@ fn winsorized_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     out_r[pix] = out_val.x;
     out_g[pix] = out_val.y;
     out_b[pix] = out_val.z;
+    if (collect) { return frame_counts(vec3<u32>(count), low, high, wsum, w2); }
+    return PixelMaps();
 }
 
 // ---------- Kernel 4: Batched 3D CFA Bayer Drizzle (no debayering) ----------
@@ -628,10 +673,19 @@ fn drizzle_cfa_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 @compute @workgroup_size(256, 1, 1)
 fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
-    let pix = gid.x;
-    if (pix >= dz_sp.n_pixels) {
-        return;
+    if (gid.x < dz_sp.n_pixels) {
+        _ = reduce_drizzle(gid.x, false);
     }
+}
+
+@compute @workgroup_size(256, 1, 1)
+fn drizzle_stack_maps(@builtin(global_invocation_id) gid: vec3<u32>) {
+    if (gid.x < dz_sp.n_pixels) {
+        maps[gid.x] = reduce_drizzle(gid.x, true);
+    }
+}
+
+fn reduce_drizzle(pix: u32, collect: bool) -> PixelMaps {
     let tile_id = pix >> 5u;
     let lane = pix & 31u;
     let tile_base = tile_id * dz_sp.n_frames * 32u + lane;
@@ -660,7 +714,7 @@ fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         dz_out_r[pix] = 0.0;
         dz_out_g[pix] = 0.0;
         dz_out_b[pix] = 0.0;
-        return;
+        return PixelMaps();
     }
 
     let inv_n = 1.0 / max(vec3<f32>(count), vec3<f32>(1.0));
@@ -701,6 +755,9 @@ fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     let lo_cut = center - dz_sp.sigma_low * sigma;
     let hi_cut = center + dz_sp.sigma_high * sigma;
     let keep_all = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+    var low = vec3<u32>(0u);
+    var high = vec3<u32>(0u);
+    var w2 = vec3<f32>(0.0);
     var wsum = vec3<f32>(0.0);
     var vsum = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < dz_sp.n_frames; f = f + 1u) {
@@ -713,6 +770,12 @@ fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
         let valid = dw > vec3<f32>(0.0);
         let keep = valid & (keep_all | ((v >= lo_cut) & (v <= hi_cut)));
         let w = select(vec3<f32>(0.0), dw * dz_weights_s[f], keep);
+        if (collect) {
+            let rejected = valid & !keep;
+            low += select(vec3<u32>(0u), vec3<u32>(1u), rejected & (v < lo_cut));
+            high += select(vec3<u32>(0u), vec3<u32>(1u), rejected & (v > hi_cut));
+            w2 += w * w;
+        }
         vsum = vsum + v * w;
         wsum = wsum + w;
     }
@@ -721,4 +784,6 @@ fn drizzle_stack_strip(@builtin(global_invocation_id) gid: vec3<u32>) {
     dz_out_r[pix] = out_val.x;
     dz_out_g[pix] = out_val.y;
     dz_out_b[pix] = out_val.z;
+    if (collect) { return frame_counts(count, low, high, wsum, w2); }
+    return PixelMaps();
 }

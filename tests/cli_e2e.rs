@@ -501,7 +501,7 @@ fn framing_preview_is_read_only_and_report_preserves_the_stack() {
     assert_eq!(preview.lines().filter(|l| l.starts_with('#')).count(), N_SUBS);
     assert!(preview.lines().any(|l| l.starts_with('#') && l.contains("roundness")));
     for flags in [&["--report-only", "--out", "trial"][..], &["--report-only", "--drizzle", "2"],
-                  &["--report", "--mosaic"], &["--report-frames"], &["--report", "--report-only"]] {
+                  &["--report", "--mosaic"], &["--report-only", "--maps"], &["--report-frames"], &["--report", "--report-only"]] {
         assert!(!invoke(flags).0, "{flags:?}");
         assert!(!work.exists());
     }
@@ -511,9 +511,12 @@ fn framing_preview_is_read_only_and_report_preserves_the_stack() {
         "masters/master_dark.fit", "logs/master_dark.params.json"];
     let snapshot = || files.map(|p| fs::read(work.join(p)).unwrap());
     let baseline = snapshot();
-    let (ok, report) = invoke(&["--report"]);
+    assert!(!work.join("stack.maps").exists());
+    let (ok, report) = invoke(&["--report", "--maps"]);
     assert!(ok && report.contains("Framing preview"), "{report}");
     let after = snapshot();
+    let digest = darkroom::models::sha256_file(&work.join("stack.fit")).unwrap();
+    assert_eq!(fs::read_to_string(work.join("stack.maps/stack.sha256")).unwrap().trim(), digest);
     assert!(baseline[0] == after[0] && baseline[1] == after[1]);
     assert!(String::from_utf8_lossy(&after[2]).contains("Full coverage"));
     let summary = |text: &str| text.lines().find(|l| l.starts_with("Selection:")).unwrap().to_owned();
@@ -553,13 +556,28 @@ fn coverage_matches_preview_keeps_frames_and_invalidates_only_changed_framing() 
     assert!(preview.0 && preview.1.contains("19 of 20 frames"), "{}", preview.1);
 
     let (ok, log) = darkroom(&["stack", "--work", w, "--subs", s, "--no-dark",
-        "--framing", "coverage", "--out", "wide", "--cpu"]);
+        "--framing", "coverage", "--out", "wide", "--cpu", "--maps"]);
     assert!(ok && log.contains("coverage: 19/20") && log.contains("20 frames stacked of 20"), "{log}");
     let wide = read_fits(&work.join("wide.fit")).unwrap();
     assert!(wide.header.width > min_width);
     assert!(preview.1.contains(&format!("95.00% coverage): {}x{}", wide.header.width, wide.header.height)));
     assert_eq!(wide.header.get_f64("STACKCNT"), Some(20.0));
     assert!(wide.data.iter().all(|x| x.is_finite()));
+    let [coverage, low, high, effective] = ["coverage", "rejected_low", "rejected_high", "effective"].map(|name| {
+        let img = read_fits(&work.join(format!("wide.maps/{name}.fit"))).unwrap();
+        assert_eq!(img.header.get_f64("STACKCNT"), Some(20.0));
+        assert_eq!(img.data.len(), wide.data.len());
+        img.data
+    });
+    let mut partial = 0;
+    for i in 0..wide.data.len() {
+        let total = coverage[i] + low[i] + high[i];
+        assert!(total == 19. || total == 20.);
+        partial += usize::from(total == 19.);
+        assert!(effective[i] > 0. && effective[i] <= coverage[i]);
+    }
+    assert!(partial > 0 && partial < wide.data.len());
+    assert!(!work.join("stack.maps").exists());
     assert!(fs::read(work.join("stack.fit")).unwrap() == min);
     assert!(run_stack(&work, &args).contains("up to date, skipped"));
 

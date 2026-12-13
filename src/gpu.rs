@@ -17,6 +17,7 @@ use wgpu::util::DeviceExt;
 use crate::calib::BayerPattern;
 use crate::error::{Result, StageError};
 use crate::register::{Canvas, Homography};
+use crate::stack_maps::{MapWriter, PixelMaps};
 use crate::stack::{source_band_for_strip, source_band_for_strip_scaled, Interp};
 
 /// Rows above and below each source band also uploaded, so debayer reads near the band edge
@@ -172,9 +173,8 @@ pub struct GpuStacker {
     drizzle_bgl: wgpu::BindGroupLayout,
     debayer_pipeline: wgpu::ComputePipeline,
     warp_pipeline: wgpu::ComputePipeline,
-    stack_pipeline: wgpu::ComputePipeline,
+    shader: wgpu::ShaderModule,
     drizzle_pipeline: wgpu::ComputePipeline,
-    drizzle_stack_pipeline: wgpu::ComputePipeline,
 }
 
 /// Probe whether a hardware GPU adapter is available (used by `darkroom doctor`).
@@ -356,14 +356,6 @@ impl GpuStacker {
             compilation_options: Default::default(),
             cache: None,
         });
-        let stack_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("winsorized_stack_strip"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("winsorized_stack_strip"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
         let drizzle_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
             label: Some("drizzle_cfa_batch"),
             layout: Some(&drizzle_pl),
@@ -372,16 +364,6 @@ impl GpuStacker {
             compilation_options: Default::default(),
             cache: None,
         });
-        let drizzle_stack_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("drizzle_stack_strip"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("drizzle_stack_strip"),
-                compilation_options: Default::default(),
-                cache: None,
-            });
-
         let lim = device.limits();
         Ok(Self {
             adapter_name: info.name,
@@ -401,9 +383,8 @@ impl GpuStacker {
             drizzle_bgl,
             debayer_pipeline,
             warp_pipeline,
-            stack_pipeline,
+            shader,
             drizzle_pipeline,
-            drizzle_stack_pipeline,
         })
     }
 
@@ -413,6 +394,48 @@ impl GpuStacker {
 
     pub(crate) fn supports_shared_cfa(&self) -> bool {
         self.device.features().contains(wgpu::Features::MAPPABLE_PRIMARY_BUFFERS)
+    }
+
+    fn map_layout(&self, height: usize, width: usize, enabled: bool) -> Result<(usize, u64)> {
+        if !enabled { return Ok((height, 0)); }
+        let stride = std::mem::size_of::<PixelMaps>() as u64;
+        let limit = (self.max_storage_binding / stride).min(self.max_buffer / (stride + 4));
+        let rows = limit / width as u64;
+        if rows == 0 {
+            return Err(StageError::new("diagnostic strip too wide for GPU, use --cpu"));
+        }
+        Ok((height.min(rows as usize), stride))
+    }
+
+    /// The optional fourth output shares the blue plane's staging buffer and
+    /// map_async callback. The normal entry points do not bind or store any maps.
+    fn reduction(
+        &self, entry: &str, buffers: [&wgpu::Buffer; 6], map_bytes: u64,
+    ) -> (wgpu::ComputePipeline, wgpu::BindGroup, Option<wgpu::Buffer>) {
+        let pipeline = self.device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some(entry),
+            layout: None,
+            module: &self.shader,
+            entry_point: Some(entry),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        let output = (map_bytes > 0).then(|| self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("diagnostic_maps"),
+            size: map_bytes,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }));
+        let entries: Vec<_> = buffers.into_iter().chain(output.iter()).enumerate()
+            .map(|(i, buf)| wgpu::BindGroupEntry {
+                binding: i as u32, resource: buf.as_entire_binding(),
+            }).collect();
+        let group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(entry),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &entries,
+        });
+        (pipeline, group, output)
     }
 
     /// Stack the kept frames in horizontal output strips on the GPU. For each strip only the
@@ -438,7 +461,7 @@ impl GpuStacker {
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         self.stack_with_upload(
             frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets,
-            weights, sigma_low, sigma_high, feather_px, !force_staged_cfa(), log,
+            weights, sigma_low, sigma_high, feather_px, !force_staged_cfa(), None, log,
         )
     }
 
@@ -459,15 +482,16 @@ impl GpuStacker {
         sigma_high: f32,
         feather_px: f32,
         request_shared: bool,
+        mut maps: Option<&mut MapWriter>,
         log: &mut impl FnMut(&str),
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
-        let run = |shared, log: &mut _| {
+        let mut run = |shared, log: &mut _| {
             // Capture validation/allocation errors before returning any output.
             self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
             self.device.push_error_scope(wgpu::ErrorFilter::Validation);
             let result = self.stack_strips_inner(
                 frames, src_w, src_h, bayer, interp, canvas, homographies, scales, offsets,
-                weights, sigma_low, sigma_high, feather_px, shared, log,
+                weights, sigma_low, sigma_high, feather_px, shared, maps.as_deref_mut(), log,
             );
             let validation = pollster::block_on(self.device.pop_error_scope());
             let oom = pollster::block_on(self.device.pop_error_scope());
@@ -516,6 +540,7 @@ impl GpuStacker {
         sigma_high: f32,
         feather_px: f32,
         shared_cfa: bool,
+        mut maps: Option<&mut MapWriter>,
         log: &mut impl FnMut(&str),
     ) -> StripResult<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let n_frames = frames.len();
@@ -531,6 +556,7 @@ impl GpuStacker {
         let strip_h_max = gpu_strip_height(out_w, n_frames, 8, max_strip_bytes,
             self.max_storage_binding.min(self.max_buffer))?.min(out_h);
 
+        let (strip_h_max, map_stride) = self.map_layout(strip_h_max, out_w, maps.is_some())?;
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
         let strip_all_bytes = (max_tiles * 32 * n_frames * 8) as u64;
@@ -603,37 +629,29 @@ impl GpuStacker {
         let stage_b = [
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("stage_b_0"),
-                size: (max_strip_pix * 4) as u64,
+                size: max_strip_pix as u64 * (4 + map_stride),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("stage_b_1"),
-                size: (max_strip_pix * 4) as u64,
+                size: max_strip_pix as u64 * (4 + map_stride),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
         ];
 
-        let stack_bgl = self.stack_pipeline.get_bind_group_layout(0);
         let sp_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("sp"),
             size: std::mem::size_of::<StackParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let stack_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("stack_bg"),
-            layout: &stack_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: strip_all_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: weights_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: out_r_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: out_g_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: out_b_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: sp_buf.as_entire_binding() },
-            ],
-        });
+        let entry = if maps.is_some() { "winsorized_stack_maps" } else { "winsorized_stack_strip" };
+        let (pipeline, stack_bg, map_buf) = self.reduction(
+            entry, [&strip_all_buf, &weights_buf, &out_r_buf, &out_g_buf, &out_b_buf, &sp_buf],
+            max_strip_pix as u64 * map_stride,
+        );
 
         let mut out_r = vec![0.0f32; npix_total];
         let mut out_g = vec![0.0f32; npix_total];
@@ -914,7 +932,7 @@ impl GpuStacker {
         );
         let mut pending: Option<PendingReadback> = None;
 
-        let finish_pending = |pending: &mut Option<PendingReadback>,
+        let mut finish_pending = |pending: &mut Option<PendingReadback>,
                               out_r: &mut [f32],
                               out_g: &mut [f32],
                               out_b: &mut [f32],
@@ -957,13 +975,16 @@ impl GpuStacker {
                     let view = stage_g[slot].slice(0..p_bytes).get_mapped_range();
                     out_g[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
                 }
-                {
-                    let view = stage_b[slot].slice(0..p_bytes).get_mapped_range();
-                    out_b[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
-                }
                 stage_r[slot].unmap();
                 stage_g[slot].unmap();
+                let bytes = p_bytes + p_npix as u64 * map_stride;
+                let view = stage_b[slot].slice(0..bytes).get_mapped_range();
+                let (blue, data) = view.split_at(p_bytes as usize);
+                out_b[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(blue));
+                let result = maps.as_deref_mut().map(|m| m.write_strip(off, bytemuck::cast_slice(data)));
+                drop(view);
                 stage_b[slot].unmap();
+                result.transpose()?;
             }
             Ok(())
         };
@@ -1101,7 +1122,7 @@ impl GpuStacker {
                     label: Some("winsorized_pass"),
                     timestamp_writes: None,
                 });
-                pass.set_pipeline(&self.stack_pipeline);
+                pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &stack_bg, &[]);
                 pass.dispatch_workgroups((n_pixels as u32).div_ceil(256), 1, 1);
             }
@@ -1111,6 +1132,10 @@ impl GpuStacker {
             encoder.copy_buffer_to_buffer(&out_r_buf, 0, &stage_r[slot], 0, copy_bytes);
             encoder.copy_buffer_to_buffer(&out_g_buf, 0, &stage_g[slot], 0, copy_bytes);
             encoder.copy_buffer_to_buffer(&out_b_buf, 0, &stage_b[slot], 0, copy_bytes);
+            let map_bytes = n_pixels as u64 * map_stride;
+            if let Some(buf) = &map_buf {
+                encoder.copy_buffer_to_buffer(buf, 0, &stage_b[slot], copy_bytes, map_bytes);
+            }
 
             self.queue.submit(Some(encoder.finish()));
 
@@ -1134,7 +1159,7 @@ impl GpuStacker {
             stage_g[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx_g.send(res);
             });
-            stage_b[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| {
+            stage_b[slot].slice(0..copy_bytes + map_bytes).map_async(wgpu::MapMode::Read, move |res| {
                 let _ = tx_b.send(res);
             });
             pending = Some((slot, strip_y0, n_pixels, copy_bytes, rx_r, rx_g, rx_b));
@@ -1165,11 +1190,36 @@ impl GpuStacker {
         sigma_low: f32,
         sigma_high: f32,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        self.stack_drizzle_with_maps(
+            frames, src_w, src_h, bayer, scale, pixfrac, feather_px, canvas, homographies, scales,
+            offsets, weights, sigma_low, sigma_high, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn stack_drizzle_with_maps(
+        &self,
+        frames: &crate::framestore::FrameStore,
+        src_w: usize,
+        src_h: usize,
+        bayer: BayerPattern,
+        scale: usize,
+        pixfrac: f32,
+        feather_px: f32,
+        canvas: Canvas,
+        homographies: &[Homography],
+        scales: &[[f32; 3]],
+        offsets: &[[f32; 3]],
+        weights: &[f32],
+        sigma_low: f32,
+        sigma_high: f32,
+        maps: Option<&mut MapWriter>,
+    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         self.device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         self.device.push_error_scope(wgpu::ErrorFilter::Validation);
         let result = self.stack_strips_drizzle_inner(
             frames, src_w, src_h, bayer, scale, pixfrac, feather_px, canvas, homographies, scales, offsets,
-            weights, sigma_low, sigma_high,
+            weights, sigma_low, sigma_high, maps,
         );
         let validation = pollster::block_on(self.device.pop_error_scope());
         let oom = pollster::block_on(self.device.pop_error_scope());
@@ -1199,6 +1249,7 @@ impl GpuStacker {
         weights: &[f32],
         sigma_low: f32,
         sigma_high: f32,
+        mut maps: Option<&mut MapWriter>,
     ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
         let n_frames = frames.len();
         let out_w = canvas.width * scale;
@@ -1213,6 +1264,7 @@ impl GpuStacker {
         let strip_h_max = gpu_strip_height(out_w, n_frames, 16, max_strip_bytes,
             self.max_storage_binding.min(self.max_buffer))?.min(out_h);
 
+        let (strip_h_max, map_stride) = self.map_layout(strip_h_max, out_w, maps.is_some())?;
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
         let strip_drizzle_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -1282,37 +1334,29 @@ impl GpuStacker {
         let stage_b = [
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dz_stage_b_0"),
-                size: (max_strip_pix * 4) as u64,
+                size: max_strip_pix as u64 * (4 + map_stride),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
             self.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("dz_stage_b_1"),
-                size: (max_strip_pix * 4) as u64,
+                size: max_strip_pix as u64 * (4 + map_stride),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             }),
         ];
 
-        let stack_bgl = self.drizzle_stack_pipeline.get_bind_group_layout(0);
         let sp_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("dz_sp"),
             size: std::mem::size_of::<StackParams>() as u64,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let stack_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("dz_stack_bg"),
-            layout: &stack_bgl,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: strip_drizzle_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: weights_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 2, resource: out_r_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 3, resource: out_g_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 4, resource: out_b_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 5, resource: sp_buf.as_entire_binding() },
-            ],
-        });
+        let entry = if maps.is_some() { "drizzle_stack_maps" } else { "drizzle_stack_strip" };
+        let (pipeline, stack_bg, map_buf) = self.reduction(
+            entry, [&strip_drizzle_buf, &weights_buf, &out_r_buf, &out_g_buf, &out_b_buf, &sp_buf],
+            max_strip_pix as u64 * map_stride,
+        );
 
         let mut out_r = vec![0.0f32; npix_total];
         let mut out_g = vec![0.0f32; npix_total];
@@ -1479,7 +1523,7 @@ impl GpuStacker {
         );
         let mut pending: Option<PendingReadback> = None;
 
-        let finish_pending = |pending: &mut Option<PendingReadback>,
+        let mut finish_pending = |pending: &mut Option<PendingReadback>,
                               out_r: &mut [f32],
                               out_g: &mut [f32],
                               out_b: &mut [f32],
@@ -1522,13 +1566,16 @@ impl GpuStacker {
                     let view = stage_g[slot].slice(0..p_bytes).get_mapped_range();
                     out_g[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
                 }
-                {
-                    let view = stage_b[slot].slice(0..p_bytes).get_mapped_range();
-                    out_b[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(&view));
-                }
                 stage_r[slot].unmap();
                 stage_g[slot].unmap();
+                let bytes = p_bytes + p_npix as u64 * map_stride;
+                let view = stage_b[slot].slice(0..bytes).get_mapped_range();
+                let (blue, data) = view.split_at(p_bytes as usize);
+                out_b[off..off + p_npix].copy_from_slice(bytemuck::cast_slice(blue));
+                let result = maps.as_deref_mut().map(|m| m.write_strip(off, bytemuck::cast_slice(data)));
+                drop(view);
                 stage_b[slot].unmap();
+                result.transpose()?;
             }
             Ok(())
         };
@@ -1641,7 +1688,7 @@ impl GpuStacker {
                     label: Some("drizzle_winsorized_pass"),
                     timestamp_writes: None,
                 });
-                pass.set_pipeline(&self.drizzle_stack_pipeline);
+                pass.set_pipeline(&pipeline);
                 pass.set_bind_group(0, &stack_bg, &[]);
                 pass.dispatch_workgroups((n_pixels as u32).div_ceil(256), 1, 1);
             }
@@ -1651,6 +1698,10 @@ impl GpuStacker {
             encoder.copy_buffer_to_buffer(&out_r_buf, 0, &stage_r[slot], 0, copy_bytes);
             encoder.copy_buffer_to_buffer(&out_g_buf, 0, &stage_g[slot], 0, copy_bytes);
             encoder.copy_buffer_to_buffer(&out_b_buf, 0, &stage_b[slot], 0, copy_bytes);
+            let map_bytes = n_pixels as u64 * map_stride;
+            if let Some(buf) = &map_buf {
+                encoder.copy_buffer_to_buffer(buf, 0, &stage_b[slot], copy_bytes, map_bytes);
+            }
             self.queue.submit(Some(encoder.finish()));
 
             self.device.poll(wgpu::Maintain::Poll);
@@ -1666,7 +1717,7 @@ impl GpuStacker {
             let (tx_b, rx_b) = std::sync::mpsc::channel();
             stage_r[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_r.send(res); });
             stage_g[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_g.send(res); });
-            stage_b[slot].slice(0..copy_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_b.send(res); });
+            stage_b[slot].slice(0..copy_bytes + map_bytes).map_async(wgpu::MapMode::Read, move |res| { let _ = tx_b.send(res); });
             pending = Some((slot, strip_y0, n_pixels, copy_bytes, rx_r, rx_g, rx_b));
         }
         crate::profile::time(&crate::profile::ST_WAIT, || finish_pending(&mut pending, &mut out_r, &mut out_g, &mut out_b, true))?;
