@@ -35,6 +35,7 @@ extension Library {
         thumbnailFailed = []
         thumbnails = [:]
         showingLooks = false
+        if projects.looks { projects.looks = false; persistProjects() }
     }
 
     func openLooks() {
@@ -43,6 +44,8 @@ extension Library {
         saved = false
         display()
         showingLooks = true
+        projects.looks = true
+        persistProjects()
         let handle = OperationHandle()
         lookHandle = handle
         let work = item.id, original = item.original, initial = item.initial

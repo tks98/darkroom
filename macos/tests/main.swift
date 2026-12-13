@@ -26,6 +26,7 @@ let library = Library()
 precondition(!library.drop([work, work]))
 library.error = nil
 precondition(library.drop([work]))
+wait { !library.busy }
 guard let session = library.current else { fatalError(library.error ?? "Open failed") }
 defer { try? FileManager.default.removeItem(at:session.historyFile) }
 var values = session.initial
@@ -74,7 +75,8 @@ library.step(-1)
 precondition(library.current!.values == session.initial && library.current!.preview == nil)
 
 let restored = Library()
-restored.add(work)
+restored.openProjects([work])
+wait { !restored.busy }
 precondition(restored.current!.history.canRedo)
 restored.step(1)
 restored.step(1)
@@ -147,3 +149,45 @@ try History(entries:[legacy,legacy.merging(["sat":1.7]) { _,v in v }],index:1).s
 let migrated = try Session(work)
 precondition(migrated.values["sat"] == 1.7 && migrated.values["cropW"] == 0)
 print("Workspace checks passed")
+
+// Use an isolated index. A fresh controller must recover the last rendered edit
+// from history even when only a thumbnail is stored in the library.
+let index = root.appendingPathComponent("test-library.plist")
+let other = root.appendingPathComponent("Other",isDirectory:true)
+try FileManager.default.copyItem(at:work,to:other)
+let browser = Library(indexFile:index)
+browser.launch([],discoverIn:root)
+wait { browser.projects.recent.count == 2 }
+precondition(browser.projects.recent.allSatisfy { $0.thumbnail != nil })
+browser.openProjects([work,other])
+wait { !browser.busy && !browser.previewing && browser.current?.id == session.id }
+precondition(browser.projects.recent.count == 2 && browser.projects.recent[0].id == session.id)
+browser.openLooks()
+browser.beginCrop()
+browser.applyCrop(CGRect(x:10,y:1,width:60,height:90))
+wait { browser.canFrame && browser.projects.recent.first?.thumbnail.flatMap(pixelImage)?.size == CGSize(width:60,height:90) }
+let expected = browser.current!.preview!
+browser.lookHandle?.cancel()
+let resumed = Library(indexFile:index)
+resumed.launch([])
+wait { !resumed.busy && !resumed.previewing }
+precondition(resumed.showingLooks && resumed.current?.preview == expected)
+resumed.showProjects()
+precondition(resumed.current == nil && resumed.shown == nil && resumed.projects.active == nil)
+let atHome = Library(indexFile:index)
+atHome.launch([])
+precondition(!atHome.busy && atHome.current == nil)
+atHome.openProjects([other])
+wait { !atHome.busy && atHome.projects.recent.first?.thumbnail != nil }
+let moved = root.appendingPathComponent("Moved",isDirectory:true)
+try FileManager.default.moveItem(at:other,to:moved)
+let offline = Library(indexFile:index)
+offline.launch([])
+wait { !offline.busy }
+precondition(offline.current == nil && offline.unavailable.count == 1 && offline.projects.active == nil)
+precondition(offline.projects.recent.count == 2 && offline.error != nil)
+offline.forget(offline.projects.recent[0].id)
+let remaining = Library(indexFile:index)
+precondition(remaining.projects.recent.map(\.id) == [session.id])
+precondition(FileManager.default.fileExists(atPath:moved.appendingPathComponent("final.tif").path))
+print("Project library checks passed")

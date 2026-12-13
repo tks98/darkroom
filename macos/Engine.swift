@@ -53,6 +53,27 @@ struct Info: Decodable {
     let values: Settings
     let target, camera, look, subs: String?
     let count, exposure: Double?
+
+    func name(for id: URL) -> String {
+        guard let target, !target.isEmpty else { return id.lastPathComponent }
+        if target.uppercased().replacingOccurrences(of:" ",with:"") == "NGC3031" { return "M81" }
+        return target.hasPrefix("M ") ? "M" + target.dropFirst(2) : target
+    }
+    func title(for id: URL) -> String {
+        let name = name(for:id)
+        return ["M42":"Orion Nebula", "M31":"Andromeda", "M81":"Bode’s Galaxy", "M110":"Messier 110"][name] ?? name
+    }
+    var integration: String? {
+        guard let count, let seconds = exposure else { return nil }
+        let minutes = (count * seconds / 60).rounded()
+        guard minutes.isFinite, minutes > 0, minutes < 1e8 else { return nil }
+        let total = Int(minutes)
+        return total < 60 ? "\(total)m" : "\(total/60)h \(total%60)m"
+    }
+
+    func details(for id: URL) -> String {
+        [name(for:id),integration].compactMap { $0 }.joined(separator:"  ·  ")
+    }
 }
 
 func pixelImage(_ data: Data) -> NSImage? {
@@ -60,6 +81,11 @@ func pixelImage(_ data: Data) -> NSImage? {
     // TIFF resolution is in dots per inch. The canvas works in pixels.
     image.size = NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
     return image
+}
+
+// Finder, directory enumeration and CLI paths may disagree about a trailing slash.
+func projectID(_ work: URL) -> URL {
+    URL(fileURLWithPath:work.resolvingSymlinksInPath().standardizedFileURL.path,isDirectory:true)
 }
 
 struct Session: Identifiable {
@@ -74,16 +100,11 @@ struct Session: Identifiable {
     var values: Settings
     var preview: Data?
     var rendered: Settings?
-    var name: String {
-        guard let target = info.target, !target.isEmpty else { return id.lastPathComponent }
-        if target.uppercased().replacingOccurrences(of:" ",with:"") == "NGC3031" { return "M81" }
-        return target.hasPrefix("M ") ? "M" + target.dropFirst(2) : target
-    }
-    var title: String {
-        ["M42":"Orion Nebula", "M31":"Andromeda", "M81":"Bode’s Galaxy", "M110":"Messier 110"][name] ?? name
-    }
+    var name: String { info.name(for:id) }
+    var title: String { info.title(for:id) }
+    var integration: String? { info.integration }
     init(_ work: URL) throws {
-        id = work.resolvingSymlinksInPath().standardizedFileURL
+        id = projectID(work)
         let file = work.appendingPathComponent("final.tif")
         original = try Data(contentsOf: file)
         guard let loaded = pixelImage(original) else { throw CocoaError(.fileReadCorruptFile) }
@@ -104,8 +125,18 @@ final class Library: ObservableObject {
     var lookHandle: OperationHandle?
     @Published var cropImage: NSImage?
     @Published var job: ImportJob?
-    @Published var items = [Session]()
-    @Published var selected = 0
+    @Published var current: Session?
+    @Published var projects: ProjectIndex
+    @Published var opening = false
+    @Published var unavailable = Set<URL>()
+    let projectQueue = DispatchQueue(label:"Darkroom.projects",qos:.utility)
+    let indexFile: URL?
+
+    init(indexFile: URL? = nil) {
+        self.indexFile = indexFile
+        projects = indexFile.flatMap { try? Data(contentsOf:$0) }
+            .flatMap { try? PropertyListDecoder().decode(ProjectIndex.self,from:$0) } ?? ProjectIndex()
+    }
     let previewQueue = DispatchQueue(label:"Darkroom.preview", qos:.userInitiated)
     var pending: DispatchWorkItem?
     var previewHandle: OperationHandle?
@@ -125,25 +156,9 @@ final class Library: ObservableObject {
     @Published var error: String?
     @Published var saved = false
     @Published var shown: NSImage?
-    var current: Session? { items.indices.contains(selected) ? items[selected] : nil }
     func display() {
         guard let item = current else { return }
         shown = saved ? item.image : (item.preview.flatMap(pixelImage) ?? item.image)
-    }
-    func select(_ index: Int) {
-        finishGesture()
-        stopPreview()
-        closeLooks()
-        cropImage = nil
-        selected = index
-        saved = false
-        display()
-        if let item = current, item.values != (item.rendered ?? item.initial) { schedulePreview() }
-    }
-    func add(_ url: URL) {
-        if let i = items.firstIndex(where: { $0.id == url.resolvingSymlinksInPath().standardizedFileURL }) { select(i); return }
-        do { items.append(try Session(url)); select(items.count - 1) }
-        catch { self.error = error.localizedDescription }
     }
     func open() {
         let panel = NSOpenPanel()
@@ -151,7 +166,7 @@ final class Library: ObservableObject {
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = true
         panel.message = "Choose processed darkroom work folders containing final.tif."
-        if panel.runModal() == .OK { panel.urls.forEach(add) }
+        if panel.runModal() == .OK { openProjects(panel.urls) }
     }
     func export(jpeg: Bool) {
         guard cropImage == nil, !busy, !previewing, let item = current,
@@ -166,7 +181,7 @@ final class Library: ObservableObject {
         guard cropImage == nil, !busy, !previewing, let item = current,
               saved || item.values == (item.rendered ?? item.initial) else { return }
         let destination = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        for path in items.compactMap({ $0.info.subs }) where !path.isEmpty {
+        for path in projects.recent.compactMap({ $0.source }) where !path.isEmpty {
             let raw = URL(fileURLWithPath:path).resolvingSymlinksInPath().standardizedFileURL
             if destination.pathComponents.starts(with:raw.pathComponents) {
                 self.error = "Save the export outside the raw exposure folder."

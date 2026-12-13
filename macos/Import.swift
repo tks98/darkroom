@@ -105,7 +105,7 @@ extension Library {
         if fm.fileExists(atPath: folder.appendingPathComponent("final.tif").path) &&
             fm.fileExists(atPath: folder.appendingPathComponent("darkroom.toml").path) {
             job = nil
-            add(folder)
+            openProjects([folder])
             return
         }
         closeLooks()
@@ -192,9 +192,8 @@ extension Library {
                 do {
                     var session = try result.get()
                     session.scan = scan
-                    self.items.append(session)
-                    self.select(self.items.count - 1)
                     self.job = nil
+                    self.activate(session)
                     self.openLooks()
                 } catch {
                     self.job?.stage = nil

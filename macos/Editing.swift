@@ -92,13 +92,13 @@ extension Library {
     func finishGesture() {
         dragging = false
         guard let item = current, item.values != item.history.values else { return }
-        items[selected].history.record(item.values)
+        current?.history.record(item.values)
         saveEdits()
     }
 
     func edit(_ settings: Settings) {
         guard !busy, let item = current, item.values != settings else { return }
-        items[selected].values = settings
+        current?.values = settings
         if !dragging { finishGesture() }
         refresh()
     }
@@ -107,8 +107,8 @@ extension Library {
         guard !busy else { return }
         finishGesture()
         guard let item = current, item.history.entries.indices.contains(item.history.index + delta) else { return }
-        items[selected].history.index += delta
-        items[selected].values = item.history.entries[item.history.index + delta]
+        current?.history.index += delta
+        current?.values = item.history.entries[item.history.index + delta]
         saveEdits()
         refresh()
     }
@@ -119,8 +119,9 @@ extension Library {
         saved = false
         if item.values == item.initial {
             stopPreview()
-            items[selected].preview = nil
-            items[selected].rendered = nil
+            current?.preview = nil
+            current?.rendered = nil
+            updateThumbnail()
             display()
         } else if item.values == item.rendered {
             stopPreview()
@@ -185,8 +186,10 @@ extension Library {
                 self.previewHandle = nil
                 self.previewing = false
                 do {
-                    self.items[self.selected].preview = try result.get()
-                    self.items[self.selected].rendered = settings
+                    let pixels = try result.get()
+                    self.current?.preview = pixels
+                    self.current?.rendered = settings
+                    self.updateThumbnail()
                     self.display()
                 } catch { self.error = error.localizedDescription }
             }

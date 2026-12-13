@@ -11,14 +11,11 @@ menu.addItem(appItem)
 appItem.submenu = application
 app.mainMenu = menu
 
-let library = Library()
+let library = Library(indexFile:ProjectIndex.file)
 let paths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
-if paths.count == 1, let path = paths.first {
-    library.startImport(URL(fileURLWithPath: path, isDirectory: true))
-} else {
-    for path in paths { library.add(URL(fileURLWithPath: path, isDirectory: true)) }
-}
-if !library.items.isEmpty { library.select(0) }
+let pictures = FileManager.default.urls(for:.picturesDirectory,in:.userDomainMask)[0]
+library.launch(paths.map { URL(fileURLWithPath:$0,isDirectory:true) },
+               discoverIn:pictures.appendingPathComponent("Darkroom"))
 let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1360, height: 880)
 let window = NSWindow(contentRect:NSRect(x:0,y:0,width:min(1360, screen.width),height:min(880, screen.height)),
     styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)

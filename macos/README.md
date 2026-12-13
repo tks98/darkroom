@@ -23,6 +23,16 @@ The project stores the processing recipe in `darkroom.toml`. Galaxy and Nebula s
 
 Drop a finished project to reopen it or use **Open a processed session**. During development, pass a raw folder or one or more finished projects to `target/Darkroom.app/Contents/MacOS/Darkroom`.
 
+## Project library
+
+Choose **Library** (⌘L) to browse recent projects. On the first launch without a folder argument, Darkroom looks for finished projects directly under Pictures/Darkroom. Use **Open project** (⌘O) for projects elsewhere. You can select several folders together. The first opens in the editor and the others appear in Recents. The sidebar also lets you switch projects.
+
+Darkroom keeps up to 24 recent projects on this Mac. A card shows a small preview and the project folder name to distinguish different sessions on the same target. The preview updates after a full render. Use the card menu to reveal the folder in Finder or remove the entry from Recents. Removing an entry leaves the project, original exposures and edit history untouched.
+
+Quit with a project open to resume there next time, including the last applied crop, look, undo history and choice of Looks or editor. Quit from the library to start there. Opening a folder explicitly takes precedence over automatic resume. If a drive is disconnected, reconnect it and click the card again. If you moved the folder, open it from its new location. Moving a project can start a new edit history.
+
+Resume works for completed projects. Unapplied crops, zoom, temporary comparisons and interrupted processing jobs are not restored. Darkroom can render the saved edits again using the project's intermediate TIFFs. The local index under Application Support/Darkroom contains paths and thumbnails. Keep it private.
+
 ## One editing session
 
 1. Open a folder containing `final.tif`, `darkroom.toml`, `stretched.tif` and, unless stars are kept, `starless.tif`. The saved TIFF is the comparison baseline. On first open the controls start from the current configuration, so earlier command-line overrides may give a different result. Reopening restores the last edit and its history.
@@ -68,7 +78,7 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 
 ## Next increments
 
-1. **Responsive jobs.** Opening finished projects is synchronous and all opened TIFFs stay in memory today. Move folder reads off the main thread and keep a bounded image cache.
+1. **Responsive jobs.** Project loading runs in the background. Add cancellation for slow external drives and progress for large multi-folder selections.
 2. **Interactive display.** Profile pan and zoom on mosaics before introducing an MTKView and tiled textures. Keep a SwiftUI fallback. Use reduced-resolution renders while dragging only after comparing them against full-resolution Rust output. A display preview must never become the export source.
 3. **Advanced processing.** Add stage history, input quality, stretch, masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
 

@@ -79,6 +79,11 @@ struct Workspace: View {
                     Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle sessions")
                 }
                 Text("Darkroom").font(.headline)
+                if library.current != nil && library.job == nil {
+                    Button { library.showProjects(); zoom = 0 } label: {
+                        Label("Library",systemImage:"square.grid.2x2")
+                    }.keyboardShortcut("l").disabled(library.busy)
+                }
                 Spacer()
                 if library.current != nil && library.job == nil {
                     Button { library.chooseExposures() } label: { Label("Import", systemImage:"plus") }
@@ -117,25 +122,25 @@ struct Workspace: View {
                 if sidebar && !library.showingLooks && library.cropImage == nil && library.job == nil && library.current != nil {
                     VStack(alignment:.leading, spacing: 10) {
                         HStack {
-                            Text("Sessions").font(.headline)
+                            Text("Recent projects").font(.headline)
                             Spacer()
-                            Text("\(library.items.count)").font(.caption.monospacedDigit()).foregroundStyle(secondary)
+                            Text("\(library.projects.recent.count)").font(.caption.monospacedDigit()).foregroundStyle(secondary)
                         }.padding(.horizontal,10)
                         ScrollView {
-                            ForEach(Array(library.items.enumerated()), id: \.element.id) { i, item in
-                                Button { library.select(i); zoom = 0 } label: {
+                            ForEach(library.projects.recent) { item in
+                                Button { library.openProjects([item.id]); zoom = 0 } label: {
                                     HStack(spacing: 11) {
-                                        Image(nsImage:item.image).resizable().scaledToFill()
+                                        ProjectCover(project:item)
                                             .frame(width: 52,height: 54).clipShape(RoundedRectangle(cornerRadius: 6))
                                         VStack(alignment:.leading,spacing: 4) {
                                             Text(item.title).fontWeight(.medium).lineLimit(1)
-                                            Text(item.integration.map { item.name + "  ·  " + $0 } ?? item.name)
+                                            Text(item.details)
                                                 .font(.caption).foregroundStyle(secondary).lineLimit(1)
                                         }
                                         Spacer(minLength:0)
-                                    }.padding(8).background(i == library.selected ? accent.opacity(0.22) : .clear,
+                                    }.padding(8).background(item.id == library.current?.id ? accent.opacity(0.22) : .clear,
                                         in: RoundedRectangle(cornerRadius: 10)).contentShape(Rectangle())
-                                }.buttonStyle(.plain).help(item.id.path)
+                                }.buttonStyle(.plain).help(item.id.path).disabled(library.busy || item.id == library.current?.id)
                             }
                         }
                         if let info = library.current?.info {
@@ -193,11 +198,22 @@ struct Workspace: View {
                         if library.showingLooks { ResultPanel(library:library, item:item) }
                         else { inspector(item, image) }
                     }
+                } else if library.job == nil && !library.projects.recent.isEmpty {
+                    ProjectBrowser(library:library)
                 } else {
                     ImportView(library:library)
                 }
             }
         }.background(panel).ignoresSafeArea(.container, edges: .top).preferredColorScheme(.dark).tint(accent)
+        .disabled(library.opening)
+        .overlay {
+            if library.opening {
+                ZStack {
+                    Color.black.opacity(0.45)
+                    ProgressView("Opening project…").padding(24).background(.regularMaterial,in:RoundedRectangle(cornerRadius:14))
+                }
+            }
+        }
         .overlay { if hovering { RoundedRectangle(cornerRadius:14).stroke(.blue,lineWidth:4).allowsHitTesting(false) } }
         .dropDestination(for:URL.self) { urls, _ in
             library.drop(urls)
@@ -287,16 +303,5 @@ struct Workspace: View {
                     }).accessibilityLabel(name)
             }
         }
-    }
-}
-
-
-extension Session {
-    var integration: String? {
-        guard let count = info.count, let seconds = info.exposure else { return nil }
-        let minutes = (count * seconds / 60).rounded()
-        guard minutes.isFinite, minutes > 0, minutes < 1e8 else { return nil }
-        let total = Int(minutes)
-        return total < 60 ? "\(total)m" : "\(total/60)h \(total%60)m"
     }
 }
