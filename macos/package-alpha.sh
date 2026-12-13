@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
 name="Darkroom Alpha"
 version=0.1.0
-build=8
+build=9
 identifier=com.github.tks98.darkroom.alpha
 stem="Darkroom-$version-alpha.$build-macOS-arm64-local"
 out="$PWD/target/alpha"
@@ -32,7 +32,8 @@ mkdir -p "$bin" "$resources" "$tmp/Darkroom.iconset" "$mount"
 unset MACOSX_DEPLOYMENT_TARGET
 export CARGO_TARGET_DIR="$PWD/target/alpha-engine"
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build"
-cargo build --release --locked --example workspace
+cargo build --release --locked --example workspace --bin darkroom
+cp "$CARGO_TARGET_DIR/release/darkroom" "$bin/darkroom-cli"
 cp "$CARGO_TARGET_DIR/release/examples/workspace" "$bin/workspace"
 swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 macos/*.swift -o "$bin/Darkroom"
 swift macos/release/icon.swift "$tmp/Darkroom.iconset"
@@ -60,7 +61,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 PLIST
 plutil -lint "$app/Contents/Info.plist"
 
-for exe in "$bin/Darkroom" "$bin/workspace"; do
+for exe in "$bin/darkroom-cli" "$bin/Darkroom" "$bin/workspace"; do
     [[ $(lipo -archs "$exe") == arm64 ]]
     xcrun vtool -show-build "$exe" | awk '/minos / { ok = ($2+0 <= 14) } END { exit !ok }'
     if LC_ALL=C grep -aFq "$HOME/" "$exe"; then
@@ -69,6 +70,7 @@ for exe in "$bin/Darkroom" "$bin/workspace"; do
     otool -L "$exe" | awk 'NR > 1 && $1 !~ /^\/(System\/Library|usr\/lib)\// { print "Unexpected dependency", $1; exit 1 }'
 done
 
+codesign --force --sign - --timestamp=none --options runtime --identifier "$identifier.cli" "$bin/darkroom-cli"
 codesign --force --sign - --timestamp=none --options runtime --identifier "$identifier.workspace" "$bin/workspace"
 codesign --force --sign - --timestamp=none --options runtime "$app"
 codesign --verify --deep --strict --verbose=2 "$app"
@@ -98,6 +100,7 @@ test -f "$mount/Read Me.txt"
 [[ $(readlink "$mount/Applications") == /Applications ]]
 codesign --verify --deep --strict --verbose=2 "$mounted"
 codesign --verify --strict "$mounted/Contents/MacOS/workspace"
+"$mounted/Contents/MacOS/darkroom-cli" mcp --help >"$tmp/mcp-help"
 mkdir "$tmp/home"
 env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$tmp/home" DARKROOM_CACHE="$tmp/home/cache" \
     "$mounted/Contents/MacOS/workspace" --setup check >"$tmp/check"

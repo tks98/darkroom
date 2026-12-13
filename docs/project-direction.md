@@ -8,6 +8,16 @@ A smart telescope owner drops in last night’s observations, gets a photograph 
 
 Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the library and reversible editing of Lightroom, the processing depth of PixInsight where it matters, and the sense of discovery of Stellarium. Start with native macOS. Keep the Rust engine usable from the CLI on macOS, Windows and Linux and leave room for other native applications.
 
+## Platform commitments
+
+Polish the native Mac app first. Plan for a native Windows desktop client next, a possible native Linux client later, and evaluate iOS and Android over a longer horizon. These are architecture targets, not promised ports.
+
+- Keep image maths, measurement, recipes, validation, version semantics and job decisions in portable Rust. Make operations callable in process with typed inputs and results. The CLI, JSON, MCP and current Mac helper are adapters. A phone must be able to use core operations without subprocesses, a terminal, a listening server or a writable desktop project tree.
+- Keep file pickers, sandbox permissions, lifecycle, accessibility, colour-managed display and OS integrations native. Pass authorised data or scoped handles across the boundary. Use versioned, path-independent formats. Avoid baking Swift types, absolute paths or platform-specific model caches into recipes.
+- Keep accelerators replaceable. Prefer measured fast paths such as Metal and Core ML on Apple hardware, DirectX or Vulkan and suitable inference providers on Windows, and Vulkan or CPU on Linux. Probe capabilities, retain CPU fallbacks and report the backend actually used. Audit dependencies and model support before mobile work, including a build without desktop-only dependencies.
+- Benchmark end-to-end latency, copies, peak CPU and GPU memory, throughput, power and sustained thermal behaviour on representative hardware. Bound caches, allow cancellation and scale previews to the device. Check parity on identical inputs before promoting a fast path. Document numerical tolerances when byte identity is impossible.
+- Before starting a second client, exercise the same edit and version round trip from two adapters. Introduce a narrow binding layer when needed, with explicit ownership and cancellation across the boundary. Avoid a second implementation of the pipeline.
+
 ## Where we are
 
 The [Mac alpha](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions and automatic subject, star and background edits. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
@@ -28,6 +38,8 @@ Current limits include a beginner import path aimed at original S30 and S30 Pro 
 ## Release sequence
 
 ### Alpha 9 · Shared engine and agent access — in progress
+
+The [first working preview](agent-workflow.md) covers one explicitly selected snapshot, the six regional controls, measurements, previews, experiments and manual version handoff. Library discovery, automatic handoff and pipeline jobs remain open.
 
 **Acceptance task** — Find an authorised M31 project, inspect the current edit and masks, try three dust-lane treatments, compare identical areas, explain the choice and save a candidate the photographer can open in the native Versions menu. No screenshots, UI scripting or writes to the source photographs.
 

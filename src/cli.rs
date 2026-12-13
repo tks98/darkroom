@@ -34,6 +34,10 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Cmd {
+    /// Run a single JSON tool call from stdin against a private editing snapshot
+    Agent(crate::agent::Options),
+    /// Serve a single editing snapshot over MCP stdio
+    Mcp(crate::agent::Options),
     /// Write a commented darkroom.toml for a new target from the subs' FITS headers
     Init {
         #[arg(long)]
@@ -489,6 +493,8 @@ pub fn run_cli() -> i32 {
 fn dispatch(cmd: Cmd) -> Result<()> {
     match cmd {
         Cmd::Doctor { .. } => unreachable!(),
+        Cmd::Agent(options) => crate::agent::run(options, false),
+        Cmd::Mcp(options) => crate::agent::run(options, true),
         Cmd::Init {
             work, subs, dark, dark_library, no_dark, bias, flats, camera, look, name, force,
         } => run_init(&InitArgs {

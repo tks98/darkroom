@@ -1,4 +1,4 @@
-use darkroom::{
+use crate::{
     finish::box_mean,
     image_io::{maximum_filter_box, percentile_f32, RgbImage},
 };
@@ -22,7 +22,7 @@ fn luma(p: &[f32]) -> f32 {
 
 // Measure compact peaks against their brightest opposing pair. A simple
 // high-pass also selects long ridges and the bright side of a dust lane.
-fn masks(image: &RgbImage) -> (Vec<f32>, Vec<f32>) {
+pub(crate) fn masks(image: &RgbImage) -> (Vec<f32>, Vec<f32>) {
     let (w, h) = (image.width, image.height);
     let mut field: Vec<_> = image.data.par_chunks_exact(3).map(luma).collect();
     let peaks: Vec<_> = field
@@ -113,7 +113,11 @@ impl Adjustments {
         if !self.active() {
             return;
         }
-        let (stars, broad) = masks(image);
+        self.apply_masks(image, &masks(image));
+    }
+
+    pub(crate) fn apply_masks(&self, image: &mut RgbImage, masks: &(Vec<f32>, Vec<f32>)) {
+        let (stars, broad) = masks;
         image
             .data
             .par_chunks_exact_mut(3)

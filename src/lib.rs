@@ -9,6 +9,10 @@
     clippy::comparison_chain
 )]
 
+pub mod analysis;
+pub mod selective;
+pub mod experiment;
+mod agent;
 pub mod archive;
 pub mod calib;
 pub mod cli;

@@ -1,4 +1,4 @@
-use darkroom::image_io::RgbImage;
+use crate::image_io::RgbImage;
 use serde::Serialize;
 
 #[derive(Serialize)]

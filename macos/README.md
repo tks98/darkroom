@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 8
+## Local Alpha 9
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 8. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 9. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -42,6 +42,10 @@ Darkroom checks the processing engine, Metal support, the two required GraXpert 
 **StarNet is optional.** Without it, processing keeps stars in the photograph. To add separate star controls, expand **StarNet**, follow the official download link and review the licence yourself. Select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup neither accepts the licence nor changes macOS security settings.
 
 The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
+
+## Agent editing preview in Alpha 9
+
+Use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
 
 ## Selective edits in Alpha 8
 

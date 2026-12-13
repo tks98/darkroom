@@ -25,7 +25,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
         case #selector(addNight): return library.canExport && library.current?.info.nativeProject == true
         case #selector(compareNights): return library.canExport && !library.relatedStacks.isEmpty
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
-        case #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
+        case #selector(snapshot), #selector(proposal), #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
         case #selector(redoEdit): return library.current?.history.canRedo == true
         case #selector(reset): return library.current?.adjustmentCount != 0
@@ -34,6 +34,8 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     }
     @objc func addNight() { library.addObservations() }
     @objc func compareNights() { library.comparingStacks = true }
+    @objc func snapshot() { library.agentSnapshot(importing:false) }
+    @objc func proposal() { library.agentSnapshot(importing:true) }
     @objc func selective() { library.selecting = true }
     @objc func analyze() { library.analyzing = true }
     @objc func saveVersion() { library.nameVersion() }
@@ -74,6 +76,8 @@ let commands = WorkspaceCommands()
 commands.add("File", [
     ("Add Observations…",#selector(WorkspaceCommands.addNight),"a",true),
     ("Compare Nights…",#selector(WorkspaceCommands.compareNights),"y",false),
+    ("Create Agent Snapshot…",#selector(WorkspaceCommands.snapshot),"",false),
+    ("Import Agent Proposal…",#selector(WorkspaceCommands.proposal),"",false),
     ("Save Version…",#selector(WorkspaceCommands.saveVersion),"s",false),
     ("Restore Latest Version",#selector(WorkspaceCommands.restoreLatest),"r",true),
     ("Export JPEG for Sharing…",#selector(WorkspaceCommands.jpeg),"e",false),

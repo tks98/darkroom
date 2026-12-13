@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 8
+Darkroom for Mac · Alpha 9
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -51,3 +51,9 @@ White areas receive the most adjustment. Change brightness with − or =
 and try the saturation slider. Press B to compare, then Apply or Cancel.
 Keep a backup of project history before testing. Older builds cannot
 read histories saved with selective edits.
+
+For an optional local agent session, choose File → Create Agent Snapshot.
+Keep the snapshot private. It contains uncropped image pixels. A remote
+agent can receive previews unless you launch the bundled darkroom-cli with
+--metrics-only. Import a proposed JSON file with File → Import Agent Proposal
+while the original edit is active. Find the candidate under Versions.

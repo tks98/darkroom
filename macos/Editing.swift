@@ -235,7 +235,7 @@ struct SavedVersion: Codable, Identifiable {
 }
 
 extension Library {
-    @discardableResult func saveVersion(_ text: String) -> Bool {
+    @discardableResult func saveVersion(_ text: String, settings: Settings? = nil) -> Bool {
         guard canExport, let item = current else { return false }
         let name = text.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 80 else {
@@ -248,7 +248,7 @@ extension Library {
             error = "That name is already in use. Choose a different version name."
             return false
         }
-        versions.insert(SavedVersion(id:UUID(),name:name,settings:item.values),at:0)
+        versions.insert(SavedVersion(id:UUID(),name:name,settings:settings ?? item.values),at:0)
         history.versions = versions
         do { try history.save(item.historyFile) }
         catch { self.error = "Could not save this version. " + error.localizedDescription; return false }

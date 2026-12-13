@@ -5,6 +5,8 @@ description: Process deep-sky astrophotography sub-frames into a finished image 
 
 # darkroom: sub-frames to finished deep-sky image
 
+For a Mac agent snapshot, use the [snapshot workflow](../docs/agent-workflow.md) instead of running the pipeline. Check the revision and permissions, compare the same native crops across variants, and inspect highlights and star halos. Only propose a version when requested. Respect measurements-only sessions and keep the uncropped base private.
+
 darkroom is a command-line pipeline. Each stage reads the file of the previous
 stage from a work directory and writes its own file:
 

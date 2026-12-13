@@ -490,3 +490,40 @@ for directory in [earlierLights,laterLights] {
     } catch { precondition((error as NSError).code == 2) }
 }
 print("Revision navigation and source protection passed")
+
+// A scoped edit can travel through the CLI without disclosing the project path.
+let agentLibrary = Library()
+agentLibrary.current = cropped
+agentLibrary.display()
+agentLibrary.refresh()
+wait { agentLibrary.canExport }
+let snap = try AgentSnapshot(cropped)
+let snapshotFolder = try snap.write(in:root)
+precondition(!String(decoding:snap.manifest,as:UTF8.self).contains(root.path))
+let proposalURL = root.appendingPathComponent("proposal.json")
+let candidate = Process()
+candidate.executableURL = root.appendingPathComponent("darkroom-cli")
+candidate.arguments = ["agent","--session",snapshotFolder.path,"--proposal",proposalURL.path]
+let requestPipe = Pipe()
+candidate.standardInput = requestPipe
+candidate.standardOutput = FileHandle.nullDevice
+try candidate.run()
+let call: [String:Any] = ["name":"darkroom_propose","arguments":[
+    "name":"Faint arms","settings":["subjectLight":0.25],"revision":snap.revision] as [String:Any]]
+try requestPipe.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:call))
+requestPipe.fileHandleForWriting.closeFile()
+candidate.waitUntilExit()
+precondition(candidate.terminationStatus == 0)
+let proposalData = try Data(contentsOf:proposalURL)
+let proposal = try AgentSnapshot(cropped).validate(proposalData)
+let proposedValues = cropped.values.merging(proposal.settings) { _,v in v }
+precondition(agentLibrary.saveVersion(proposal.name,settings:proposedValues))
+precondition(agentLibrary.current?.values == cropped.values)
+let resumedCandidate = try Session(work)
+precondition(resumedCandidate.history.versions?.first?.settings == proposedValues)
+precondition(resumedCandidate.history.versions?.first?.name == "Faint arms")
+var changedAgentSession = cropped
+changedAgentSession.values["skyLight"] = 0.5
+let changedSnapshot = try AgentSnapshot(changedAgentSession)
+precondition((try? changedSnapshot.validate(proposalData)) == nil)
+print("Agent handoff, version persistence and stale edit checks passed")

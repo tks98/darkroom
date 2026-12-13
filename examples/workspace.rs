@@ -1,7 +1,4 @@
-#[path = "workspace/analysis.rs"]
-mod analysis;
-#[path = "workspace/selective.rs"]
-mod selective;
+use darkroom::{analysis, selective};
 #[path = "workspace/session.rs"]
 mod session;
 #[path = "workspace/setup.rs"]
