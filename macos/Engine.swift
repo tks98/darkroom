@@ -191,25 +191,38 @@ final class Library: ObservableObject {
         panel.message = "Choose processed darkroom work folders containing final.tif."
         if panel.runModal() == .OK { openProjects(panel.urls) }
     }
+    var canExport: Bool {
+        canFrame && !opening && !dragging && job == nil && setup == nil && cropImage == nil
+    }
+
     func export(jpeg: Bool) {
-        guard cropImage == nil, !busy, !previewing, let item = current,
-              item.values == (item.rendered ?? item.initial) else { return }
+        guard canExport, let item = current else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = jpeg ? [.jpeg] : [.tiff]
-        panel.nameFieldStringValue = item.name.replacingOccurrences(of:"/", with:"-") + (jpeg ? "-edit.jpg" : "-edit.tif")
+        panel.title = jpeg ? "Export JPEG" : "Export 16-bit TIFF"
+        panel.message = jpeg ? "Share a full-size photo without camera metadata." : "Keep full precision for further editing. Treat TIFF files as private."
+        panel.prompt = "Export"
+        panel.isExtensionHidden = false
+        do {
+            let pictures = try FileManager.default.url(for:.picturesDirectory,in:.userDomainMask,appropriateFor:nil,create:false)
+            let target = try ExportDestination(self).suggested(in:pictures,name:item.name,jpeg:jpeg)
+            panel.directoryURL = target.deletingLastPathComponent()
+            panel.nameFieldStringValue = target.lastPathComponent
+        } catch {
+            // Keep export available when Pictures is read-only or itself contains the subs.
+            panel.directoryURL = FileManager.default.homeDirectoryForCurrentUser
+            panel.nameFieldStringValue = jpeg ? "Darkroom-edit.jpg" : "Darkroom-edit.tif"
+        }
         guard panel.runModal() == .OK, let url = panel.url else { return }
         writeExport(to:url, jpeg:jpeg)
     }
     func writeExport(to url: URL, jpeg: Bool, reveal: Bool = true) {
-        guard cropImage == nil, !busy, !previewing, let item = current,
-              item.values == (item.rendered ?? item.initial) else { return }
-        let destination = url.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-        for path in projects.recent.compactMap({ $0.source }) where !path.isEmpty {
-            let raw = URL(fileURLWithPath:path).resolvingSymlinksInPath().standardizedFileURL
-            if destination.pathComponents.starts(with:raw.pathComponents) {
-                self.error = "Save the export outside the raw exposure folder."
-                return
-            }
+        guard canExport, let item = current else { return }
+        do { try ExportDestination(self).check(url.deletingLastPathComponent()) }
+        catch { self.error = error.localizedDescription; return }
+        guard !FileManager.default.fileExists(atPath:url.path) else {
+            error = "This file already exists. Choose another name to keep both copies."
+            return
         }
         let pixels = item.preview ?? item.original
         busy = true
@@ -224,5 +237,50 @@ final class Library: ObservableObject {
                 else if reveal { NSWorkspace.shared.activateFileViewerSelecting([url]) }
             }
         }
+    }
+}
+
+// The last Open panel may have visited a raw folder. Never inherit its location.
+struct ExportDestination {
+    let protected: [URL]
+
+    init(_ library: Library) {
+        let recent = library.projects.recent
+        var folders = recent.map(\.id)
+        if let item = library.current { folders.append(item.id) }
+        let paths = recent.compactMap(\.source) + [library.current?.info.subs, library.current?.scan?.library, UserDefaults.standard.string(forKey:"darkLibrary")].compactMap { $0 }
+        folders += paths.filter { !$0.isEmpty }.map { URL(fileURLWithPath:$0,isDirectory:true) }
+        for pending in library.projects.interrupted ?? [] {
+            folders.append(pending.folder)
+            for path in [pending.request.subs,pending.request.library].compactMap({ $0 }) where !path.isEmpty {
+                folders.append(URL(fileURLWithPath:path,isDirectory:true))
+            }
+        }
+        protected = folders.map(projectID)
+    }
+
+    func check(_ folder: URL) throws {
+        let path = projectID(folder).pathComponents.map { $0.lowercased() }
+        if protected.contains(where:{ path.starts(with:$0.pathComponents.map { $0.lowercased() }) }) {
+            throw NSError(domain:"Darkroom",code:2,userInfo:[NSLocalizedDescriptionKey:
+                "Choose a folder outside your exposures, calibration files and processing projects."])
+        }
+    }
+
+    func suggested(in pictures: URL, name: String, jpeg: Bool) throws -> URL {
+        let folder = pictures.appendingPathComponent("Darkroom Exports",isDirectory:true)
+        try check(folder)
+        let fm = FileManager.default
+        try fm.createDirectory(at:folder,withIntermediateDirectories:true)
+        try check(folder)
+        let base = name.replacingOccurrences(of:"/",with:"-").replacingOccurrences(of:":",with:"-")
+        let extensions = jpeg ? ["jpg","jpeg"] : ["tif","tiff"]
+        for i in 1...10000 {
+            let stem = folder.appendingPathComponent(base + "-edit" + (i == 1 ? "" : "-\(i)"))
+            if !extensions.contains(where:{ fm.fileExists(atPath:stem.appendingPathExtension($0).path) }) {
+                return stem.appendingPathExtension(extensions[0])
+            }
+        }
+        throw CocoaError(.fileWriteFileExists)
     }
 }

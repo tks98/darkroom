@@ -140,7 +140,8 @@ struct Workspace: View {
     @ObservedObject var library: Library
     @State var advanced = false
     @State var zoom = 0.0
-    @State var sidebar = true
+    @State var sidebar = false
+    @State private var histogramOpen = false
     @State var hovering = false
     var body: some View {
         if let setup = library.setup {
@@ -154,7 +155,7 @@ struct Workspace: View {
         VStack(spacing: 0) {
             HStack(spacing: 18) {
                 if library.current != nil && library.job == nil && !library.showingLooks {
-                    Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle sessions")
+                    Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle recent projects").keyboardShortcut("s",modifiers:[.command,.option])
                 }
                 Text("Darkroom").font(.headline)
                 if library.job == nil {
@@ -191,13 +192,17 @@ struct Workspace: View {
                         Image(systemName:"folder")
                     }.help("Show project in Finder")
                     Menu {
-                        Button("JPEG for sharing…") { library.export(jpeg:true) }.keyboardShortcut("e")
+                        Button("JPEG for sharing…") { library.export(jpeg:true) }
                         Button("16-bit TIFF…") { library.export(jpeg:false) }
                     } label: {
-                        Label("Export", systemImage:"square.and.arrow.up").fontWeight(.semibold)
-                            .padding(.horizontal,12).padding(.vertical,6).background(accent.opacity(0.19),in:Capsule()).foregroundStyle(accent)
+                        HStack(spacing:6) {
+                            Image(systemName:"square.and.arrow.up")
+                            Text("Export")
+                            Image(systemName:"chevron.down").font(.caption2.bold())
+                        }.fontWeight(.semibold).padding(.horizontal,12).padding(.vertical,6)
+                            .background(accent,in:Capsule()).foregroundStyle(Color(white:0.08))
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden)
-                        .fixedSize().disabled(library.busy || library.previewing || item.values != (item.rendered ?? item.initial))
+                        .fixedSize().disabled(!library.canExport)
                 }
             }.disabled(library.cropImage != nil).buttonStyle(.plain).padding(.leading, 86).padding(.trailing,20).frame(height:52)
             Divider()
@@ -267,7 +272,7 @@ struct Workspace: View {
                             FrameView(image:library.draft ?? image,before:library.before,split:$library.split,zoom:$zoom).id(item.id).background(Color(white:0.035))
                             HStack {
                                 Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
-                                Text("·   TIFF")
+                                if let integration = item.integration { Text("·   " + integration) }
                                 Spacer()
                                 if library.previewing {
                                     ProgressView().controlSize(.small)
@@ -310,8 +315,14 @@ struct Workspace: View {
         VStack(alignment:.leading,spacing:15) {
             HStack {
                 Text("Adjustments").font(.title3.bold())
+                if item.adjustmentCount > 0 {
+                    Text(String(item.adjustmentCount)).font(.caption.bold()).foregroundStyle(accent)
+                        .padding(.horizontal,7).padding(.vertical,2).background(accent.opacity(0.15),in:Capsule())
+                        .accessibilityLabel("Changed settings: " + String(item.adjustmentCount))
+                }
                 Spacer()
-                Button("Reset all") { library.edit(item.initial) }.disabled(item.initial == item.values)
+                Button("Reset") { library.edit(item.withoutAdjustments) }.disabled(item.adjustmentCount == 0)
+                    .help("Reset adjustments and keep your crop")
                     .buttonStyle(.plain).foregroundStyle(accent)
             }
             Picker("Mode",selection:$advanced) {
@@ -320,21 +331,26 @@ struct Workspace: View {
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
                 VStack(alignment:.leading,spacing:14) {
-                    HStack {
-                        Text("Histogram").font(.caption.weight(.medium))
-                        Spacer()
-                        Text(library.draft == nil ? "RGB  ·  Log" : "Last render  ·  RGB").font(.caption).foregroundStyle(secondary)
-                    }
-                    Histogram(image:image).equatable()
+                    DisclosureGroup(isExpanded:$histogramOpen) {
+                        Histogram(image:image).equatable().padding(.top,6)
+                    } label: {
+                        HStack {
+                            Text("Histogram").font(.callout.weight(.medium))
+                            Spacer()
+                            Text(library.draft == nil ? "RGB  ·  Log" : "Last render  ·  RGB").font(.caption).foregroundStyle(secondary)
+                        }
+                    }.padding(10).background(.white.opacity(0.045),in:RoundedRectangle(cornerRadius:10))
                     Label("Light",systemImage:"sun.max").font(.headline).foregroundStyle(.primary,accent)
                     control("mid", advanced ? "Midtone level" : "Brightness",0.01...0.99)
                     control("hdr","Highlight compression",0...1)
                     if advanced { control("black","Black point",0...0.99) }
+                    else { Text("Raise compression to bring out detail in bright cores.").font(.caption).foregroundStyle(secondary) }
                     Divider()
                     Label("Colour",systemImage:"circle.lefthalf.filled").font(.headline).foregroundStyle(.primary,accent)
                     control("sat","Saturation",0...3)
                     control("chroma","Colour noise reduction",0...1)
                     if advanced { control("green","Green removal",0...1) }
+                    else { Text("Reduce coloured speckles in the background without fading the whole image.").font(.caption).foregroundStyle(secondary) }
                     if item.values["sharpen"] != nil {
                         Divider()
                         Label("Detail",systemImage:"sparkles").font(.headline).foregroundStyle(.primary,accent)
@@ -352,7 +368,8 @@ struct Workspace: View {
                     .disabled(!library.live.available)
                     .help("Estimate brightness, black point and colour on the GPU. Detail and highlight controls always use the full render.")
             }
-        }.disabled(library.busy).padding(18).frame(width:290)
+        }.disabled(library.busy).padding(18).frame(width:304)
+            .background(Color(red:0.115,green:0.125,blue:0.15))
     }
     @ViewBuilder func control(_ key:String,_ name:String,_ range:ClosedRange<Double>) -> some View {
         if let value = library.current?.values[key] {
@@ -372,16 +389,29 @@ struct Workspace: View {
                             .accessibilityLabel("Reset " + name)
                     }
                     Spacer()
-                    Text(String(format:"%.2f",invert ? 1-value : value)).monospacedDigit()
-                        .foregroundStyle(changed ? accent : secondary)
-                        .frame(width:42,height:20).background(.black.opacity(0.22),in:RoundedRectangle(cornerRadius:5))
+                    let displayed = invert ? 1-value : value
+                    let limits = min(range.lowerBound,displayed)...max(range.upperBound,displayed)
+                    HStack(spacing:5) {
+                        ForEach([-1,1],id:\.self) { direction in
+                            if direction == 1 {
+                                Text(String(format:"%.2f",displayed)).monospacedDigit().fontWeight(.medium)
+                                    .foregroundStyle(changed ? accent : .primary).frame(width:38)
+                            }
+                            Button {
+                                let next = displayed + Double(direction) / 100
+                                library.adjust(key,to:invert ? 1-next : next,in:range)
+                            } label: {
+                                Image(systemName:direction < 0 ? "minus" : "plus").font(.caption.bold())
+                                    .frame(width:21,height:22).contentShape(Rectangle())
+                            }.buttonStyle(.plain)
+                                .disabled(direction < 0 ? displayed <= limits.lowerBound : displayed >= limits.upperBound)
+                                .accessibilityLabel((direction < 0 ? "Decrease " : "Increase ") + name)
+                        }
+                    }.background(.black.opacity(0.25),in:RoundedRectangle(cornerRadius:7))
                 }
                 Slider(value: Binding(get:{ invert ? 1-value : value },
-                    set:{ next in
-                        guard var values = library.current?.values else { return }
-                        values[key] = ((invert ? 1-next : next) * 100).rounded() / 100
-                        library.edit(values)
-                    }), in: min(range.lowerBound,invert ? 1-value : value)...max(range.upperBound,invert ? 1-value : value),
+                    set:{ next in library.adjust(key,to:invert ? 1-next : next,in:range) }),
+                    in: min(range.lowerBound,invert ? 1-value : value)...max(range.upperBound,invert ? 1-value : value),
                     onEditingChanged: { active in
                         if active { library.dragging = true } else { library.finishGesture() }
                     }).accessibilityLabel(name)

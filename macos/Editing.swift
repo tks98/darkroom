@@ -194,3 +194,23 @@ extension Library {
         }
     }
 }
+
+extension Session {
+    var withoutAdjustments: Settings {
+        var reset = initial
+        for key in noCrop.keys { reset[key] = values[key] }
+        return reset
+    }
+
+    var adjustmentCount: Int {
+        values.filter { noCrop[$0.key] == nil && initial[$0.key] != $0.value }.count
+    }
+}
+
+extension Library {
+    func adjust(_ key: String, to value: Double, in range: ClosedRange<Double>) {
+        guard var settings = current?.values, settings[key] != nil, value.isFinite else { return }
+        settings[key] = min(range.upperBound,max(range.lowerBound,(value * 100).rounded() / 100))
+        edit(settings)
+    }
+}

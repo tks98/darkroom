@@ -307,3 +307,37 @@ precondition(processing.progress?.fraction == 0.04)
 processing.update(WorkProgress("tiles 0 144")!)
 precondition(processing.progress?.done == 0)
 print("Processing progress checks passed")
+
+let edits = Library()
+edits.current = cropped
+let frameBefore = cropped.values.filter { noCrop[$0.key] != nil }
+edits.adjust("sat",to:2.236,in:0...3)
+precondition(edits.current?.values["sat"] == 2.24)
+edits.adjust("sat",to:5,in:0...3)
+precondition(edits.current?.values["sat"] == 3)
+edits.edit(edits.current!.withoutAdjustments)
+precondition(edits.current?.adjustmentCount == 0)
+precondition(edits.current!.values.filter { noCrop[$0.key] != nil } == frameBefore)
+edits.step(-1)
+precondition(edits.current?.values["sat"] == 3)
+edits.stopPreview()
+
+let rawFolder = root.appendingPathComponent("Raw")
+try FileManager.default.createDirectory(at:rawFolder,withIntermediateDirectories:false)
+edits.projects.visit(cropped)
+edits.projects.recent[0].source = rawFolder.path
+let link = root.appendingPathComponent("linked")
+try FileManager.default.createSymbolicLink(at:link,withDestinationURL:rawFolder)
+let policy = ExportDestination(edits)
+for protected in [work,rawFolder,link] {
+    do { try policy.check(protected); preconditionFailure("Unsafe export destination") }
+    catch { precondition(error.localizedDescription.contains("outside")) }
+}
+let target = try policy.suggested(in:root,name:"M/31",jpeg:true)
+precondition(target.lastPathComponent == "M-31-edit.jpg")
+try original.write(to:target.deletingPathExtension().appendingPathExtension("jpeg"))
+let nextExport = try policy.suggested(in:root,name:"M/31",jpeg:true)
+precondition(nextExport.lastPathComponent == "M-31-edit-2.jpg")
+let precise = try policy.suggested(in:root,name:"M/31",jpeg:false)
+precondition(precise.lastPathComponent == "M-31-edit.tif")
+print("Precision edits, crop retention and export destination checks passed")
