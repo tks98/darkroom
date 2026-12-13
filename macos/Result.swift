@@ -142,6 +142,9 @@ struct ResultPanel: View {
                 if let count = item.info.count {
                     let total = item.scan.map { " of \($0.count)" } ?? ""
                     Text("\(Int(count))\(total) frames used  ·  \(item.integration ?? "")")
+                    if let omitted = item.scan?.omitted, omitted > 0 {
+                        Text("\(omitted) left out during review").foregroundStyle(.secondary)
+                    }
                     if let scan = item.scan, scan.duplicates > 0 {
                         Text("\(scan.duplicates) duplicates skipped").foregroundStyle(.secondary)
                     }

@@ -1387,7 +1387,7 @@ pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>
     }
 
     for ((section, key), value) in recipe {
-        if !matches!(section.as_str(), "stretch" | "finish" | "denoise") {
+        if !matches!(section.as_str(), "stretch" | "finish" | "denoise") && !(section == "stack" && matches!(key.as_str(), "keep_fwhm" | "keep_round")) {
             return Err(StageError::new("unexpected recipe section"));
         }
         explicit.insert((section, key), value);

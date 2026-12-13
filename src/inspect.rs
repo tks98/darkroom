@@ -107,7 +107,6 @@ pub fn inspect_subs(
     sub_glob: Option<&str>,
     dark_path: Option<&Path>,
 ) -> Result<InspectSummary> {
-    let t0 = Instant::now();
     let glob = sub_glob.unwrap_or("*.fit*");
     let files = darks::unique_lights(darks::list_subs(subs_dir, glob));
     if files.is_empty() {
@@ -117,7 +116,19 @@ pub fn inspect_subs(
         )));
     }
 
-    let first = read_fits(&files[0])?;
+    inspect_files(subs_dir, &files, dark_path, |_, _, _, _| {})
+}
+
+/// Inspect an explicit ordered selection. The observer can sample calibrated
+/// pixels while they are still in the worker's buffer, without rereading FITS.
+pub fn inspect_files(
+    subs_dir: &Path,
+    files: &[PathBuf],
+    dark_path: Option<&Path>,
+    observe: impl Fn(usize, &[f32], usize, usize) + Sync,
+) -> Result<InspectSummary> {
+    let t0 = Instant::now();
+    let first = read_fits(files.first().ok_or_else(|| StageError::new("No exposures"))?)?;
     let w = first.header.width;
     let h = first.header.height;
     let bayer_str = first
@@ -155,9 +166,10 @@ pub fn inspect_subs(
 
     let raw_frames: Vec<Result<FrameReport>> = files
         .par_iter()
+        .enumerate()
         .map_init(
             || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
-            |(raw_buf, cfa_buf, lum_buf), path| {
+            |(raw_buf, cfa_buf, lum_buf), (index, path)| {
                 let hdr = read_fits_into(path, raw_buf, cfa_buf)?;
                 bayer.check_header(&hdr, path)?;
                 if hdr.width != w || hdr.height != h || hdr.channels != 1 {
@@ -172,6 +184,7 @@ pub fn inspect_subs(
                     c.calibrate_cfa(cfa_buf);
                 }
                 crate::calib::check_calibrated(cfa_buf, path)?;
+                observe(index, cfa_buf, w, h);
                 let m = analyze_cfa_with_count(
                     cfa_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT, lum_buf,
                 );

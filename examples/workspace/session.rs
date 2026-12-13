@@ -1,5 +1,7 @@
 use darkroom::{config::{self, Val}, darks, fits, inspect, paths, pipeline, starnet};
 use serde::Deserialize;
+#[path = "catalog.rs"]
+mod catalog;
 use serde_json::json;
 use std::{collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}};
 
@@ -8,6 +10,10 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 #[derive(Deserialize)]
 struct Request {
     subs: PathBuf,
+    group: Option<String>,
+    mode: Option<String>,
+    #[serde(default)]
+    excluded: Vec<usize>,
     library: Option<PathBuf>,
     remembered: Option<PathBuf>,
     skip_dark: Option<bool>,
@@ -142,16 +148,30 @@ fn lock_project(work: &Path) -> Result<fs::File> {
 pub fn execute() -> Result<()> {
     let q: Request = serde_json::from_reader(std::io::stdin())?;
     let subs = q.subs.canonicalize()?;
-    let every = darks::list_subs(&subs, "*.fit");
-    let lights = darks::list_subs(&subs, "Light_*.fit");
-    let first = lights.first().or_else(|| every.first()).ok_or("No FITS exposures found. Choose a Seestar target folder containing Light files.")?;
     let mut presets = BTreeMap::new();
     for name in config::camera_preset_names().into_iter().filter(|s| s.starts_with("seestar-")) {
         presets.insert(name.to_string(), config::load_camera(name, None)?.1);
     }
-    let camera = darks::detect_camera(first, &presets)?.ok_or("Choose original Seestar S30 or S30 Pro FITS exposures.")?;
+    let mut catalog = catalog::Catalog::default();
+    catalog.walk(&subs, &presets)?;
+    if catalog.groups.is_empty() {
+        return Err(format!("No supported Seestar Light files. Found {} stacked images and {} unreadable or incompatible lights. Choose original S30 or S30 Pro exposures.",catalog.stacks,catalog.skipped).into());
+    }
+    if q.group.is_none() && catalog.groups.len() > 1 && q.work.is_none() {
+        let groups: Vec<_> = catalog.groups.iter().map(|(key, paths)| {
+            json!({"id":key,"count":paths.len(),"info":serde_json::from_str::<serde_json::Value>(key).unwrap()})
+        }).collect();
+        println!("@scan {}", json!({"groups":groups,"skipped":catalog.skipped,"stacks":catalog.stacks}));
+        return Ok(());
+    }
+    let group = q.group.clone().or_else(|| (catalog.groups.len()==1).then(|| catalog.groups.keys().next().unwrap().clone()))
+        .ok_or("Choose a compatible exposure group.")?;
+    let mut candidates = catalog.groups.remove(&group).ok_or("The exposure group changed. Scan again.")?;
+    candidates.sort();
+    let total = candidates.len();
+    let files = darks::unique_lights(candidates);
+    let camera = darks::detect_camera(&files[0], &presets)?.ok_or("Choose original Seestar S30 or S30 Pro FITS exposures.")?;
     let meta = &presets[&camera];
-    let (files, matched) = pipeline::select_subs(&subs, &meta.sub_glob);
     let sv = darks::survey(&files)?;
     let object = sv.object.as_deref().unwrap_or("Unknown target");
     let filter = sv.filters.first().ok_or("Missing filter information in the exposures.")?;
@@ -172,7 +192,12 @@ pub fn execute() -> Result<()> {
             return Err("Choose one target with matching filter, camera, Bayer pattern, exposure and gain.".into());
         }
     }
-    let candidates = library_candidates(&subs, &q);
+    let mut candidates = library_candidates(&subs, &q);
+    if q.library.is_none() && q.skip_dark != Some(true) {
+        for dir in files.iter().filter_map(|p| p.parent()).collect::<std::collections::BTreeSet<_>>() {
+            candidates.extend(library_candidates(dir, &q));
+        }
+    }
     let mut issue = None;
     let mut best = None;
     let mut seen = std::collections::HashSet::new();
@@ -204,6 +229,14 @@ pub fn execute() -> Result<()> {
         if q.digest.as_deref() != Some(&digest) {
             return Err("The selection or calibration changed. Scan the folder again.".into());
         }
+        let chosen = catalog::selected(&files, &q.excluded)?;
+        let mode = q.mode.as_deref().unwrap_or("recommended");
+        let cuts = match mode {
+            "recommended" => None,
+            "detail" => Some((75.,85.)),
+            "integration" => Some((100.,100.)),
+            _ => return Err("Unknown stacking mode.".into()),
+        };
         let look = q.look.filter(|s| matches!(s.as_str(), "galaxy" | "nebula" | "cluster"))
             .ok_or("Choose a supported look.")?;
         let separate = q.separate.unwrap_or(false) && look != "cluster";
@@ -223,11 +256,30 @@ pub fn execute() -> Result<()> {
         };
         #[cfg(target_os = "macos")]
         let _lock = lock_project(&work)?;
-        let identity = json!({"id":q.recovery_id,"digest":digest,"look":look,"separate":separate});
+        let mut identity = json!({"id":q.recovery_id,"digest":digest,"look":look,"separate":separate});
+        let subset = if resume {
+            work.join("Exposures").exists() || !q.excluded.is_empty()
+        } else {
+            !q.excluded.is_empty() || pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen
+        };
+        if q.mode.is_some() {
+            identity["mode"] = json!(mode);
+            identity["selection"] = json!(pipeline::selection_digest(&chosen));
+            identity["root"] = json!(subs);
+            identity["subset"] = json!(subset);
+        }
+        if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen {
+            return Err("The source folder changed. Start a new import.".into());
+        }
+        let inputs = if subset { catalog::links(&work, &chosen, resume)? } else { subs };
         if !resume {
-            let settings = recipe(&look, object, filter, separate);
+            let mut settings = recipe(&look, object, filter, separate);
+            if let Some((width,round)) = cuts {
+                settings.insert(("stack".into(),"keep_fwhm".into()),Val::Float(width));
+                settings.insert(("stack".into(),"keep_round".into()),Val::Float(round));
+            }
             pipeline::run_init_with_recipe(&pipeline::InitArgs {
-                work: work.clone(), subs, no_dark: dark.is_none(), dark, dark_library: None,
+                work: work.clone(), subs:inputs, no_dark: dark.is_none(), dark, dark_library: None,
                 bias: None, flats: None, camera: Some(camera), look, name: None, force: false,
             }, settings)?;
         }
@@ -241,15 +293,19 @@ pub fn execute() -> Result<()> {
         pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
             |stage| println!("@stage {stage}"))?;
     } else {
-        let glob = if matched { &meta.sub_glob } else { "*.fit" };
-        let report = inspect::inspect_subs(&subs, Some(glob), dark.as_deref())?;
+        let previews: Vec<_> = (0..files.len()).map(|_| std::sync::OnceLock::new()).collect();
+        let report = inspect::inspect_files(&subs, &files, dark.as_deref(), |i,data,w,h| {
+            let _ = previews[i].set(catalog::thumbnail(data,w,h));
+        })?;
+        let previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
         let (look, reason) = recommend(object, filter);
         let dark_delta = dark.as_deref().and_then(|p| darks::read_dark(p, &meta.darks_filename).ok())
             .and_then(|d| d.temp.zip(sv.temp_median)).map(|(a,b)| (a-b).abs());
         println!("@scan {}", json!({
             "target": object, "camera": meta.name, "filter": filter, "exposure": exposure,
-            "duplicates": (if matched { lights.len() } else { every.len() }).saturating_sub(files.len()),
+            "duplicates": total - files.len(), "group":group, "skipped":catalog.skipped,"stacks":catalog.stacks,
+            "frames": report.frames, "previews":previews,
             "library": library, "issue": issue,
             "count": sv.count, "flagged": report.flagged_count, "digest": digest,
             "look": look, "reason": reason, "starNet": star_ready(),

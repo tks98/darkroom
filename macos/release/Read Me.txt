@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 5
+Darkroom for Mac · Alpha 6
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -13,7 +13,7 @@ for the missing models and camera profiles. Allow about 700 MB plus space
 for your project. The first colour calibration for a target also needs an
 internet connection. StarNet is optional and is not included.
 
-Drop one Seestar S30 or S30 Pro exposure folder into the window. Check the
+Drop a Seestar S30 or S30 Pro folder into the window. Check the
 frame count, suggested look and calibration. Choose Process. Check elapsed
 time and the frame, row and tile counts. Try a look, crop the image, press
 B to compare and choose Edit. Use the minus and plus buttons to fine-tune
@@ -32,3 +32,9 @@ The licence is in the application bundle under Contents/Resources.
 Choose Analyze (Command-J) to inspect the current edit on this Mac.
 Drag the divider to compare, or press B to see the full preview. Choose
 Cancel to discard it or Apply to keep it. Command-Z undoes the change.
+
+Try a folder containing several nights or targets. Choose a compatible
+group, then Review frames (Command-R). Click thumbnails to exclude frames.
+Warnings are advisory. Done keeps the selection for this import. Compare
+Recommended with Maximum detail or Max integration on separate projects.
+Keep the original folders connected and leave project exposure links intact.

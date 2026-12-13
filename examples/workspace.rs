@@ -83,9 +83,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .map(|&key| (key, settings.get_f64("finish", key)))
             .collect();
         let header = darkroom::fits::read_header(&work.join("stack.fit")).ok();
+        let marker = std::fs::read(work.join(".darkroom-import.json")).ok()
+            .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+        let root = marker.as_ref().and_then(|m| m.pointer("/import/root")).and_then(|p| p.as_str());
         println!("{}", serde_json::json!({
             "values": values,
-            "subs": settings.get_str("target", "subs"),
+            "subs": root.or_else(|| settings.get_str("target", "subs")),
             "target": settings.get_str("target", "name"),
             "camera": settings.get_str("target", "camera").filter(|s| !config::is_preset_path(s)),
             "look": settings.get_str("target", "look").filter(|s| !config::is_preset_path(s)),

@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 5
+## Local Alpha 6
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 5. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 6. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -43,11 +43,70 @@ Darkroom checks the processing engine, Metal support, the two required GraXpert 
 
 The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
 
+## Smart stacking in Alpha 6
+
+Drop a collection of original Seestar exposures. Darkroom searches nested
+folders for `Light_*` FITS files, skips hidden and calibration folders and
+counts existing `Stack*` FITS separately. A stack alone cannot be restacked.
+Groups use the target name (including common aliases), camera, dimensions,
+Bayer pattern, filter, exposure and gain. The first screen shows candidate
+file counts. Choose a group to remove duplicates and inspect its pixels.
+**Other targets** returns to the group list. Each run creates one project.
+
+Observation times use FITS `DATE-OBS` in UTC. A gap of at least six hours
+starts a new session, so crossing midnight alone doesn't split a night.
+Undated frames appear together. Uncheck sessions or choose **Review frames**
+(⌘R) to see individual exposures. The monochrome thumbnails use an independent
+stretch. Compare the sky measurements for brightness. Check unusually wide
+stars, low roundness, few stars or a bright sky before excluding anything.
+These are warnings, and a bright nebula can also raise the sky measurement.
+
+Click a card to toggle inclusion. With keyboard navigation on, use Tab and Space. **Exclude warnings** (⇧⌘X) removes all
+flagged frames from the selection. **Include all** resets it. **Cancel**
+discards the changes and **Done** keeps them. The selection time is an upper
+bound before registration. No frames are deleted.
+
+| Mode | Weighted star width | Roundness |
+| --- | --- | --- |
+| Recommended | Best 90% | Best 90% |
+| Maximum detail | Best 75% | Best 85% |
+| Max integration | All | All |
+
+A registered frame must pass both cuts. Ties remain. All modes still require
+registration and use pixel rejection. Maximum detail may trade faint signal
+for sharpness. Max integration can admit more blur or sky glow.
+
+When the source folder alone cannot describe the selection, Darkroom creates
+an ordered set of symbolic links in the project's `Exposures` folder.
+Keep originals connected at their existing paths. Do not edit the links.
+Recovery checks the selection, recipe and source files. Contact sheets are
+temporary and never stored in the library. The project still contains private
+paths and metadata.
+
+### Validation on Apple silicon
+
+Using the same compatible master dark with star separation off, Recommended
+matched fresh Alpha 5 runs byte for byte for both `stack.fit` and `final.tif`.
+
+| Target | Sessions | Lights | Warnings | Frames used |
+| --- | ---: | ---: | ---: | ---: |
+| M31 | 3 | 1,467 | 92 | 1,178 |
+| M42 | 2 | 816 | 15 | 703 |
+| M81 | 2 | 261 | 70 | 211 |
+
+On the same 261 M81 lights, Maximum detail kept 160 and Max integration
+kept 261. The check verifies selection behaviour. No mode guarantees a
+better photograph for every sky or subject.
+
+On the Sonoma VM the packaged app opened 60 real M31 lights. Excluding
+two thumbnails left 58 project links. Recommended retained 49 frames.
+The exported 1,999 × 3,656 16-bit TIFF matched the project TIFF byte for byte.
+
 ## From exposures to a photograph
 
-1. Drag a Seestar S30 or S30 Pro target folder onto the window or choose **Import** (⌘I). Use the original Light FITS files, with one target, filter, exposure and gain. A folder of night folders also works. Keep the exposures connected throughout processing.
+1. Drag a Seestar S30 or S30 Pro folder onto the window or choose **Import** (⌘I). Use the original Light FITS files. You can include multiple targets and nested night folders. Choose one compatible group to process. Keep the exposures connected throughout processing.
 2. Review the camera, frame count and suggested look. The count excludes repeated links to one file and exact copies of Seestar lights identified by their FITS creator card. Matching filenames alone never exclude a light. Quality flags are advisory. The stacker decides which frames to use. Common catalogue names select a starting look. For an unknown subject the LP filter suggests Nebula and other filters suggest Galaxy. Use Cluster for a star field.
-3. Darkroom checks for a `darklibrary` inside the exposure folder, its parent and its grandparent, plus the last successful library on this Mac. It selects the closest temperature among compatible darks. A manually chosen folder takes precedence. Choose another library or skip dark calibration if needed. Check the temperature warning when the closest match differs by more than 5 °C. Star separation is optional and requires an already installed, runnable [StarNet](../docs/install.md#starnet). Without it the app keeps stars in the image.
+3. Darkroom checks for a `darklibrary` inside the import root and exposure folders, their parents and grandparents, plus the last successful library on this Mac. It selects the closest temperature among compatible darks. A manually chosen folder takes precedence. Choose another library or skip dark calibration if needed. Check the temperature warning when the closest match differs by more than 5 °C. Star separation is optional and requires an already installed, runnable [StarNet](../docs/install.md#starnet). Without it the app keeps stars in the image.
 4. Choose **Process**. The default destination is a new project under Pictures/Darkroom. You can choose a different parent outside the raw and calibration folders. Allow disk space for intermediates and network access for missing models, colour calibration data and Gaia catalogue queries. Processing runs locally. The app shows the current step and elapsed time since you chose Process or Resume. The percentage tracks the current operation (exposures checked, rows combined or noise reduction tiles processed). It starts again for each operation. Steps without a measurable total show an activity bar. Use **Cancel** during inspection or **Stop and save progress** during processing. Escape also stops the current operation.
 5. When processing finishes, check how many frames made it into the image and the total exposure time. Choose **Looks** (⌘K) to see **Natural**, **Balanced**, **Dramatic**, **Soft glow** and **Vivid**. Hover over a card to preview your photo at reduced resolution. Click to apply or press ⌘1 through ⌘5. The full render runs after selection. Selecting a look replaces finish adjustments and keeps your crop. **Continue editing** opens the sliders. **Looks** returns to the choices.
 6. Choose **Crop** to adjust the frame. Pick an aspect ratio, move the size slider and drag the grid into position. **Reset** restores the full processed frame. **Apply crop** records one undoable edit. Reopen Crop to move or expand it.
@@ -114,7 +173,7 @@ AppKit window + SwiftUI workspace
     Library (sessions, selection, in-memory edits, saved/preview comparison)
         Engine (Foundation.Process, arguments and JSON, one job at a time)
             bundled workspace helper (examples/workspace.rs)
-                inspect::inspect_subs → run_init_with_recipe → run_pipeline_observed
+                catalogue → inspect::inspect_files → run_init_with_recipe → run_pipeline_observed
                 config::resolve → pipeline::finish_params_from_settings
                 finish::run_finish → private preview TIFF → Swift
 ```
@@ -122,7 +181,7 @@ AppKit window + SwiftUI workspace
 The helper links the existing darkroom crate. It ships inside the local app bundle and uses no shell, network service or CLI log parsing. Cargo builds it as an explicit example so the normal CLI and default install stay unchanged.
 
 - **Setup** uses `--setup check` for local readiness and a separate request for each missing file. The helper reports numeric model progress and reuses the CLI download checks.
-- **Import** uses the helper’s `--session` mode. A JSON request without a work path inspects the frames. A request with a work path validates the selection digest and creates a fresh project. Explicit `@scan`, `@stage` and `@progress <unit> <done> <total>` records carry the scan result, stage transitions and work counts. Only stage transitions update recovery records. The regular pipeline handles model checks, progress logs and skip records. A resume request also supplies the original import identifier. The helper checks the project marker and recipe checksum under a project lock before reusing the existing folder.
+- **Import** uses the helper’s `--session` mode. A JSON request without a work path returns compatible groups or inspects one group. The inspector creates small JPEG previews in memory during the calibrated pass. A request with a work path validates the selection digest and creates a fresh project. Explicit `@scan`, `@stage` and `@progress <unit> <done> <total>` records carry the scan result, stage transitions and work counts. Only stage transitions update recovery records. The regular pipeline handles model checks, progress logs and skip records. A resume request also supplies the original import identifier. The helper checks the project marker and recipe checksum under a project lock before reusing the existing folder.
 - **Inspect** takes the project directory as its only argument. The response contains resolved finish values and optional target, camera, look, frame count and exposure. Only selected fields leave the FITS header.
 - **Render** also takes a new output directory. Standard input contains a JSON object of allowed numeric finish overrides. Rust validates them with the CLI configuration rules and reads the existing TIFF inputs. It requires a fresh destination. Swift loads the completed TIFF and removes the private scratch directory on success or failure. A failed request leaves the last preview intact.
 - **Ownership** stays with the Mac app for windows, session selection, display and explicit export. Rust owns processing, defaults and validation. Full frames travel by file. There is no cross-language pixel pointer or shared mutable engine state.
@@ -135,7 +194,7 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 
 1. **Responsive jobs.** Project loading runs in the background. Add cancellation for slow external drives and progress for large multi-folder selections.
 2. **Interactive display.** Profile pan and zoom on mosaics before introducing an MTKView and tiled textures. Keep a SwiftUI fallback. Use reduced-resolution renders while dragging only after comparing them against full-resolution Rust output. A display preview must never become the export source.
-3. **Advanced processing.** Add stage history, input quality, stretch, masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
+3. **Advanced processing.** Add stage history, stretch, masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
 
 This is a local development app. Developer ID distribution, notarization, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.
 

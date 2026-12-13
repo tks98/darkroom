@@ -8,6 +8,10 @@ struct Scan: Codable {
     let dark: String?
     let darkDelta: Double?
     let starNet: Bool
+    var group: String?
+    var skipped, stacks, omitted: Int?
+    var frames: [LightFrame]?
+    var previews: [Data]?
 }
 
 struct ImportRequest: Codable {
@@ -15,6 +19,8 @@ struct ImportRequest: Codable {
     var remembered, library, work, digest, look: String?
     var separate, skip_dark, resume: Bool?
     var recovery_id: String?
+    var group, mode: String?
+    var excluded: [Int]?
 }
 
 struct InterruptedImport: Codable, Identifiable {
@@ -78,6 +84,10 @@ struct ImportJob {
     var scan: Scan?
     var stage: String?
     var destination: URL
+    var catalog: ExposureCatalog?
+    var observations = [Observation]()
+    var excluded = Set<Int>()
+    var mode = StackMode.recommended
     var look = "galaxy"
     var separate = false
     var stages: [(String, String)] {
@@ -91,10 +101,16 @@ struct ImportJob {
 
 extension Engine {
     // Only explicit helper records drive the UI. Other lines are bounded diagnostics.
-    static func run(_ request: ImportRequest, handle: OperationHandle, onProgress: @escaping (WorkProgress) -> Void = { _ in }, onStage: @escaping (String) -> Void) throws -> Scan? {
+    static func run(_ request: ImportRequest, handle: OperationHandle, onProgress: @escaping (WorkProgress) -> Void = { _ in }, onStage: @escaping (String) -> Void) throws -> Inspection? {
         let data = try stream(["--session"], inputData:JSONEncoder().encode(request), handle:handle, onProgress:onProgress, onStage:onStage)
         if request.work != nil { return nil }
-        return try JSONDecoder().decode(Scan.self, from:data)
+        let decoder = JSONDecoder()
+        if let catalog = try? decoder.decode(ExposureCatalog.self,from:data) { return .catalog(catalog) }
+        let scan = try decoder.decode(Scan.self,from:data)
+        guard scan.frames?.count == scan.count, scan.previews?.count == scan.count else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return .ready(scan)
     }
 
     static func stream(_ arguments: [String], inputData: Data = Data(), handle: OperationHandle,
@@ -120,18 +136,26 @@ extension Engine {
         while true {
             let bytes = output.fileHandleForReading.availableData
             if bytes.isEmpty { break }
-            pending.append(bytes)
-            while let newline = pending.firstIndex(of: 10) {
-                let line = String(decoding: pending[..<newline], as: UTF8.self)
-                pending.removeSubrange(...newline)
-                if line.hasPrefix("@stage ") { onStage(String(line.dropFirst(7))) }
-                else if line.hasPrefix("@progress ") {
-                    if let value = WorkProgress(String(line.dropFirst(10))) { onProgress(value) }
+            // The contact sheet can span thousands of pipe reads. Search only
+            // the new chunk and decode the JSON directly from UTF-8 data.
+            var start = bytes.startIndex
+            while let newline = bytes[start...].firstIndex(of:10) {
+                pending.append(bytes[start..<newline])
+                start = bytes.index(after:newline)
+                if pending.starts(with:"@scan ".utf8) {
+                    result = Data(pending.dropFirst(6))
+                } else {
+                    let line = String(decoding:pending,as:UTF8.self)
+                    if line.hasPrefix("@stage ") { onStage(String(line.dropFirst(7))) }
+                    else if line.hasPrefix("@progress ") {
+                        if let value = WorkProgress(String(line.dropFirst(10))) { onProgress(value) }
+                    }
+                    else if !line.isEmpty { diagnostic = String(line.suffix(800)) }
                 }
-                else if line.hasPrefix("@scan ") { result = Data(line.dropFirst(6).utf8) }
-                else if !line.isEmpty { diagnostic = String(line.suffix(800)) }
+                pending.removeAll(keepingCapacity:true)
             }
-            if pending.count > 65536 { pending.removeAll() }
+            pending.append(bytes[start...])
+            if pending.count > 65536 && !pending.starts(with:"@scan ".utf8) { pending.removeAll() }
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
@@ -153,7 +177,7 @@ extension Library {
     }
 
     func chooseExposures() {
-        if let url = chooseFolder("Choose a single Seestar target folder with FITS exposures.") { startImport(url) }
+        if let url = chooseFolder("Choose a Seestar folder containing one or more targets.") { startImport(url) }
     }
 
     func drop(_ urls: [URL]) -> Bool {
@@ -199,7 +223,8 @@ extension Library {
         busy = true
         let handle = OperationHandle()
         importing = handle
-        let firstScan = job?.scan == nil
+        let previous = job?.scan?.frames?.map(\.file)
+        let firstScan = previous == nil
         job?.scan = nil
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result { try Engine.run(request, handle:handle) { _ in } }
@@ -209,7 +234,15 @@ extension Library {
                 self.stopping = false
                 if handle.cancelled { self.job = nil; return }
                 do {
-                    guard let scan = try result.get() else { throw CocoaError(.fileReadCorruptFile) }
+                    guard let reply = try result.get() else { throw CocoaError(.fileReadCorruptFile) }
+                    if case .catalog(let catalog) = reply {
+                        self.job?.catalog = catalog
+                        return
+                    }
+                    guard case .ready(let scan) = reply else { return }
+                    if previous != scan.frames?.map(\.file) { self.job?.excluded = [] }
+                    self.job?.request.group = scan.group
+                    self.job?.observations = LightFrame.sessions(scan.frames ?? [])
                     self.job?.scan = scan
                     if firstScan {
                         self.job?.look = scan.look
@@ -225,10 +258,16 @@ extension Library {
     }
 
     func process() {
-        guard let job, let scan = job.scan, !busy else { return }
+        guard let job, var scan = job.scan, !busy, job.excluded.count < scan.count else { return }
         let slug = String(scan.target.filter { $0.isLetter || $0.isNumber }.prefix(32))
         let folder = job.destination.appendingPathComponent((slug.isEmpty ? "Session" : slug) + "-" + UUID().uuidString.prefix(8), isDirectory:true)
         var request = job.request
+        request.mode = job.mode.rawValue
+        request.excluded = job.excluded.sorted()
+        scan.omitted = job.excluded.count
+        // Recovery only needs the digest and selection, never the contact sheet.
+        scan.frames = nil
+        scan.previews = nil
         request.library = scan.library
         request.skip_dark = scan.dark == nil
         request.digest = scan.digest
@@ -328,7 +367,9 @@ struct ImportView: View {
     var body: some View {
         VStack(spacing: 18) {
             if let job = library.job {
-                if let scan = job.scan {
+                if let catalog = job.catalog, job.request.group == nil, !library.busy {
+                    GroupChooser(library:library,catalog:catalog)
+                } else if let scan = job.scan {
                     if let stage = job.stage {
                         processing(job, scan, stage)
                     } else {
@@ -348,7 +389,7 @@ struct ImportView: View {
                         .frame(width:88,height:88).background(.blue.opacity(0.12),in:Circle())
                     VStack(spacing:10) {
                         Text("Drop a Seestar folder here").font(.largeTitle.bold())
-                        Text("Choose one target’s folder of Light FITS files. Darkroom checks the exposures and suggests a starting look.")
+                        Text("Choose a target or a collection of nights. Darkroom groups compatible Light files and checks their quality.")
                             .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:370)
                     }
                     Button { library.chooseExposures() } label: {
@@ -416,7 +457,21 @@ struct ImportView: View {
     func review(_ job: ImportJob, _ scan: Scan) -> some View {
         ScrollView {
             VStack(alignment:.leading,spacing:18) {
-                Text(scan.target).font(.largeTitle.bold())
+                HStack {
+                    Text(scan.target).font(.largeTitle.bold())
+                    Spacer()
+                    if job.catalog != nil {
+                        Button("Other targets") {
+                            library.job?.request.group = nil
+                            library.job?.scan = nil
+                            library.job?.excluded = []
+                            library.job?.mode = .recommended
+                            library.job?.request.library = nil
+                            library.job?.request.skip_dark = nil
+                        }
+                    }
+                }
+                StackReview(library:library, job:job, scan:scan)
                 Text(scan.camera + "   ·   " + scan.filter + "   ·   " + String(format:"%d × %g s",scan.count,scan.exposure))
                     .foregroundStyle(.secondary)
                 if scan.duplicates > 0 {
@@ -481,7 +536,9 @@ struct ImportView: View {
             HStack {
                 Button("Cancel") { library.job = nil }
                 Spacer()
-                Button("Process") { library.process() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                Text("\(scan.count - job.excluded.count) selected · " + WorkProgress.elapsed(Double(scan.count - job.excluded.count)*scan.exposure))
+                    .font(.callout.monospacedDigit())
+                Button("Process") { library.process() }.disabled(job.excluded.count >= scan.count).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.controlSize(.large).frame(maxWidth:490).padding(14).frame(maxWidth:.infinity).background(.bar)
         }
     }

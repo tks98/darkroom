@@ -423,3 +423,16 @@ precondition(testLibrary.current?.preview == provisional && !testLibrary.preview
 precondition(testLibrary.current?.history.index == 1)
 testLibrary.step(-1)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
+
+func light(_ timestamp: String?) -> LightFrame {
+    LightFrame(file:"Light_test.fit",date_obs:timestamp,fwhm:2,roundness:0.95,bkg:0.02,stars:100,flags:[])
+}
+let nights = LightFrame.sessions([light("2026-01-02T00:01:00.123"),light("2026-01-01T23:59:00"),
+                                  light(nil),light("2026-01-03T02:00:00")])
+precondition(nights.map(\.indices) == [[1,0],[3],[2]])
+let legacyImport = try JSONDecoder().decode(ImportRequest.self,from:Data(#"{"subs":"test"}"#.utf8))
+precondition(legacyImport.mode == nil && legacyImport.excluded == nil)
+let batch = ImportRequest(subs:"test",group:"M31",mode:StackMode.detail.rawValue,excluded:[2,5])
+let roundTrip = try JSONDecoder().decode(ImportRequest.self,from:JSONEncoder().encode(batch))
+precondition(roundTrip.excluded == [2,5] && roundTrip.mode == "detail")
+print("Observing sessions and selection recovery passed")
