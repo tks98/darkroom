@@ -126,10 +126,30 @@ extension Library {
         } else {
             if wasSaved { display() }
             schedulePreview()
+            let base = item.rendered ?? item.initial
+            guard liveEnabled, live.available, DraftRenderer.supports(base, item.values) else {
+                clearDraft()
+                return
+            }
+            if let shown {
+                live.submit(shown, from:base, to:item.values) { [weak self] frame in
+                    self?.draft = frame
+                }
+            }
         }
     }
 
+    func clearDraft() {
+        live.invalidate()
+        draft = nil
+    }
+
     func stopPreview() {
+        clearDraft()
+        cancelRender()
+    }
+
+    private func cancelRender() {
         pending?.cancel()
         pending = nil
         previewHandle?.cancel()
@@ -148,7 +168,7 @@ extension Library {
 
     func render() {
         guard let item = current, !busy, job == nil else { return }
-        stopPreview()
+        cancelRender()
         let handle = OperationHandle()
         previewHandle = handle
         previewing = true
@@ -159,6 +179,7 @@ extension Library {
             DispatchQueue.main.async {
                 guard self.previewHandle === handle, self.current?.id == work,
                       self.current?.values == settings else { return }
+                self.clearDraft()
                 self.previewHandle = nil
                 self.previewing = false
                 do {

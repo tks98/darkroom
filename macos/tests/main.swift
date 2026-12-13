@@ -29,6 +29,31 @@ precondition(library.drop([work]))
 guard let session = library.current else { fatalError(library.error ?? "Open failed") }
 defer { try? FileManager.default.removeItem(at:session.historyFile) }
 var values = session.initial
+for key in ["sharpen", "hdr", "gamma"] {
+    precondition(!DraftRenderer.supports([key:0.2], [key:0.5]))
+}
+if library.live.available {
+    guard let gpu = DraftRenderer(), let image = session.image.cgImage(forProposedRect:nil, context:nil, hints:nil)
+    else { fatalError("Metal draft pipeline unavailable") }
+    let source: Settings = ["mid":0.5]
+    let neutral = gpu.draw(image, from:source, to:source)!
+    let brighter = gpu.draw(image, from:source, to:["mid":0.35])!
+    let before = neutral.dataProvider!.data! as Data
+    let after = brighter.dataProvider!.data! as Data
+    precondition(before != after && zip(before,after).allSatisfy { $0 <= $1 })
+    let live = LivePreview()
+    var delivered = [Int]()
+    for i in 0...20 {
+        live.submit(session.image, from:source, to:["mid":0.35]) { _ in delivered.append(i) }
+    }
+    wait { delivered.last == 20 }
+    precondition(delivered == [0,20])
+    live.submit(session.image, from:source, to:source) { _ in delivered.append(21) }
+    live.invalidate()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.1))
+    precondition(delivered == [0,20])
+    print("Metal draft checks passed")
+}
 library.dragging = true
 for i in 1...11 {
     values["sat"] = Double(i) / 10
@@ -38,7 +63,10 @@ library.finishGesture()
 precondition(library.current!.history.index == 1)
 values["sat"] = 1.95
 library.edit(values)
+library.writeExport(to:root.appendingPathComponent("pending.tif"), jpeg:false, reveal:false)
+precondition(!library.busy && !FileManager.default.fileExists(atPath:root.appendingPathComponent("pending.tif").path))
 wait { !library.previewing }
+precondition(library.draft == nil)
 let direct = try Engine.render(work, edits:values)
 precondition(library.current?.preview == direct)
 library.step(-1)

@@ -305,3 +305,19 @@ Before these changes, the first PC runs had the subs and the work folder on a SA
 ### Optional colour smoothing
 
 With `[finish] chroma` enabled, the filter works on the cropped image and holds three extra float32 values per pixel, about 53 MB for the 1714 × 2571 M31 export. It visits at most 81 neighbours per pixel. On the M1 Max one release finish run on M31 took 1.2 s at 0.6, compared with 1.1 s with the filter off. These are single runs including export. At zero the allocation and filtering are skipped.
+
+### macOS live drafts
+
+The Mac workspace estimates slider changes on the last completed image. Full-resolution finishing and export still use the Rust pipeline. On an M1 Max, the prototype took 1.7–3.6 ms per warm draft across M31, M42, M81 and M110. The range covers the median of 12 runs for each field and slider, including GPU readback. It excludes initial shader compilation, source upload and SwiftUI presentation.
+
+For each control, compare the draft with a full Rust render using the same change from the saved settings. Resample both to 256 × 512 in sRGB and take the mean absolute difference over RGB, on a 0–255 scale. This is a whole-field check. It can miss conspicuous errors at individual stars.
+
+| Control change | Mean absolute difference across the four fields (range) |
+| --- | ---: |
+| Midtone level +0.05 | 0.31–0.75 |
+| Saturation +0.25 | 0.16–1.71 |
+| Colour noise reduction +0.60 | 0.12–0.20 |
+| Black point +0.02 | 2.22–2.62 |
+| Green removal +0.15 | 0.02–0.20 |
+
+A display-space sharpening estimate was farther from the full result than the unchanged image on all four targets. Star gamma and highlight compression also failed that comparison on some targets. Those controls use the full renderer only. The remaining approximations were closer than the unchanged image in these trials. Reversing an earlier change, especially saturation or smoothing, can be less accurate because the displayed image has already lost information.

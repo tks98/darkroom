@@ -224,12 +224,27 @@ struct ImportView: View {
                     Text("Reading camera settings, measuring stars and checking calibration.").foregroundStyle(.secondary)
                 }
             } else {
-                Image(systemName:"moon.stars").font(.system(size:52)).foregroundStyle(.blue)
-                Text("Drop a Seestar folder here").font(.largeTitle.bold())
-                Text("Choose one target’s folder of Light FITS files. Darkroom will check the exposures and suggest a starting look.")
-                    .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:420)
-                Button("Choose exposures…") { library.chooseExposures() }.controlSize(.large).buttonStyle(.borderedProminent)
-                Button("Open a processed session…") { library.open() }.buttonStyle(.plain).foregroundStyle(.blue)
+                VStack(spacing:20) {
+                    Image(systemName:"moon.stars.fill")
+                        .font(.system(size:44)).symbolRenderingMode(.hierarchical)
+                        .foregroundStyle(Color(red:0.47,green:0.77,blue:1))
+                        .frame(width:88,height:88).background(.blue.opacity(0.12),in:Circle())
+                    VStack(spacing:10) {
+                        Text("Drop a Seestar folder here").font(.largeTitle.bold())
+                        Text("Choose one target’s folder of Light FITS files. Darkroom checks the exposures and suggests a starting look.")
+                            .foregroundStyle(.secondary).multilineTextAlignment(.center).frame(maxWidth:370)
+                    }
+                    Button { library.chooseExposures() } label: {
+                        Label("Choose exposures…",systemImage:"folder").frame(minWidth:170)
+                    }.controlSize(.large).buttonStyle(.borderedProminent).keyboardShortcut("i")
+                    Text("Seestar S30 and S30 Pro").font(.caption).foregroundStyle(.secondary)
+                }.padding(.vertical,45).frame(width:540)
+                    .background(.blue.opacity(0.035),in:RoundedRectangle(cornerRadius:22))
+                    .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.blue.opacity(0.45),
+                        style:StrokeStyle(lineWidth:1.5,dash:[6,6])) }
+                Button { library.open() } label: {
+                    Label("Open a processed session…",systemImage:"folder.badge.gearshape")
+                }.buttonStyle(.plain).foregroundStyle(.blue).keyboardShortcut("o")
             }
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.075))
     }

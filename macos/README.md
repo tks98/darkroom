@@ -22,14 +22,22 @@ Drop a finished project to reopen it or use **Open a processed session**. During
 ## One editing session
 
 1. Open a folder containing `final.tif`, `darkroom.toml`, `stretched.tif` and, unless stars are kept, `starless.tif`. The saved TIFF is the comparison baseline. On first open the controls start from the current configuration, so earlier command-line overrides may give a different result. Reopening restores the last edit and its history.
-2. Choose Fit for composition or 100% for one image pixel per display pixel. Drag to pan and double-click to toggle zoom. The RGB graph samples a small display copy on a logarithmic scale. Use the original data to measure clipping.
-3. Try Colour noise reduction at 0.60. After a 180 ms pause the app renders the full-resolution finish in the background. **Cancel** stops the preview and keeps the settings. **Render preview** (⌘Return) retries it. **Compare** (B) toggles the last render and the saved TIFF. Export waits for the displayed edit to match the controls.
-4. Use **Undo** (⌘Z) or **Redo** (⇧⌘Z). Each slider drag is one step. Reset returns to the project’s initial settings and can be undone.
+2. Choose **Fit** to see the whole frame, **Fill** to use the available canvas or **100%** to check detail after rendering. Fill changes only the view. Drag to pan and double-click to toggle zoom. The RGB graph samples a small display copy on a logarithmic scale. Use the original data to measure clipping.
+3. Try Colour noise reduction at 0.60. In Basic mode, moving Brightness right brightens the midtones. Advanced shows the corresponding Rust midtone value, equal to one minus Brightness. After a 180 ms pause the app renders the full-resolution finish in the background. **Cancel** stops the preview and keeps the settings. **Resume preview** (⌘Return) retries it. **Compare** (B) toggles the last render and the saved TIFF. Export waits for the displayed edit to match the controls.
+4. Use **Undo** (⌘Z) or **Redo** (⇧⌘Z). Each slider drag is one step. The arrow beside a changed control resets that control. Reset all restores the project’s initial settings. Both actions can be undone.
 5. Export the displayed result to a new name. Previews leave the imported recipe, original TIFF and stage records untouched.
 
 The Mac stores up to 100 undo steps per project in Application Support under `Darkroom/History/v1`. History holds numeric settings and the current position. The lookup uses the resolved project path, original TIFF bytes and initial control values. Moving the project, replacing the image or changing the initial values can start a separate history. The history stays on this Mac.
 
 Basic and Advanced expose the same settings. Advanced adds black point, green removal and star gamma. The highlight slider controls finish HDR. Changing stretch highlight protection after import requires rerunning from the stretch stage in the CLI.
+
+## Live drafts
+
+With **Live drafts** on, Metal estimates changes to brightness, black point, saturation, green removal and colour noise reduction while you move the sliders. The orange **Live draft** badge identifies this temporary image. Switch drafts off for full renders only. This preference is local to this Mac.
+
+The draft uses the last completed image at up to 2,048 pixels on its long side. It cannot reconstruct lost colours or separate the star and nebula layers. Check fine texture, faint stars and highlights after the badge disappears. The histogram stays on the last completed render. Sharpening, star gamma and highlight compression always wait for Rust. A Mac without a working Metal pipeline uses Rust for every adjustment.
+
+The shader compiles at runtime and needs no separate Metal compiler download. One GPU request runs at a time, with one replaceable pending request. Changing sessions, cancelling or finishing the Rust render invalidates outstanding drafts. Only the full TIFF can reach either export format.
 
 ## Boundary between Swift and Rust
 
@@ -52,7 +60,7 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 ## Local checks
 
-Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked --example workspace` for the Rust import checks. The Swift checks exercise the drop and export handlers directly. Check Finder drag and the save panel manually on a Mac.
+Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked --example workspace` for the Rust import checks. The Swift checks exercise the drop and export handlers directly. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
 ## Next increments
 

@@ -103,6 +103,14 @@ final class Library: ObservableObject {
     var pending: DispatchWorkItem?
     var previewHandle: OperationHandle?
     var importing: OperationHandle?
+    let live = LivePreview()
+    @Published var liveEnabled = !UserDefaults.standard.bool(forKey:"disableLiveDrafts") {
+        didSet {
+            UserDefaults.standard.set(!liveEnabled, forKey:"disableLiveDrafts")
+            if !liveEnabled { clearDraft() }
+        }
+    }
+    @Published var draft: NSImage?
     var dragging = false
     @Published var previewing = false
     @Published var stopping = false
