@@ -45,3 +45,16 @@ func checkWorkspaceLayout(_ session: Session) {
     }
     print("Editor layout passed at compact, transition and wide widths")
 }
+
+// The Sonoma workaround must leave normal Tab and Shift-Tab traversal alone.
+func checkKeyboardToggle() {
+    func matches(_ key: UInt16, _ flags: NSEvent.ModifierFlags) -> Bool {
+        let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,
+            timestamp:0,windowNumber:0,context:nil,characters:"",charactersIgnoringModifiers:"",
+            isARepeat:false,keyCode:key)!
+        return WorkspaceWindow.togglesKeyboardNavigation(event)
+    }
+    precondition(matches(98,[.control,.function]))
+    precondition(!matches(98,[]) && !matches(98,[.command]))
+    precondition(!matches(48,[]) && !matches(48,[.shift]))
+}

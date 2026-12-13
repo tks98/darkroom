@@ -294,7 +294,7 @@ final class Library: ObservableObject {
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
                 let data = jpeg ? try Engine.jpeg(pixels) : pixels
-                try data.write(to:url, options:.withoutOverwriting)
+                try ExportDestination.save(data, to:url)
             }
             DispatchQueue.main.async {
                 self.busy = false
@@ -308,6 +308,36 @@ final class Library: ObservableObject {
 // The last Open panel may have visited a raw folder. Never inherit its location.
 struct ExportDestination {
     let protected: [URL]
+
+    // Write beside the destination so a full disk never leaves a partial photo.
+    // Another app can create the destination while we encode or write it.
+    static func save(_ data: Data, to url: URL) throws {
+        try publish(to:url) { try data.write(to:$0, options:.withoutOverwriting) }
+    }
+
+    static func publish(to url: URL, write: (URL) throws -> Void) throws {
+        let folder = url.deletingLastPathComponent().appendingPathComponent(".darkroom-" + UUID().uuidString, isDirectory:true)
+        let file = folder.appendingPathComponent("export")
+        do {
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,attributes:[.posixPermissions:0o700])
+            defer {
+                _ = unlink(file.path)
+                _ = rmdir(folder.path)
+            }
+            try write(file)
+            guard renamex_np(file.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                throw NSError(domain:NSPOSIXErrorDomain,code:Int(errno))
+            }
+        } catch {
+            let e = error as NSError
+            if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError ||
+                e.domain == NSPOSIXErrorDomain && e.code == ENOSPC {
+                throw NSError(domain:"Darkroom",code:3,userInfo:[NSLocalizedDescriptionKey:
+                    "There isn’t enough space to export this photo. Free up space or choose another drive, then export again. Your edits are still here."])
+            }
+            throw error
+        }
+    }
 
     init(_ library: Library) {
         let recent = library.projects.recent

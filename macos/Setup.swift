@@ -163,7 +163,7 @@ struct SetupView: View {
                                 } else {
                                     Text(file.state == "ready" ? "Ready" : file.size).foregroundStyle(.secondary)
                                 }
-                            }.help(file.path)
+                            }.help(file.path).accessibilityElement(children:.contain).accessibilityLabel(file.title)
                         }
                         Divider()
                         Text("GraXpert models and Siril profiles are checked before use. Darkroom fetches Gaia star data for each new field as needed.").foregroundStyle(.secondary)
@@ -194,6 +194,7 @@ struct SetupView: View {
             actions.frame(width:580).padding(14).frame(maxWidth:.infinity).background(.bar)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.08))
             .preferredColorScheme(.dark)
+            .onExitCommand { if !library.busy { library.leaveSetup() } }
     }
 
     func starNet(_ status: String) -> some View {

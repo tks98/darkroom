@@ -282,7 +282,7 @@ struct SkySheet: View {
             exporting=true
             message=nil
             library.previewQueue.async {
-                let result=Result { try Engine.jpeg(tiff).write(to:url,options:.withoutOverwriting) }
+                let result=Result { try ExportDestination.save(Engine.jpeg(tiff), to:url) }
                 DispatchQueue.main.async {
                     exporting=false
                     do {try result.get(); NSWorkspace.shared.activateFileViewerSelecting([url])}

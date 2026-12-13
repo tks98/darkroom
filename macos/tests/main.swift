@@ -29,7 +29,18 @@ precondition(library.drop([work]))
 wait { !library.busy }
 guard let session = library.current else { fatalError(library.error ?? "Open failed") }
 defer { try? FileManager.default.removeItem(at:session.historyFile) }
+checkKeyboardToggle()
 checkWorkspaceLayout(session)
+let longName = root.appendingPathComponent(String(repeating:"Andromeda Galaxy · ",count:9),isDirectory:true)
+try FileManager.default.copyItem(at:work,to:longName)
+let longProject = try Session(longName)
+precondition(longProject.title.count > 100)
+checkWorkspaceLayout(longProject)
+let labels = (1...5).map { n in
+    StackComparison.choiceLabel(root.appendingPathComponent(longProject.title + "-night-\(n)"),details:"15m 30s")
+}
+precondition(Set(labels).count == 5 && labels.allSatisfy { $0.count < 45 })
+try FileManager.default.removeItem(at:longName)
 var values = session.initial
 for key in ["sharpen", "hdr", "gamma"] {
     precondition(!DraftRenderer.supports([key:0.2], [key:0.5]))
@@ -94,6 +105,29 @@ for jpeg in [true,false] {
     precondition(restored.error != nil)
     restored.error = nil
 }
+// Simulate a partial write, then a competing save during the retry.
+let exportDir = root.appendingPathComponent("Recovery exports")
+try FileManager.default.createDirectory(at:exportDir,withIntermediateDirectories:false)
+let retryURL = exportDir.appendingPathComponent("M31.tif")
+do {
+    try ExportDestination.publish(to:retryURL) { file in
+        try original.prefix(8).write(to:file)
+        throw CocoaError(.fileWriteOutOfSpace)
+    }
+    preconditionFailure("Disk-full export succeeded")
+} catch { precondition(error.localizedDescription.contains("Free up space")) }
+let leftovers = try FileManager.default.contentsOfDirectory(atPath:exportDir.path)
+precondition(leftovers.isEmpty)
+do {
+    try ExportDestination.publish(to:retryURL) { file in
+        try direct.write(to:file)
+        try original.write(to:retryURL,options:.withoutOverwriting)
+    }
+    preconditionFailure("Replaced another export")
+} catch { precondition((error as NSError).code == EEXIST) }
+let existing = try Data(contentsOf:retryURL)
+precondition(existing == original)
+print("Disk-full cleanup and concurrent export protection passed")
 restored.step(-1)
 values["sat"] = 0.8
 restored.edit(values)
@@ -271,7 +305,21 @@ retry.launch([])
 precondition(retry.current == nil && !retry.busy)
 retry.resumeImport(retry.projects.interrupted!.first!)
 wait { !retry.busy }
-precondition(retry.error != nil && retry.job == nil)
+precondition(retry.error?.contains("source is unavailable") == true && retry.job == nil)
+precondition(retry.error?.contains(missing.path) == true)
+try FileManager.default.createDirectory(at:missing,withIntermediateDirectories:false)
+try interrupted.checkRecoveryFiles()
+func recoveryWithDark(skip: Bool) -> InterruptedImport {
+    var payload = request
+    payload.library = root.appendingPathComponent("Missing darks").path
+    payload.skip_dark = skip
+    return InterruptedImport(id:token,folder:work,request:payload,scan:scan,stage:"denoise")
+}
+do {
+    try recoveryWithDark(skip:false).checkRecoveryFiles()
+    preconditionFailure("Missing calibration ignored")
+} catch { precondition(error.localizedDescription.contains("calibration")) }
+try recoveryWithDark(skip:true).checkRecoveryFiles()
 let again = Library(indexFile:index)
 precondition(again.projects.interrupted?.first?.stage == "denoise")
 again.forgetImport(token)

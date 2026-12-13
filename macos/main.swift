@@ -146,7 +146,7 @@ let pictures = FileManager.default.urls(for:.picturesDirectory,in:.userDomainMas
 library.start(paths.map { URL(fileURLWithPath:$0,isDirectory:true) },
                discoverIn:pictures.appendingPathComponent("Darkroom"))
 let screen = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1360, height: 880)
-let window = NSWindow(contentRect:NSRect(x:0,y:0,width:min(1360, screen.width),height:min(880, screen.height)),
+let window = WorkspaceWindow(contentRect:NSRect(x:0,y:0,width:min(1360, screen.width),height:min(880, screen.height)),
     styleMask:[.titled,.closable,.miniaturizable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
 window.titlebarAppearsTransparent = true
 window.titleVisibility = .hidden

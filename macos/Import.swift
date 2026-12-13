@@ -37,6 +37,16 @@ struct InterruptedImport: Codable, Identifiable {
     var adjustments: Settings?
     var stage = "prepare"
 
+    func checkRecoveryFiles() throws {
+        var required = [("source", request.subs), ("project", folder.path)]
+        if let parent = request.parent { required.append(("previous project", parent)) }
+        if let dark = request.library, request.skip_dark != true { required.append(("calibration", dark)) }
+        if let (kind, path) = required.first(where:{ !FileManager.default.fileExists(atPath:$0.1) }) {
+            throw NSError(domain:"Darkroom",code:4,userInfo:[NSLocalizedDescriptionKey:
+                "The \(kind) is unavailable. Reconnect the drive or restore the original location, then choose Resume processing. Your saved progress is still in the library.\n\n" + path])
+        }
+    }
+
     var status: String {
         switch stage {
         case "prepare": return "Checking exposures"
@@ -384,6 +394,7 @@ extension Library {
         let payload = request
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
+                if resume { try pending.checkRecoveryFiles() }
                 _ = try Engine.run(payload, handle:handle, onProgress:{ value in
                     DispatchQueue.main.async {
                         guard self.importing === handle else { return }

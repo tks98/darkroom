@@ -21,13 +21,15 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 18. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 19. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
 **Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
+
+Build 19 keeps failed JPEG and TIFF exports out of the destination filename. If a disk fills up, free space and try the same name again. Resume identifies missing source, project and calibration locations. Escape closes idle Setup and Compare Nights.
 
 Build 18 adds **File → Open Folder** (⌘O), protects frame selections against accidental drops and keeps export actions visible while browsing looks. See the [Beta 1 UI review](../docs/beta-ui-review.md).
 

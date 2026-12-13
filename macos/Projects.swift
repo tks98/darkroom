@@ -225,17 +225,18 @@ struct ProjectBrowser: View {
                     HStack(spacing:16) {
                         Image(systemName:"pause.circle.fill").font(.largeTitle).foregroundStyle(.orange)
                         VStack(alignment:.leading,spacing:5) {
-                            Text("\(pending.scan.target)  ·  Processing interrupted").font(.headline)
-                            Text("\(pending.status)  ·  \(pending.folder.lastPathComponent)").foregroundStyle(.secondary)
-                            Text("Reconnect your exposures and calibration files to resume.").font(.callout)
+                            Text("Processing interrupted  ·  \(pending.scan.target)").font(.headline).lineLimit(1).truncationMode(.middle)
+                            Text("\(pending.status)  ·  \(pending.folder.lastPathComponent)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(pending.folder.path)
+                            Text("Resume checks your files and reuses completed steps.").font(.callout)
                         }
                         Spacer()
-                        Button("Resume processing") { library.resumeImport(pending) }.buttonStyle(.borderedProminent)
+                        Button("Resume processing") { library.resumeImport(pending) }.buttonStyle(.borderedProminent).fixedSize()
                         Menu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([pending.folder]) }
                             Button("Dismiss and keep files") { library.forgetImport(pending.id) }
                         } label: { Image(systemName:"ellipsis.circle") }
                         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityLabel("Recovery options for \(pending.scan.target)")
                     }.padding(18).background(.white.opacity(0.07),in:RoundedRectangle(cornerRadius:14))
                 }
                 LazyVGrid(columns:[GridItem(.adaptive(minimum:260,maximum:390),spacing:20)],spacing:22) {

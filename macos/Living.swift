@@ -95,6 +95,12 @@ struct StackComparison: View {
     @State private var left = CanvasPosition()
     @State private var right = CanvasPosition()
 
+    static func choiceLabel(_ folder: URL, details: String) -> String {
+        let name = folder.lastPathComponent
+        let short = name.count > 26 ? String(name.prefix(14)) + "…" + name.suffix(10) : name
+        return short + "  ·  " + details
+    }
+
     var body: some View {
         VStack(spacing:12) {
             HStack {
@@ -109,9 +115,10 @@ struct StackComparison: View {
                     Picker("Compare",selection:$index) {
                         ForEach(choices.indices,id:\.self) { i in
                             let entry = library.projects.recent.first { $0.id == choices[i] }
-                            Text((entry?.details ?? item.name) + " · " + choices[i].lastPathComponent).tag(i)
+                            Text(Self.choiceLabel(choices[i],details:entry?.details ?? item.name)).tag(i)
                         }
-                    }.labelsHidden()
+                    }.labelsHidden().frame(maxWidth:.infinity)
+                        .help(choices.indices.contains(index) ? choices[index].path : "")
                     if let failure {
                         Text(failure).frame(maxWidth:.infinity,maxHeight:.infinity)
                     } else if let other, let rendered {
@@ -137,6 +144,7 @@ struct StackComparison: View {
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
             }
         }.padding(18).frame(width:880,height:450)
+        .onExitCommand { dismiss() }
         .onAppear { load() }
         .onChange(of:index) { _,_ in load() }
         .onChange(of:edited) { _,_ in load() }

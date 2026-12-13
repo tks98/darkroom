@@ -129,7 +129,7 @@ struct Workspace: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 if library.current != nil && library.job == nil && !library.showingLooks {
-                    Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.help("Toggle recent projects").keyboardShortcut("s",modifiers:[.command,.option])
+                    Button { sidebar.toggle() } label: { Image(systemName:"sidebar.left") }.accessibilityLabel("Toggle recent projects").help("Toggle recent projects").keyboardShortcut("s",modifiers:[.command,.option])
                 }
                 Text("Darkroom").font(.headline)
                 if library.job == nil {
@@ -158,16 +158,16 @@ struct Workspace: View {
                     Button { position = CanvasPosition(); library.beginCrop() } label: { Label("Crop", systemImage:"crop") }
                         .disabled(!library.canFrame)
                     Button { library.step(-1) } label: { Image(systemName:"arrow.uturn.backward") }
-                        .help("Undo").keyboardShortcut("z").disabled(!item.history.canUndo || library.busy)
+                        .accessibilityLabel("Undo").help("Undo").keyboardShortcut("z").disabled(!item.history.canUndo || library.busy)
                     Button { library.step(1) } label: { Image(systemName:"arrow.uturn.forward") }
-                        .help("Redo").keyboardShortcut("z", modifiers:[.command,.shift]).disabled(!item.history.canRedo || library.busy)
+                        .accessibilityLabel("Redo").help("Redo").keyboardShortcut("z", modifiers:[.command,.shift]).disabled(!item.history.canRedo || library.busy)
                     Button { library.toggleComparison() } label: {
                         Label(library.before != nil ? "Done" : "Compare", systemImage:"rectangle.split.2x1")
                     }.disabled(item.preview == nil || !library.canFrame).keyboardShortcut("b", modifiers: [])
                     Divider().frame(height: 18)
                     Button { NSWorkspace.shared.selectFile(nil, inFileViewerRootedAtPath:item.id.path) } label: {
                         Image(systemName:"folder")
-                    }.help("Show project in Finder")
+                    }.accessibilityLabel("Show project in Finder").help("Show project in Finder")
                     Menu {
                         Button("JPEG for sharing…") { library.export(jpeg:true) }
                         Button("16-bit TIFF…") { library.export(jpeg:false) }
@@ -512,5 +512,24 @@ struct VersionPicker: NSViewRepresentable {
         button.library = library
         button.item(at:0)?.title = compact ? "" : "Versions"
         button.isEnabled = !library.busy
+    }
+}
+
+// Sonoma asks the hosting view to advance focus while Control-F7 is
+// disabling keyboard navigation. With a popup focused, AppKit and SwiftUI
+// can loop indefinitely. End that focus transition at the window instead.
+final class WorkspaceWindow: NSWindow {
+    static func togglesKeyboardNavigation(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.keyCode == 98 &&
+            event.modifierFlags.intersection([.control,.command,.option,.shift]) == .control
+    }
+
+    override func selectNextKeyView(_ sender: Any?) {
+        if #unavailable(macOS 15), let event = NSApp.currentEvent,
+           Self.togglesKeyboardNavigation(event), firstResponder is NSPopUpButton {
+            makeFirstResponder(nil)
+            return
+        }
+        super.selectNextKeyView(sender)
     }
 }

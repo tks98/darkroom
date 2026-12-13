@@ -168,13 +168,12 @@ pub(crate) fn download_verified<F: FnMut(&str)>(
     dst: &Path,
     expected_bytes: u64,
     expected_sha256: &str,
-    mut progress: impl FnMut(u64),
+    progress: impl FnMut(u64),
     mut log: F,
 ) -> Result<()> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    let tmp = temp_beside(dst);
     let agent = http_agent();
     log(&format!(
         "downloading {url} ({:.1} MB)...",
@@ -184,7 +183,18 @@ pub(crate) fn download_verified<F: FnMut(&str)>(
         .get(url)
         .call()
         .map_err(|e| StageError::new(format!("download failed for {url}: {e}")))?;
-    let mut reader = resp.into_reader();
+    install_download(resp.into_reader(), dst, expected_bytes, expected_sha256, progress, log)
+}
+
+fn install_download(
+    mut reader: impl Read,
+    dst: &Path,
+    expected_bytes: u64,
+    expected_sha256: &str,
+    mut progress: impl FnMut(u64),
+    mut log: impl FnMut(&str),
+) -> Result<()> {
+    let tmp = temp_beside(dst);
     let res = (|| -> Result<String> {
         let mut out = File::create(&tmp)?;
         let mut hasher = Sha256::new();
@@ -240,7 +250,10 @@ pub(crate) fn download_verified<F: FnMut(&str)>(
             dst.display()
         )));
     }
-    fs::rename(&tmp, dst)?;
+    if let Err(error) = fs::rename(&tmp, dst) {
+        let _ = fs::remove_file(&tmp);
+        return Err(error.into());
+    }
     Ok(())
 }
 
@@ -419,4 +432,26 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
     }
     log(&format!("SPCC database installed in {}", dir.display()));
     Ok(dir)
+}
+
+#[test]
+fn interrupted_model_download_cleans_up_and_retries_offline() {
+    let dir = std::env::temp_dir().join(format!("darkroom-model-{}", rand::random::<u64>()));
+    fs::create_dir(&dir).unwrap();
+    let dst = dir.join("model.onnx");
+    let data = b"verified model";
+    let hash = hex::encode(Sha256::digest(data));
+    let install = |bytes: &[u8]| {
+        install_download(bytes, &dst, data.len() as u64, &hash, |_| {}, |_| {})
+    };
+    assert!(install(&data[..5]).unwrap_err().to_string().contains("incomplete"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 0);
+    fs::create_dir(&dst).unwrap();
+    assert!(install(data).is_err());
+    assert!(dst.is_dir());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+    fs::remove_dir(&dst).unwrap();
+    install(data).unwrap();
+    assert_eq!(fs::read(&dst).unwrap(), data);
+    fs::remove_dir_all(dir).unwrap();
 }
