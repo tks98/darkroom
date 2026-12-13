@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 7
+Darkroom for Mac · Alpha 8
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -44,3 +44,10 @@ Select a new night of compatible lights. Check the combined exposure count,
 then choose Create revision. Leave all earlier source folders connected.
 Compare Nights (Command-Y) shows both results. Press E to compare edits or
 O to reopen the other project. New revisions start with the full frame.
+
+Choose Looks → Selective Edits (Shift-Command-M). Press 1, 2 or 3 to
+select the subject, stars or background. Press M to check the mask.
+White areas receive the most adjustment. Change brightness with − or =
+and try the saturation slider. Press B to compare, then Apply or Cancel.
+Keep a backup of project history before testing. Older builds cannot
+read histories saved with selective edits.

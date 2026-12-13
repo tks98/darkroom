@@ -19,13 +19,13 @@ let library = Library(indexFile:ProjectIndex.file)
 final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         guard library.current != nil, library.setup == nil, library.job == nil,
-              !library.comparingStacks, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
+              !library.comparingStacks, !library.selecting, !library.analyzing, !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
               NSApp.modalWindow == nil else { return false }
         switch item.action {
         case #selector(addNight): return library.canExport && library.current?.info.nativeProject == true
         case #selector(compareNights): return library.canExport && !library.relatedStacks.isEmpty
         case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
-        case #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
+        case #selector(selective), #selector(analyze), #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
         case #selector(redoEdit): return library.current?.history.canRedo == true
         case #selector(reset): return library.current?.adjustmentCount != 0
@@ -34,6 +34,7 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
     }
     @objc func addNight() { library.addObservations() }
     @objc func compareNights() { library.comparingStacks = true }
+    @objc func selective() { library.selecting = true }
     @objc func analyze() { library.analyzing = true }
     @objc func saveVersion() { library.nameVersion() }
     @objc func restoreLatest() {
@@ -93,7 +94,8 @@ commands.add("View", [
     ("Toggle Full Screen",#selector(WorkspaceCommands.fullScreen),"f",false)
 ])
 menu.items.last?.submenu?.items.last?.keyEquivalentModifierMask = [.command,.control]
-commands.add("Looks", [("Analyze Image…",#selector(WorkspaceCommands.analyze),"j",false),
+commands.add("Looks", [("Selective Edits…",#selector(WorkspaceCommands.selective),"m",true),
+                      ("Analyze Image…",#selector(WorkspaceCommands.analyze),"j",false),
                        ("Show or Hide Presets",#selector(WorkspaceCommands.looks),"k",false)])
 if let presets = menu.items.last?.submenu {
     presets.addItem(.separator())

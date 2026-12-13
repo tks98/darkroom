@@ -1,5 +1,7 @@
 #[path = "workspace/analysis.rs"]
 mod analysis;
+#[path = "workspace/selective.rs"]
+mod selective;
 #[path = "workspace/session.rs"]
 mod session;
 #[path = "workspace/setup.rs"]
@@ -40,6 +42,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let output = args.next().map(PathBuf::from);
     let mut overrides = HashMap::new();
+    let mut local = selective::Adjustments::default();
     let mut crop = [0usize; 4];
     if output.is_some() {
         let changes: HashMap<String, f64> = serde_json::from_reader(std::io::stdin())?;
@@ -51,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 crop[i] = value as usize;
                 continue;
             }
+            if local.set(&key, value)? { continue; }
             if !KEYS.contains(&key.as_str()) {
                 return Err(format!("unsupported control {key}").into());
             }
@@ -70,11 +74,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             &params,
             |_| {},
         )?;
-        if crop != [0; 4] {
+        if local.active() || crop != [0; 4] {
             let file = dir.join("preview.tif");
-            let image = darkroom::image_io::read_tiff_rgb(&file)?;
+            let mut image = darkroom::image_io::read_tiff_rgb(&file)?;
+            local.apply(&mut image);
             let [x, y, w, h] = crop;
-            let clipped = finish::crop_rgb(&image, x, y, w, h)?;
+            let clipped = if crop == [0; 4] { image } else { finish::crop_rgb(&image, x, y, w, h)? };
             darkroom::image_io::write_tiff_u16_rgb(&file, &clipped)?;
         }
     } else {

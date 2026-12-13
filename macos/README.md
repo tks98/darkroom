@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 7
+## Local Alpha 8
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 7. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 8. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -42,6 +42,20 @@ Darkroom checks the processing engine, Metal support, the two required GraXpert 
 **StarNet is optional.** Without it, processing keeps stars in the photograph. To add separate star controls, expand **StarNet**, follow the official download link and review the licence yourself. Select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup neither accepts the licence nor changes macOS security settings.
 
 The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
+
+## Selective edits in Alpha 8
+
+Open a finished project and choose **Selective edits** in the inspector or **Looks → Selective Edits** (⇧⌘M).
+
+1. Choose **Subject**, **Stars** or **Background** with the buttons or keys 1–3. Press **M** to inspect the mask at Fit or 100%. White receives the full adjustment, grey receives a fraction and black stays unchanged.
+2. Move **Brightness** or **Saturation** to return to the photograph. Try a small subject lift and lower background saturation. The − and = keys change brightness in steps of 15. Switch regions to combine adjustments. **Reset region** clears just that pair of controls.
+3. Press **B** to compare against the edit you started with. **Apply** saves all three regions as one undo step. **Cancel** discards them. Only the rendered photograph can be applied or exported.
+
+The Rust helper finds compact peaks and extended light from full-resolution pixels on this Mac. It needs no download or StarNet. The subject includes all extended light, so a second galaxy can be selected too. Bright star halos, small galaxy cores, gradients and faint nebulosity can confuse the masks. Check them before making large changes.
+
+Masks are computed after global adjustments and before cropping. Changing looks keeps the six controls but can change which pixels they affect. Adding a night recalculates the masks on the new stack. With selective edits active, the app waits for a full render instead of showing an approximate Metal draft. Neutral settings skip mask processing.
+
+Alpha 8 opens Alpha 7 histories and named versions with regional controls at zero. Back up the history before testing. Older builds cannot safely edit a history saved by Alpha 8.
 
 ## Living Projects in Alpha 7
 
@@ -263,7 +277,7 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 
 1. **Responsive jobs.** Project loading runs in the background. Add cancellation for slow external drives and progress for large multi-folder selections.
 2. **Interactive display.** Profile pan and zoom on mosaics before introducing an MTKView and tiled textures. Keep a SwiftUI fallback. Use reduced-resolution renders while dragging only after comparing them against full-resolution Rust output. A display preview must never become the export source.
-3. **Advanced processing.** Add stage history, stretch, masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
+3. **Advanced processing.** Add stage history, stretch, manual masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
 
 This is a local development app. Developer ID distribution, notarization, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.
 

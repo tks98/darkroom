@@ -122,7 +122,7 @@ struct Session: Identifiable {
         guard let loaded = pixelImage(original) else { throw CocoaError(.fileReadCorruptFile) }
         image = loaded
         info = try JSONDecoder().decode(Info.self, from: Engine.request(work))
-        initial = info.values.merging(noCrop) { a,_ in a }
+        initial = info.values.merging(neutralRegions) { a,_ in a }.merging(noCrop) { a,_ in a }
         historyFile = try History.location(work:id, original:original, initial:info.values.filter { !newKeys.contains($0.key) })
         history = History.load(historyFile, initial:initial)
         values = history.values
@@ -135,6 +135,7 @@ final class Library: ObservableObject {
     var setupPreferences = UserDefaults.standard
     @Published var hoveringLook: Look?
     @Published var comparingStacks = false
+    @Published var selecting = false
     @Published var analyzing = false
     @Published var showingLooks = false
     @Published var thumbnails = [Look:NSImage]()
@@ -207,7 +208,7 @@ final class Library: ObservableObject {
         if panel.runModal() == .OK { openProjects(panel.urls) }
     }
     var canExport: Bool {
-        canFrame && !comparingStacks && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
+        canFrame && !selecting && !comparingStacks && !analyzing && !opening && !dragging && job == nil && setup == nil && cropImage == nil
     }
 
     func export(jpeg: Bool) {

@@ -47,6 +47,7 @@ final class DraftRenderer {
     }
 
     static func supports(_ baseline: Settings, _ values: Settings) -> Bool {
+        guard !hasSelectiveEdits(baseline), !hasSelectiveEdits(values) else { return false }
         let supported: Set<String> = ["mid", "black", "sat", "green", "chroma"]
         return baseline.keys == values.keys && values.allSatisfy {
             supported.contains($0.key) || baseline[$0.key] == $0.value

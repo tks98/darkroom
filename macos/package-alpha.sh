@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
 name="Darkroom Alpha"
 version=0.1.0
-build=7
+build=8
 identifier=com.github.tks98.darkroom.alpha
 stem="Darkroom-$version-alpha.$build-macOS-arm64-local"
 out="$PWD/target/alpha"

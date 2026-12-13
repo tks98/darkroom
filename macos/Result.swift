@@ -2,7 +2,7 @@ import SwiftUI
 import ImageIO
 
 let noCrop: Settings = ["cropX":0, "cropY":0, "cropW":0, "cropH":0]
-let newKeys = Set(noCrop.keys).union(["yb","sharpen_radius","core_white"])
+let newKeys = Set(noCrop.keys).union(neutralRegions.keys).union(["yb","sharpen_radius","core_white"])
 
 enum Look: String, CaseIterable {
     case natural = "Natural", balanced = "Balanced", dramatic = "Dramatic", soft = "Soft glow", vivid = "Vivid"
@@ -35,7 +35,7 @@ enum Look: String, CaseIterable {
         } else if self == .vivid {
             values["sat"] = min(3,values["sat",default:1] * 1.35)
         }
-        for key in noCrop.keys { values[key] = item.values[key] }
+        for key in Set(noCrop.keys).union(neutralRegions.keys) { values[key] = item.values[key] }
         return values
     }
 }

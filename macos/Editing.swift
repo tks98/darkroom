@@ -66,15 +66,23 @@ struct History: Codable {
     }
 
     static func load(_ file: URL, initial: Settings) -> History {
+        let current = Set(initial.keys)
+        let supported = [current, current.subtracting(neutralRegions.keys), current.subtracting(newKeys)]
+        func compatible(_ values: Settings) -> Bool {
+            supported.contains(Set(values.keys)) && neutralRegions.keys.allSatisfy {
+                (-1.0...1.0).contains(values[$0, default:0])
+            }
+        }
         guard let data = try? Data(contentsOf:file),
               var restored = try? JSONDecoder().decode(History.self, from:data),
               restored.entries.count <= 101, restored.entries.indices.contains(restored.index),
-              restored.entries.allSatisfy({ $0.keys == initial.keys ||
-                  Set($0.keys) == Set(initial.keys).subtracting(newKeys) }) else {
+              restored.entries.allSatisfy(compatible) else {
             return History(entries:[initial])
         }
         restored.entries = restored.entries.map { initial.merging($0) { _, value in value } }
-        restored.versions = restored.versions?.filter { $0.settings.keys == initial.keys }
+        restored.versions = restored.versions?.filter { compatible($0.settings) }.map {
+            SavedVersion(id:$0.id, name:$0.name, settings:initial.merging($0.settings) { _,v in v })
+        }
         return restored
     }
 

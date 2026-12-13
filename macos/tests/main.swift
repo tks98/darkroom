@@ -144,6 +144,17 @@ precondition(restored.shown?.size == framing.box.size)
 restored.closeLooks()
 let after = try Data(contentsOf:work.appendingPathComponent("final.tif"))
 precondition(after == original)
+let alpha7 = cropped.values.filter { neutralRegions[$0.key] == nil }
+let oldVersion = SavedVersion(id:UUID(),name:"First night",settings:alpha7)
+try History(entries:[alpha7],versions:[oldVersion]).save(session.historyFile)
+var upgraded = try Session(work)
+precondition(upgraded.values == cropped.values && upgraded.history.versions?.first?.settings == cropped.values)
+precondition(upgraded.history.versions?.first?.id == oldVersion.id)
+upgraded.values["skyLight"] = -0.4
+precondition(Look.dramatic.settings(upgraded)["skyLight"] == -0.4)
+precondition(!DraftRenderer.supports(upgraded.values,upgraded.values))
+let masked = try Engine.render(work,edits:upgraded.values)
+precondition(pixelImage(masked)?.size == framing.box.size)
 let legacy = session.initial.filter { !newKeys.contains($0.key) }
 try History(entries:[legacy,legacy.merging(["sat":1.7]) { _,v in v }],index:1).save(session.historyFile)
 let migrated = try Session(work)

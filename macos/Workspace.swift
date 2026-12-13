@@ -109,6 +109,10 @@ struct Workspace: View {
                 if let item = library.current {
                     StackComparison(library:library,item:item,choices:library.relatedStacks)
                 }
+            }.sheet(isPresented:$library.selecting) {
+                if let item = library.current, let shown = library.shown {
+                    SelectiveSheet(library:library,item:item,base:shown)
+                }
             }.sheet(isPresented:$library.analyzing) {
                 if let item = library.current, let shown = library.shown {
                     AnalysisSheet(library:library, item:item, base:shown)
@@ -311,6 +315,10 @@ struct Workspace: View {
                     .help("Reset adjustments and keep your crop")
                     .buttonStyle(.plain).foregroundStyle(accent)
             }
+            Button { library.selecting = true } label: {
+                Label(hasSelectiveEdits(item.values) ? "Selective edits · Edited" : "Selective edits…",
+                      systemImage:"circle.lefthalf.filled").frame(maxWidth:.infinity)
+            }.disabled(!library.canExport).help("Adjust the subject, stars or background (⇧⌘M)")
             Picker("Mode",selection:$advanced) {
                 Text("Basic").tag(false)
                 Text("Advanced").tag(true)
