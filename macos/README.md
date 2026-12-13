@@ -1,31 +1,8 @@
-# Darkroom for macOS · workspace prototype
+# Darkroom for Mac · Beta 1 (Build 20)
 
-Build on a Mac with Xcode and the repository’s Rust toolchain. From the repository root run
+For Apple silicon running macOS Sonoma 14 or later. Read [installation options](../docs/install.md#darkroom-for-mac) and [release notes](../docs/releases/macos-0.1.0-beta.1-build.20.md) before opening existing projects. Older builds may be unable to read updated histories. Back up your projects first.
 
-```sh
-bash macos/build.sh
-open target/Darkroom.app
-```
-
-## Local Beta 1
-
-Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
-
-```sh
-bash macos/test.sh
-python3 -m venv target/dmg-tools
-target/dmg-tools/bin/pip install dmgbuild==2.0.0
-bash macos/package-alpha.sh
-(cd target/beta && shasum -a 256 -c *.dmg.sha256)
-```
-
-The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
-
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 20. The CLI has its own version. **About Darkroom** identifies the build.
-
-The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
-
-**Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+[First launch](#first-launch) · [Stack a folder](#from-exposures-to-a-photograph) · [Import a photograph](#import-a-photograph) · [Add another night](#living-projects) · [Build from source](#build-from-source)
 
 The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
 
@@ -63,7 +40,7 @@ Darkroom checks the processing engine, Metal support, the two required GraXpert 
 
 The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
 
-## Import a photograph in Alpha 10
+## Import a photograph
 
 Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open folder** for existing work. Only original Seestar S30 and S30 Pro light folders support adding nights.
 
@@ -78,13 +55,13 @@ The app asks about FITS and TIFF because the file type alone cannot establish li
 
 [Process an approved input with an agent](../docs/agent-workflow.md) using the bundled darkroom-cli. Existing sharing permissions stay separate.
 
-## Agent editing preview in Alpha 9
+## Agent editing preview
 
 Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Configuration** provides local MCP settings. Review incoming candidates under **Versions**. Stop sharing from File to revoke access and remove the shared copy.
 
 For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
 
-## Curves and levels in Alpha 14
+## Curves and levels
 
 Choose **Looks → Curves and Levels** (Shift-Command-U), or open **Advanced → Curves, levels & mask**. The Basic controls are unchanged.
 
@@ -95,7 +72,7 @@ Choose **Looks → Curves and Levels** (Shift-Command-U), or open **Advanced →
 
 Earlier histories load with neutral curves. Avoid editing an upgraded project with an older alpha. Older builds may discard settings they do not recognize.
 
-## Explore the sky in Alpha 13
+## Explore the sky
 
 Open a processed project and choose **View → Explore the Sky** (Shift-Command-X) or click the sparkles beside Versions. On first use, approve the optional 9 MB [D3-Celestial catalogue](https://github.com/ofrohn/d3-celestial/tree/7e720a3de062059d4c5400a379146a601d9010e0/data). Darkroom downloads seven fixed files from GitHub, checks their lengths and SHA-256 hashes and caches them locally. Your image and pointing stay on your Mac.
 
@@ -105,7 +82,7 @@ Press E to save a separate annotated JPEG of the full edited crop, including the
 
 Darkroom checks a TAN plate solution against bright stars in the image. When needed, it can try another solve using a matching linear image and previously cached Gaia data. This affects the overlay only. A weak solution, missing project files, a finish-stage crop that changed the dimensions, or a frame above 32 megapixels can prevent identification. Use the editor for cropping. A standalone JPEG has no usable plate solution.
 
-## Detail and restoration in Alpha 12
+## Detail and restoration
 
 Open **Looks → Selective Edits** (⇧⌘M) and select **Subject**. At 100%,
 compare a dust lane or nebula edge with a nearby star and a smooth area.
@@ -130,7 +107,7 @@ missing information or correct tracking blur. The optional linear deconvolution
 stage remains separate. Alpha 12 reads earlier histories and named versions
 with Detail at zero. Back up histories before testing with older builds.
 
-## Selective edits in Alpha 8
+## Selective edits
 
 Open a finished project and choose **Selective edits** in the inspector or **Looks → Selective Edits** (⇧⌘M).
 
@@ -144,7 +121,7 @@ Masks are computed after global adjustments and before cropping. Changing looks 
 
 Alpha 8 opens Alpha 7 histories and named versions with regional controls at zero. Back up the history before testing. Older builds cannot safely edit a history saved by Alpha 8.
 
-## Living Projects in Alpha 7
+## Living Projects
 
 Open a finished Mac import and choose **Nights → Add observations** (⇧⌘A).
 Select the new night's folder or a collection that includes earlier lights.
@@ -213,7 +190,7 @@ and increased the final stack from 49 to 57 frames. The previous TIFF
 checksum and named version survived the update. On the host, adding seven
 files to an existing 20-light folder correctly offered only those seven.
 
-## Smart stacking in Alpha 6
+## Smart stacking
 
 Drop a collection of original Seestar exposures. Darkroom searches nested
 folders for `Light_*` FITS files, skips hidden and calibration folders and
@@ -360,15 +337,7 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
-## Next increments
-
-1. **Responsive jobs.** Project loading runs in the background. Add cancellation for slow external drives and progress for large multi-folder selections.
-2. **Interactive display.** Profile pan and zoom on mosaics before introducing an MTKView and tiled textures. Keep a SwiftUI fallback. Use reduced-resolution renders while dragging only after comparing them against full-resolution Rust output. A display preview must never become the export source.
-3. **Advanced processing.** Add stage history, stretch, manual masks and diagnostics to the inspector. Keep one document and one pipeline across both modes.
-
-This is a local development app. Developer ID distribution, notarization, sandbox bookmarks, accessibility review and cross-platform front ends remain future work.
-
-## Guided finishing in Alpha 11
+## Guided finishing
 
 Choose **Guide** (⌘J) after rendering finishes. Darkroom measures the visible
 edit at full resolution, including your crop. Everything runs locally. No
@@ -427,3 +396,34 @@ On the Sonoma VM, Alpha 5 reopened an edited 50-frame M31 project from
 Alpha 4. The suggested midtone change from 0.440 to 0.415 produced a different
 16-bit TIFF after Apply. Exports after Cancel and after one Undo both matched
 the pre-upgrade TIFF checksum.
+
+## Build from source
+
+Build on a Mac with Xcode and the repository’s Rust toolchain. From the repository root run
+
+```sh
+bash macos/build.sh
+open target/Darkroom.app
+```
+
+### Package a local beta
+
+Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
+
+```sh
+bash macos/test.sh
+python3 -m venv target/dmg-tools
+target/dmg-tools/bin/pip install dmgbuild==2.0.0
+bash macos/package-alpha.sh
+(cd target/beta && shasum -a 256 -c *.dmg.sha256)
+```
+
+The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
+
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 20. The CLI has its own version. **About Darkroom** identifies the build.
+
+The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
+
+**Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+
+See the [Mac release checklist](../docs/releases/README.md) for distribution.

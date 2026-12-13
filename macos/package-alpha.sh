@@ -1,5 +1,5 @@
 #!/bin/bash
-# Local Apple silicon test build only. No uploads or Apple account access.
+# Build an ad hoc signed Apple silicon beta. No uploads or Apple account access.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
@@ -8,7 +8,7 @@ version=0.1.0
 build=20
 label="Beta 1"
 identifier=com.github.tks98.darkroom.beta
-stem="Darkroom-$version-beta.1-build.$build-macOS-arm64-local"
+stem="Darkroom-$version-beta.1-build.$build-macOS-arm64-adhoc"
 out="$PWD/target/beta"
 builder="${DMGBUILD:-$PWD/target/dmg-tools/bin/dmgbuild}"
 [[ -x "$builder" ]] || { echo "Install dmgbuild as described in macos/README.md." >&2; exit 1; }
@@ -57,7 +57,7 @@ cat >"$app/Contents/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>14.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
 <key>NSHighResolutionCapable</key><true/>
-<key>NSHumanReadableCopyright</key><string>$label · Local testing only · GPL-3.0-or-later</string>
+<key>NSHumanReadableCopyright</key><string>$label · Build $build · Ad hoc signed · GPL-3.0-or-later</string>
 </dict></plist>
 PLIST
 plutil -lint "$app/Contents/Info.plist"
@@ -109,4 +109,4 @@ grep -q '"runtime":true' "$tmp/check"
 hdiutil detach "$mount"
 mv "$tmp/$stem.dmg" "$out/"
 (cd "$out" && shasum -a 256 "$stem.dmg" >"$stem.dmg.sha256" && shasum -a 256 -c "$stem.dmg.sha256")
-echo "Local only, ad hoc signed, not notarized: $out/$stem.dmg"
+echo "Ad hoc signed, not notarized: $out/$stem.dmg"

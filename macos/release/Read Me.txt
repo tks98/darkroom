@@ -1,9 +1,10 @@
-Darkroom for Mac · Beta 1
+Darkroom for Mac · Beta 1 · Build 20
 Apple silicon · macOS Sonoma 14 or later
 
-This local test build has an ad hoc signature. It has no Apple Developer ID
-signature or notarization. Keep it private. If macOS blocks the app, leave
-security settings in place and record the message for the developer.
+This beta is ad hoc signed. It has no Apple Developer ID signature or
+notarization. macOS may block a downloaded copy. Leave security settings
+in place. For the source build and setup guide, see
+https://github.com/tks98/darkroom/tree/macos-0.1.0-beta.1-build.20/macos
 
 Copy Darkroom Beta to Applications before opening it. Keep your originals
 and your existing projects backed up. Use a fresh test project.
@@ -21,7 +22,7 @@ also process a selected folder or file into a fresh project. Only grant
 access to inputs you trust. Keep projects and configuration private.
 
 Drop a Seestar S30 or S30 Pro folder into the window. Check the
-frame count, suggested look and calibration. Choose Process. Check elapsed
+frame count, processing preset and calibration. Choose Process. Check elapsed
 time and the frame, row and tile counts. Try a look, crop the image, press
 B to compare and choose Edit. Use the minus and plus buttons to fine-tune
 a value. Reset keeps your crop. Pinch to zoom and drag to pan.

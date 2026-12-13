@@ -1,5 +1,9 @@
 # Troubleshooting
 
+In the [Mac beta](../macos/README.md), press **⌘,** to recheck setup. For missing files, reconnect the original drive and check the project, exposures and calibration locations before resuming. If export fails, check free space and destination permissions. For launch warnings see [Mac installation](install.md#darkroom-for-mac).
+
+## Command-line diagnostics
+
 Start with `darkroom doctor`. It checks most of the problems below and prints a fix. When a stage fails, read its log in `<work>/logs/` before you change anything.
 
 ## `doctor` says the GPU or ONNX Runtime is missing

@@ -2,7 +2,7 @@
 
 darkroom started as one-off scripts for a single night of M31 data from a Seestar S30 Pro: 404 subs of 30 seconds, taken on 2026-11-15. I made the scripts into a package in five phases. This page records each change, why I made it and how I checked it. [Design notes](design-notes.md) has the internals.
 
-Until the last section, this page describes the Python version of darkroom, which drove Siril, GraXpert and StarNet. The current darkroom is a Rust rewrite (see [the Rust rewrite](#the-rust-rewrite)). Every measurement before that section comes from the Python version. I have not repeated them with the Rust version. Where an entry mentions Siril, GraXpert's program, `darkroom setup` or `.venv`, those no longer exist.
+Until the Rust rewrite, this page describes the Python version of darkroom, which drove Siril, GraXpert and StarNet. The current darkroom is a Rust rewrite (see [the Rust rewrite](#the-rust-rewrite)). Every measurement before that section comes from the Python version. I have not repeated them with the Rust version. Where an entry mentions Siril, GraXpert's program, `darkroom setup` or `.venv`, those no longer exist.
 
 ## Phase 1: the port
 
@@ -366,3 +366,7 @@ I compared full-resolution automatic TIFFs with earlier imports of the same data
 Values use a 0–255 scale. Divide each image into eight columns and twelve rows. Skip the central six columns of the middle eight rows. For the 48 remaining tiles, take channel medians every third pixel along both axes. Spread is the difference between the 95th and 5th percentiles of tile red minus green. For fine variation, measure absolute changes in red minus green and blue minus green over four horizontal pixels at native resolution. Take the median within each tile, then across tiles. Both measures include real structure. Mean absolute change covers all pixels and channels.
 
 M81 still shows some mottling. M110’s broad colour spread rose slightly despite less fine variation. Both raw stacks matched their earlier FITS files byte for byte, as did the final M42 TIFF.
+
+## Darkroom for Mac · Beta 1
+
+[Build 20](releases/macos-0.1.0-beta.1-build.20.md) brings the Rust pipeline to a SwiftUI workspace. Projects can span nights, preserve versions and recover edits. The app also imports existing images, offers local recommendations and supports optional agent access. See the [UI review](beta-ui-review.md) for tested workflows and limitations. Mac build numbers are independent of CLI versions.

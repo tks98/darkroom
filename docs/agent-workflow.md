@@ -1,5 +1,7 @@
 # Agent workflow · Beta 1
 
+Use the current source build or the bundled executable at `/Applications/Darkroom Beta.app/Contents/MacOS/darkroom-cli`. Quote the path in a shell. The stable v2.0.0 CLI predates MCP.
+
 ## Process a new project
 
 Launch the CLI as a local MCP stdio server. Set the input and destination yourself in the client configuration. Use the bundled `darkroom-cli` on Mac or the standalone Rust binary. The output directory must be new, outside both input trees. Allow disk space for intermediates.
@@ -12,7 +14,7 @@ darkroom mcp --source "$PHOTO" --output "$ANOTHER_NEW_PROJECT"
 Each command authorizes one project, including writing the processed files. Only approve trusted folders. A folder grant includes its visible subfolders. Select original folders without symbolic links. Without `--darks`, no dark library is searched. Set up the models and star profiles before full processing. Colour calibration can download Gaia data for the field. Stars stay in the image. Keep configuration, logs, FITS, project files and paths private. A connected provider can see requested measurements and previews. `--metrics-only` disables visual responses and separate exports. Processing still creates local project outputs.
 
 1. Call `darkroom_inspect_source` with `{}`. If it lists groups, choose one by zero-based `group` and repeat inspection. For lights, page through `darkroom_frames` with `offset` in steps of 100. Check the compatible count, calibration match and flags. A flagged light is a review suggestion.
-2. Pass the returned `digest` to `darkroom_process`. For lights, optional fields are `look` (galaxy, nebula, cluster), `mode` (recommended, detail, integration) and `excluded` (zero-based frame indices). Defaults use the suggested look and recommended stacking. For a file, pass `image_mode` following the [import guide](../macos/README.md#import-a-photograph-in-alpha-10). Use `linear` for full processing, `stretch` for clean linear data, or `display` for finished photos. JPEG and PNG require display. Ask when unsure.
+2. Pass the returned `digest` to `darkroom_process`. For lights, optional fields are `look` (galaxy, nebula, cluster), `mode` (recommended, detail, integration) and `excluded` (zero-based frame indices). Defaults use the suggested look and recommended stacking. For a file, pass `image_mode` following the [import guide](../macos/README.md#import-a-photograph). Use `linear` for full processing, `stretch` for clean linear data, or `display` for finished photos. JPEG and PNG require display. Ask when unsure.
 3. Poll `darkroom_processing` with `{"action":"status"}` until complete. To stop use `cancel`. When resumable, use `resume` on the same connection with unchanged files. Closing the server stops the worker. After disconnect, use a fresh destination for another run.
 4. Inspect the processed image with `darkroom_analyze`, `darkroom_preview` and the comparison tools below. Call `darkroom_export` with `{"format":"tiff","settings":{"subjectLight":0.1}}` or choose `jpeg`. Each export writes a fresh file in the approved project. Omit settings for the unchanged result. Open the project folder in the Mac app to continue from the processed base. Separate exports do not modify version history.
 
@@ -41,7 +43,7 @@ Compare the same curve globally and inside a centred ellipse on a neutral sessio
 
 ## Detail experiments
 
-Use `subjectDetail` for the [Alpha 12 detail control](../macos/README.md#detail-and-restoration-in-alpha-12).
+Use `subjectDetail` for the [detail control](../macos/README.md#detail-and-restoration).
 It inherits the current value unless explicitly set. Older snapshots start
 at zero. A positive value adds local contrast to extended structure and a
 negative value smooths fine luminance noise. The Mac slider displays 100
@@ -199,7 +201,7 @@ applying a selective edit and undoing it.
 
 After a `--source` job completes, call `darkroom_sky` with `{}`. It returns the frame dimensions, approximate arcseconds per pixel, catalogue objects at pixel positions measured from the top-left edge, constellation segments and star-match counts. Object names reveal the target even with metrics-only access. Treat deep-sky entries as predicted positions. Avoid claiming a detection from a label alone.
 
-This tool uses local data only. Install the [optional catalogue](../macos/README.md#explore-the-sky-in-alpha-13) in the app or with `darkroom sky --work WORK --download` with permission. Unsupported projects return an error. Library and snapshot sessions do not offer sky identification. For a region use the CLI with `--crop X Y WIDTH HEIGHT` to get crop-relative positions.
+This tool uses local data only. Install the [optional catalogue](../macos/README.md#explore-the-sky) in the app or with `darkroom sky --work WORK --download` with permission. Unsupported projects return an error. Library and snapshot sessions do not offer sky identification. For a region use the CLI with `--crop X Y WIDTH HEIGHT` to get crop-relative positions.
 
 On real projects the full-frame checks confirmed 5 of 6 catalogue stars on M31, 18 of 24 on M42, 6 of 6 on M81 and 6 of 6 on M110. M81 needed a fresh local solve with 45 Gaia matches. A stretch-only M42 project recovered with 206 matches. These narrow fields contained no constellation segments, so line clipping was checked synthetically.
 

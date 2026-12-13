@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Beta 1, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Beta 1 (Build 20), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -52,7 +52,7 @@ The [working preview](agent-workflow.md) covers opt-in project discovery, automa
 
 ### Alpha 10 · Open existing photographs and process approved sources
 
-The [Mac import guide](../macos/README.md#import-a-photograph-in-alpha-10) and [agent workflow](agent-workflow.md) share one Rust import path. Source access is a separate launch grant for one new project. It covers frame review, processing, same-session cancellation and recovery, selective experiments and new exports. Adding a night through MCP, reconnecting to interrupted jobs and reusable recipes remain follow-ups.
+The [Mac import guide](../macos/README.md#import-a-photograph) and [agent workflow](agent-workflow.md) share one Rust import path. Source access is a separate launch grant for one new project. It covers frame review, processing, same-session cancellation and recovery, selective experiments and new exports. Adding a night through MCP, reconnecting to interrupted jobs and reusable recipes remain follow-ups.
 
 **Scope and follow-up**
 
@@ -60,25 +60,25 @@ Accept original observations, supported linear stacked FITS from Seestar or othe
 
 ### Alpha 11 · Guided finishing and visual experiments
 
-[Guided finishing](../macos/README.md#guided-finishing-in-alpha-11) compares the current edit with one reversible treatment at a time. Shared Rust measurements drive regional suggestions and fixed inspection locations for the app and agents. The Mac app also offers global adjustments, synchronized views, a matched inspection sheet, a clipping warning and one-step undo. It leaves the edit alone when there is no clear suggestion.
+[Guided finishing](../macos/README.md#guided-finishing) compares the current edit with one reversible treatment at a time. Shared Rust measurements drive regional suggestions and fixed inspection locations for the app and agents. The Mac app also offers global adjustments, synchronized views, a matched inspection sheet, a clipping warning and one-step undo. It leaves the edit alone when there is no clear suggestion.
 
 **Follow-up** — Evaluate automatic gradient, framing and oversharpening advice. The current detail tile uses local contrast. Recognising dust lanes or faint structure specifically needs more evidence. Assess core colour alongside clipping on bright nebulae.
 
 ### Alpha 12 · Detail and restoration
 
-The [Detail control](../macos/README.md#detail-and-restoration-in-alpha-12) adds opt-in multiscale local contrast and fine luminance smoothing to the shared Rust editor. The Mac app and agents can compare independent treatments before accepting an edit. Existing processing defaults stay unchanged.
+The [Detail control](../macos/README.md#detail-and-restoration) adds opt-in multiscale local contrast and fine luminance smoothing to the shared Rust editor. The Mac app and agents can compare independent treatments before accepting an edit. Existing processing defaults stay unchanged.
 
 **Follow-up** — Evaluate PSF-aware restoration on linear data separately. Investigate star-mask boundaries, residual colour noise and gradient modelling on more fields. Check star profiles and faint structure at native scale before increasing default strength.
 
 ### Alpha 13 · Explore the sky
 
-[Explore the sky](../macos/README.md#explore-the-sky-in-alpha-13) uses verified plate solutions for interactive catalogue labels, bright stars, constellation figures and boundaries, field of view and annotated JPEGs. The CLI and source-based agents share the Rust projection code.
+[Explore the sky](../macos/README.md#explore-the-sky) uses verified plate solutions for interactive catalogue labels, bright stars, constellation figures and boundaries, field of view and annotated JPEGs. The CLI and source-based agents share the Rust projection code.
 
 **Follow-up** — Test more wide fields and mosaics, carry geometry through finish-stage crops, add optional coordinate grids and build a personal atlas with integration totals across nights. Investigate weak colour-stage solutions separately before changing calibration defaults.
 
 ### Alpha 14 · Advanced controls
 
-[Curves and levels](../macos/README.md#curves-and-levels-in-alpha-14) adds an interactive sampled histogram, RGB and individual channel curves, black and white points and one feathered ellipse. The same Rust edits work in agent experiments. Basic controls and processing defaults stay unchanged.
+[Curves and levels](../macos/README.md#curves-and-levels) adds an interactive sampled histogram, RGB and individual channel curves, black and white points and one feathered ellipse. The same Rust edits work in agent experiments. Basic controls and processing defaults stay unchanged.
 
 **Validation.** Re-rendered finished M31 and M42 projects from multi-night light samples and M81 and M110 projects from linear stacks. All four neutral TIFFs matched byte for byte. Inside and outside adjustments preserved protected pixels. The agent and Mac helper agreed on measured results. A deliberately lowered white point of 99.51% clipped 45 additional channel samples on M81 and 37 on M110. Keep the default at 100%. The Sonoma VM exercised M31 through reopen, comparison, undo, redo and TIFF export. Local Mac tests covered mouse drags on a synthetic image.
 

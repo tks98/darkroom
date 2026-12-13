@@ -25,7 +25,7 @@ use crate::star_reduce;
 #[command(
     name = "darkroom",
     version,
-    about = "Pure-Rust cross-platform GPU astrophotography pipeline: stack, BGE, SPCC, denoise, deconv, stretch, star removal, finish."
+    about = "Stack and edit deep-sky images with the Darkroom Rust engine. Use the CLI directly or start an MCP session."
 )]
 pub(crate) struct Cli {
     #[command(subcommand)]
