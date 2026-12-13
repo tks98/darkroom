@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 1
+Darkroom for Mac · Alpha 2
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -14,8 +14,9 @@ for your project. The first colour calibration for a target also needs an
 internet connection. StarNet is optional and is not included.
 
 Drop one Seestar S30 or S30 Pro exposure folder into the window. Check the
-frame count, suggested look and calibration. Choose Process. Try a look,
-crop the image, press B to compare and export a JPEG. Reopen Darkroom to
+frame count, suggested look and calibration. Choose Process. Check elapsed
+time and the frame, row and tile counts. Try a look, crop the image, press
+B to compare and export a JPEG. Reopen Darkroom to
 check that your work resumes.
 
 If something goes wrong, note your Mac model, macOS version, stage and

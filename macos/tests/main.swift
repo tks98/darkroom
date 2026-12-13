@@ -288,3 +288,22 @@ wait { !returning.busy }
 precondition(returning.setup == nil && returning.current?.id == session.id)
 returning.stopPreview()
 print("First-launch checks passed")
+
+precondition(WorkProgress.elapsed(0) == "0:00:00")
+precondition(WorkProgress.elapsed(3661) == "1:01:01")
+for invalid in ["tiles 1 0", "tiles -1 5", "rows 8 7", "frames 2", "unknown 1 2", "tiles 1 2 extra"] {
+    precondition(WorkProgress(invalid) == nil)
+}
+var processing = ImportJob(request:ImportRequest(subs:root.path),stage:"stack",destination:root)
+processing.update(WorkProgress("frames 8 10")!)
+processing.update(WorkProgress("frames 6 10")!)
+precondition(processing.progress?.done == 8)
+processing.update(WorkProgress("rows 2 8")!)
+processing.update(WorkProgress("tiles 8 200")!)
+precondition(processing.progress?.fraction == 0.25)
+processing.stage = "denoise"
+processing.update(WorkProgress("tiles 8 200")!)
+precondition(processing.progress?.fraction == 0.04)
+processing.update(WorkProgress("tiles 0 144")!)
+precondition(processing.progress?.done == 0)
+print("Processing progress checks passed")

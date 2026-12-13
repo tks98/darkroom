@@ -825,6 +825,7 @@ fn predict_denoise(
 
     let mut prev_out: Option<(usize, usize, Vec<f32>, Vec<f32>)> = None;
     let mut b = 0usize;
+    crate::pipeline::progress("tiles", 0, n);
     while b < n {
         let count = (n - b).min(dn_batch);
         let next_b = b + dn_batch;
@@ -864,6 +865,7 @@ fn predict_denoise(
             Ok(valid_tiles.to_vec())
         })?;
 
+        crate::pipeline::progress("tiles", b + count, n);
         if (b / dn_batch) % 50 == 0 {
             log(&format!(
                 "  {}/{n} tiles  {:.1}s",

@@ -235,6 +235,9 @@ pub fn execute() -> Result<()> {
             checkpoint(&work, &identity, resume)?;
         }
         let resolved = config::resolve(&work, None, &HashMap::new(), true)?;
+        pipeline::set_progress_observer(|unit, done, total| {
+            println!("@progress {unit} {done} {total}");
+        });
         pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
             |stage| println!("@stage {stage}"))?;
     } else {

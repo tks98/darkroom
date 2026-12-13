@@ -1131,6 +1131,21 @@ pub fn run_pipeline(
     run_pipeline_observed(work, s, from, to, force, from_explicit, |_| {})
 }
 
+// The workspace helper handles exactly one job per process. CLI runs leave this
+// unset. The callback can run on a Rayon worker during frame preparation.
+type Progress = fn(&str, usize, usize);
+static PROGRESS: std::sync::OnceLock<Progress> = std::sync::OnceLock::new();
+
+pub fn set_progress_observer(observer: Progress) {
+    let _ = PROGRESS.set(observer);
+}
+
+pub(crate) fn progress(unit: &str, done: usize, total: usize) {
+    if let Some(report) = PROGRESS.get() {
+        report(unit, done, total);
+    }
+}
+
 /// Notify front ends only for stages that actually run.
 pub fn run_pipeline_observed(
     work: &Path, s: &Settings, from: &str, to: &str, force: bool,

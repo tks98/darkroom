@@ -34,7 +34,46 @@ struct InterruptedImport: Codable, Identifiable {
     }
 }
 
+struct WorkProgress {
+    let unit: String
+    let done, total: Int
+    var fraction: Double { Double(done) / Double(total) }
+    var title: String {
+        switch unit {
+        case "frames": return "Checking exposures"
+        case "rows": return "Combining rows"
+        default: return "Reducing noise"
+        }
+    }
+
+    init?(_ record: String) {
+        let fields = record.split(separator:" ")
+        guard fields.count == 3, ["frames","rows","tiles"].contains(fields[0]),
+              let count = Int(fields[1]), let size = Int(fields[2]),
+              size > 0, (0...size).contains(count) else { return nil }
+        unit = String(fields[0])
+        done = count
+        total = size
+    }
+
+    static func elapsed(_ seconds: TimeInterval) -> String {
+        let n = max(0, Int(seconds))
+        return String(format:"%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)
+    }
+}
+
 struct ImportJob {
+    var started = ContinuousClock.now
+    var progress: WorkProgress?
+
+    mutating func update(_ value: WorkProgress) {
+        guard stage == (value.unit == "tiles" ? "denoise" : "stack") else { return }
+        // Parallel frame completions can arrive out of order. Zero starts a new attempt.
+        if value.unit == "frames", value.done > 0, let last = progress,
+           last.unit == "frames" && last.done >= value.done { return }
+        progress = value
+    }
+
     var request: ImportRequest
     var scan: Scan?
     var stage: String?
@@ -52,14 +91,14 @@ struct ImportJob {
 
 extension Engine {
     // Only explicit helper records drive the UI. Other lines are bounded diagnostics.
-    static func run(_ request: ImportRequest, handle: OperationHandle, onStage: @escaping (String) -> Void) throws -> Scan? {
-        let data = try stream(["--session"], inputData:JSONEncoder().encode(request), handle:handle, onStage:onStage)
+    static func run(_ request: ImportRequest, handle: OperationHandle, onProgress: @escaping (WorkProgress) -> Void = { _ in }, onStage: @escaping (String) -> Void) throws -> Scan? {
+        let data = try stream(["--session"], inputData:JSONEncoder().encode(request), handle:handle, onProgress:onProgress, onStage:onStage)
         if request.work != nil { return nil }
         return try JSONDecoder().decode(Scan.self, from:data)
     }
 
     static func stream(_ arguments: [String], inputData: Data = Data(), handle: OperationHandle,
-                       onStage: @escaping (String) -> Void) throws -> Data {
+                       onProgress: @escaping (WorkProgress) -> Void = { _ in }, onStage: @escaping (String) -> Void) throws -> Data {
         let process = Process()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
         process.arguments = arguments
@@ -86,6 +125,9 @@ extension Engine {
                 let line = String(decoding: pending[..<newline], as: UTF8.self)
                 pending.removeSubrange(...newline)
                 if line.hasPrefix("@stage ") { onStage(String(line.dropFirst(7))) }
+                else if line.hasPrefix("@progress ") {
+                    if let value = WorkProgress(String(line.dropFirst(10))) { onProgress(value) }
+                }
                 else if line.hasPrefix("@scan ") { result = Data(line.dropFirst(6).utf8) }
                 else if !line.isEmpty { diagnostic = String(line.suffix(800)) }
             }
@@ -227,13 +269,21 @@ extension Library {
         busy = true
         let handle = OperationHandle()
         importing = handle
+        job?.started = .now
+        job?.progress = nil
         job?.stage = "prepare"
         let payload = request
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
-                _ = try Engine.run(payload, handle:handle) { stage in
+                _ = try Engine.run(payload, handle:handle, onProgress:{ value in
                     DispatchQueue.main.async {
                         guard self.importing === handle else { return }
+                        self.job?.update(value)
+                    }
+                }) { stage in
+                    DispatchQueue.main.async {
+                        guard self.importing === handle else { return }
+                        self.job?.progress = nil
                         self.job?.stage = stage
                         if let i = self.projects.interrupted?.firstIndex(where:{ $0.id == pending.id }) {
                             self.projects.interrupted?[i].stage = stage
@@ -280,21 +330,7 @@ struct ImportView: View {
             if let job = library.job {
                 if let scan = job.scan {
                     if let stage = job.stage {
-                        ProgressView().controlSize(.large)
-                        Text("Processing " + scan.target).font(.title.bold())
-                        let index = job.stages.firstIndex { $0.0 == stage } ?? -1
-                        VStack(alignment:.leading, spacing:14) {
-                            ForEach(job.stages.indices, id: \.self) { i in
-                                Label(job.stages[i].1, systemImage: i < index ? "checkmark.circle.fill" : i == index ? "circle.inset.filled" : "circle")
-                                    .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
-                            }
-                        }.padding()
-                        if stage == "color" {
-                            Text("A new field may need a Gaia star catalogue download. Keep your internet connection active.")
-                                .multilineTextAlignment(.center).frame(maxWidth:440)
-                        }
-                        Text("You can stop and resume from the library. Completed stages will be checked before reuse.").foregroundStyle(.secondary)
-                        cancelButton
+                        processing(job, scan, stage)
                     } else {
                         review(job, scan)
                     }
@@ -333,6 +369,48 @@ struct ImportView: View {
     var cancelButton: some View {
         Button(library.stopping ? "Stopping…" : library.job?.stage == nil ? "Cancel" : "Stop and save progress") { library.cancelImport() }
             .keyboardShortcut(.cancelAction).disabled(library.stopping)
+    }
+
+    func processing(_ job: ImportJob, _ scan: Scan, _ stage: String) -> some View {
+        let index = job.stages.firstIndex { $0.0 == stage } ?? -1
+        return VStack(spacing:14) {
+            HStack {
+                Text("Processing " + scan.target).font(.title.bold()).lineLimit(1)
+                Spacer()
+                TimelineView(.periodic(from:.now,by:1)) { _ in
+                    let seconds = job.started.duration(to:.now).components.seconds
+                    Text("Elapsed " + WorkProgress.elapsed(Double(seconds))).monospacedDigit()
+                }
+            }
+            VStack(alignment:.leading,spacing:9) {
+                HStack {
+                    Text(index < 0 ? "Preparing project" : "Step \(index + 1) of \(job.stages.count)").foregroundStyle(.secondary)
+                    Spacer()
+                    if let p = job.progress {
+                        Text("\(p.done) of \(p.total) \(p.unit)  ·  \(Int(p.fraction * 100))%").monospacedDigit()
+                    }
+                }
+                if let p = job.progress {
+                    ProgressView(value:p.fraction).accessibilityLabel(p.title)
+                } else {
+                    ProgressView().progressViewStyle(.linear)
+                }
+            }
+            ScrollView {
+                VStack(alignment:.leading,spacing:12) {
+                    ForEach(job.stages.indices, id: \.self) { i in
+                        Label(i == index ? job.progress?.title ?? job.stages[i].1 : job.stages[i].1,
+                              systemImage:i < index ? "checkmark.circle.fill" : i == index ? "circle.inset.filled" : "circle")
+                            .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
+                    }
+                    if stage == "color" {
+                        Text("A new field may need a Gaia star catalogue download. Keep your internet connection active.")
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8)
+            }.frame(maxHeight:260)
+            Text("Resume from the library. Darkroom checks completed steps before reusing them.").foregroundStyle(.secondary)
+            cancelButton
+        }.frame(maxWidth:500).padding(20)
     }
 
     func review(_ job: ImportJob, _ scan: Scan) -> some View {
@@ -398,12 +476,13 @@ struct ImportView: View {
                 }
                 Text("A new project will hold the edits and final image. Darkroom may download models and star catalogues. Your photos stay on this Mac.")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
-                HStack {
-                    Button("Cancel") { library.job = nil }
-                    Spacer()
-                    Button("Process") { library.process() }.buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-                }
-            }.frame(maxWidth:490).padding(32).background(Color(white:0.135), in:RoundedRectangle(cornerRadius:18)).padding(24)
+            }.frame(maxWidth:490).padding(24).background(Color(white:0.135), in:RoundedRectangle(cornerRadius:18)).padding(16)
+        }.safeAreaInset(edge:.bottom, spacing:0) {
+            HStack {
+                Button("Cancel") { library.job = nil }
+                Spacer()
+                Button("Process") { library.process() }.buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+            }.controlSize(.large).frame(maxWidth:490).padding(14).frame(maxWidth:.infinity).background(.bar)
         }
     }
 }

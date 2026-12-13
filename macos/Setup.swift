@@ -189,8 +189,9 @@ struct SetupView: View {
                         }
                     }
                 }
-                actions
-            }.frame(width:580).padding(.horizontal,36).padding(.vertical,44).frame(maxWidth:.infinity)
+            }.frame(width:580).padding(.horizontal,36).padding(.vertical,24).frame(maxWidth:.infinity)
+        }.safeAreaInset(edge:.bottom, spacing:0) {
+            actions.frame(width:580).padding(14).frame(maxWidth:.infinity).background(.bar)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.08))
             .preferredColorScheme(.dark)
     }
