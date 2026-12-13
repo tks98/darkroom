@@ -63,48 +63,6 @@ struct ComparisonDivider: View {
     }
 }
 
-struct FrameView: View {
-    let image: NSImage
-    let before: NSImage?
-    @Binding var split: Double
-    @Binding var zoom: Double
-    @State private var offset = CGSize.zero
-    @GestureState private var drag = CGSize.zero
-    @Environment(\.displayScale) var scale
-    var body: some View {
-        GeometryReader { g in
-            let size = image.size
-            let fit = min(g.size.width / size.width, g.size.height / size.height)
-            let fill = max(g.size.width / size.width, g.size.height / size.height)
-            let ratio = zoom == 0 ? fit : zoom < 0 ? fill : zoom / scale
-            let w = size.width * ratio, h = size.height * ratio
-            let dx = max(0, (w - g.size.width) / 2), dy = max(0, (h - g.size.height) / 2)
-            let visible = CGSize(width:min(w,g.size.width),height:min(h,g.size.height))
-            let x = min(dx,max(-dx,offset.width + drag.width))
-            let y = min(dy,max(-dy,offset.height + drag.height))
-            ZStack {
-                Image(nsImage:image).resizable().frame(width:w,height:h).offset(x:x,y:y)
-                if let before {
-                    Image(nsImage:before).resizable().frame(width:w,height:h).offset(x:x,y:y)
-                        .frame(width:visible.width,height:visible.height)
-                        .mask(alignment:.leading) { Rectangle().frame(width:visible.width * split) }
-                }
-            }
-                .frame(width:visible.width,height:visible.height).clipped()
-                .contentShape(Rectangle())
-                .gesture(DragGesture().updating($drag) { value,state,_ in state = value.translation }
-                    .onEnded { value in
-                        offset = CGSize(width: min(dx,max(-dx,offset.width + value.translation.width)),
-                                        height: min(dy,max(-dy,offset.height + value.translation.height)))
-                    })
-                .onTapGesture(count: 2) { zoom = zoom == 0 ? 1 : 0 }
-                .onChange(of: zoom) { _,_ in offset = .zero }
-                .overlay { if before != nil { ComparisonDivider(split:$split) } }
-                .position(x:g.size.width/2,y:g.size.height/2)
-        }
-    }
-}
-
 struct Histogram: View, Equatable {
     static func == (lhs: Histogram, rhs: Histogram) -> Bool { lhs.image === rhs.image }
     let image: NSImage
@@ -139,7 +97,7 @@ struct Histogram: View, Equatable {
 struct Workspace: View {
     @ObservedObject var library: Library
     @State var advanced = false
-    @State var zoom = 0.0
+    @State private var position = CanvasPosition()
     @State var sidebar = false
     @State private var histogramOpen = false
     @State var hovering = false
@@ -164,7 +122,7 @@ struct Workspace: View {
                         .keyboardShortcut(",").disabled(library.busy || library.previewing)
                 }
                 if library.current != nil && library.job == nil {
-                    Button { library.showProjects(); zoom = 0 } label: {
+                    Button { library.showProjects(); position = CanvasPosition() } label: {
                         Label("Library",systemImage:"square.grid.2x2")
                     }.keyboardShortcut("l").disabled(library.busy)
                 }
@@ -178,7 +136,7 @@ struct Workspace: View {
                     Button { library.showingLooks ? library.closeLooks() : library.openLooks() } label: {
                         Label(library.showingLooks ? "Edit" : "Looks", systemImage:"photo.on.rectangle")
                     }
-                    Button { zoom = 0; library.beginCrop() } label: { Label("Crop", systemImage:"crop") }
+                    Button { position = CanvasPosition(); library.beginCrop() } label: { Label("Crop", systemImage:"crop") }
                         .disabled(!library.canFrame)
                     Button { library.step(-1) } label: { Image(systemName:"arrow.uturn.backward") }
                         .help("Undo").keyboardShortcut("z").disabled(!item.history.canUndo || library.busy)
@@ -216,7 +174,7 @@ struct Workspace: View {
                         }.padding(.horizontal,10)
                         ScrollView {
                             ForEach(library.projects.recent) { item in
-                                Button { library.openProjects([item.id]); zoom = 0 } label: {
+                                Button { library.openProjects([item.id]); position = CanvasPosition() } label: {
                                     HStack(spacing: 11) {
                                         ProjectCover(project:item)
                                             .frame(width: 52,height: 54).clipShape(RoundedRectangle(cornerRadius: 6))
@@ -252,35 +210,44 @@ struct Workspace: View {
                     if let full = library.cropImage {
                         CropEditor(library:library, image:full, settings:item.values)
                     } else {
+                        let peek = library.before == nil && library.canFrame ? library.hoveringLook.flatMap { library.thumbnails[$0] } : nil
                         VStack(spacing:0) {
                             HStack {
                                 Text(item.title).font(.headline).lineLimit(1)
                                 let draft = library.draft != nil
-                                Text(draft ? "Live draft" : library.before != nil ? "Before / After" : item.preview == nil ? "Processed" : "Edited")
+                                Text(peek != nil ? "Preview" : draft ? "Live draft" : library.before != nil ? "Before / After" : item.preview == nil ? "Processed" : "Edited")
                                     .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
                                     .padding(.horizontal,8).padding(.vertical,3)
                                     .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
-                                    .help(draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
+                                    .help(peek != nil ? "Preset preview" : draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
                                 Spacer()
-                                Picker("Zoom", selection:$zoom) {
+                                VersionPicker(library:library,compact:sidebar && !library.showingLooks)
+                                    .frame(width:sidebar && !library.showingLooks ? 48 : 112,height:24)
+                                    .help("Save or restore versions")
+                                Picker("Zoom", selection:Binding(get:{ position.zoom },set:{ position = CanvasPosition(zoom:$0) })) {
                                     Text("Fit").tag(0.0)
                                     Text("Fill").tag(-1.0)
                                     Text("100%").tag(1.0)
                                     Text("200%").tag(2.0)
-                                }.pickerStyle(.segmented).labelsHidden().frame(width:204)
-                            }.padding(.horizontal,17).frame(height:46)
-                            FrameView(image:library.draft ?? image,before:library.before,split:$library.split,zoom:$zoom).id(item.id).background(Color(white:0.035))
+                                    if ![0.0,-1.0,1.0,2.0].contains(position.zoom) {
+                                        Text(String(format:"%.0f%%",position.zoom*100)).tag(position.zoom)
+                                    }
+                                }.pickerStyle(.segmented).labelsHidden().frame(width:200)
+                            }.padding(.horizontal,12).frame(height:46)
+                            .onChange(of:item.id) { _,_ in position = CanvasPosition() }
+                            FrameView(image:peek ?? library.draft ?? image,before:library.before,split:$library.split,position:$position).id(item.id).background(Color(white:0.035))
                             HStack {
                                 Text("\(Int(image.size.width)) × \(Int(image.size.height)) px")
                                 if let integration = item.integration { Text("·   " + integration) }
                                 Spacer()
-                                if library.previewing {
+                                if peek != nil { Text("Preview only  ·  Click to apply") }
+                                else if library.previewing {
                                     ProgressView().controlSize(.small)
                                     Text(library.draft == nil ? "Updating preview…" : "Rendering full detail…")
                                     Button("Cancel") { library.stopPreview() }
                                 } else if library.busy { ProgressView().controlSize(.small); Text("Working…") }
                                 else if library.before != nil { Text("Drag the divider  ·  B to exit  ·  Exports use After") }
-                                else { Text(zoom == 0 ? "Double-click to zoom" : "Drag to pan") }
+                                else { Text(position.zoom == 0 ? "Pinch or double-click to zoom" : "Drag or scroll to pan") }
                             }.font(.caption).foregroundStyle(secondary).padding(.horizontal,16).frame(height:32)
                         }.background(Color(white:0.095))
                         Divider()
@@ -417,5 +384,58 @@ struct Workspace: View {
                     }).accessibilityLabel(name)
             }
         }
+    }
+}
+
+// Keep a stable AppKit responder while a restore changes the editor's controls.
+// Populate on open so updates during keyboard navigation never replace its menu.
+struct VersionPicker: NSViewRepresentable {
+    let library: Library
+    let compact: Bool
+
+    final class PickerButton: NSPopUpButton, NSMenuDelegate {
+        weak var library: Library?
+
+        func menuNeedsUpdate(_ menu: NSMenu) {
+            guard let library, let item = library.current else { return }
+            while menu.numberOfItems > 1 { menu.removeItem(at:1) }
+            menu.autoenablesItems = false
+            let save = menu.addItem(withTitle:"Save Version…",action:#selector(saveVersion),keyEquivalent:"")
+            save.target = self
+            save.isEnabled = library.canExport
+            guard let versions = item.history.versions, !versions.isEmpty else { return }
+            menu.addItem(.separator())
+            for version in versions {
+                let entry = menu.addItem(withTitle:version.name,action:#selector(restore(_:)),keyEquivalent:"")
+                entry.target = self
+                entry.representedObject = version.id
+                entry.state = version.settings == item.values ? .on : .off
+            }
+        }
+
+        @objc private func saveVersion() {
+            window?.makeFirstResponder(nil)
+            library?.nameVersion()
+        }
+        @objc private func restore(_ sender:NSMenuItem) {
+            guard let id = sender.representedObject as? UUID else { return }
+            window?.makeFirstResponder(nil)
+            library?.restoreVersion(id)
+        }
+    }
+
+    func makeNSView(context:Context) -> PickerButton {
+        let button = PickerButton(frame:.zero,pullsDown:true)
+        button.addItem(withTitle:"Versions")
+        button.item(at:0)?.image = NSImage(systemSymbolName:"clock.arrow.circlepath", accessibilityDescription:nil)
+        button.setAccessibilityLabel("Versions")
+        button.menu?.delegate = button
+        return button
+    }
+
+    func updateNSView(_ button:PickerButton,context:Context) {
+        button.library = library
+        button.item(at:0)?.title = compact ? "" : "Versions"
+        button.isEnabled = !library.busy
     }
 }

@@ -116,7 +116,7 @@ child.waitUntilExit()
 precondition(child.terminationReason == .uncaughtSignal)
 restored.edit(session.initial)
 restored.openLooks()
-wait { restored.thumbnails.count == 3 }
+wait { restored.thumbnails.count == Look.allCases.count }
 let natural = Look.natural.settings(session)
 restored.edit(natural)
 wait { restored.canFrame }
@@ -341,3 +341,67 @@ precondition(nextExport.lastPathComponent == "M-31-edit-2.jpg")
 let precise = try policy.suggested(in:root,name:"M/31",jpeg:false)
 precondition(precise.lastPathComponent == "M-31-edit.tif")
 print("Precision edits, crop retention and export destination checks passed")
+
+// Positions are in points, but 100% means one physical pixel per source pixel.
+let photoSize = CGSize(width:2000,height:1200)
+let viewport = CGSize(width:500,height:300)
+var camera = CanvasPosition()
+camera.magnify(2,at:CGPoint(x:350,y:100),image:photoSize,viewport:viewport,scale:2)
+precondition(camera.zoom == 1 && camera.offset == CGSize(width:-100,height:50))
+camera.magnify(0.5,at:CGPoint(x:350,y:100),image:photoSize,viewport:viewport,scale:2)
+precondition(camera.zoom == 0.5 && camera.offset == .zero)
+precondition(CanvasPosition.bounded(CGSize(width:999,height:-999),image:photoSize,viewport:viewport,ratio:0.5) == CGSize(width:250,height:-150))
+camera.magnify(100,at:.zero,image:photoSize,viewport:viewport,scale:2)
+precondition(camera.zoom == 8)
+let versions = Library()
+versions.current = cropped
+versions.display()
+versions.refresh()
+wait { versions.canFrame }
+precondition(versions.saveVersion("  Portrait  "))
+precondition(!versions.saveVersion("portrait"))
+versions.error = nil
+let saved = versions.current!.history.versions!.first!
+precondition(saved.name == "Portrait")
+versions.edit(cropped.initial)
+wait { versions.canFrame }
+let reopened = try Session(work)
+precondition(reopened.history.versions?.first?.id == saved.id)
+versions.current = reopened
+versions.restoreVersion(saved.id)
+wait { versions.canFrame }
+precondition(versions.current?.values == cropped.values && versions.shown?.size == framing.box.size)
+versions.step(-1)
+precondition(versions.current?.values == cropped.initial)
+versions.step(1)
+wait { versions.canFrame }
+versions.openLooks()
+wait { versions.thumbnails.count == Look.allCases.count }
+for look in Look.allCases {
+    precondition(look.settings(cropped)["cropX"] == 32)
+    precondition(versions.thumbnails[look]?.size == framing.box.size)
+}
+versions.applyLook(.vivid)
+wait { versions.canFrame }
+precondition(versions.current?.values == Look.vivid.settings(cropped))
+versions.closeLooks()
+var many = versions.current!.history
+for i in 0..<110 { many.record(["mid": Double(i)]) }
+precondition(many.versions?.first?.settings == cropped.values)
+let unchanged = try Data(contentsOf:work.appendingPathComponent("final.tif"))
+precondition(unchanged == original)
+print("Canvas, presets and saved versions passed")
+
+// A version change must not replace the focused control as SwiftUI redraws.
+let versionButton = VersionPicker.PickerButton(frame:.zero,pullsDown:true)
+versionButton.addItem(withTitle:"Versions")
+versionButton.library = versions
+let versionMenu = versionButton.menu!
+versionButton.menuNeedsUpdate(versionMenu)
+versionButton.menuNeedsUpdate(versionMenu)
+precondition(versionMenu.items.last?.representedObject as? UUID == saved.id)
+precondition(versionMenu.numberOfItems == 4)
+versionMenu.performActionForItem(at:3)
+wait { versions.canFrame }
+precondition(versions.current?.values == saved.settings)
+print("Version menu passed")

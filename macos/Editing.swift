@@ -38,6 +38,7 @@ final class OperationHandle {
 struct History: Codable {
     var entries: [Settings]
     var index = 0
+    var versions: [SavedVersion]?
     var values: Settings { entries[index] }
     var canUndo: Bool { index > 0 }
     var canRedo: Bool { index + 1 < entries.count }
@@ -73,6 +74,7 @@ struct History: Codable {
             return History(entries:[initial])
         }
         restored.entries = restored.entries.map { initial.merging($0) { _, value in value } }
+        restored.versions = restored.versions?.filter { $0.settings.keys == initial.keys }
         return restored
     }
 
@@ -114,6 +116,7 @@ extension Library {
     }
 
     func refresh() {
+        hoveringLook = nil
         guard let item = current else { return }
         before = nil
         if item.values == item.initial {
@@ -212,5 +215,58 @@ extension Library {
         guard var settings = current?.values, settings[key] != nil, value.isFinite else { return }
         settings[key] = min(range.upperBound,max(range.lowerBound,(value * 100).rounded() / 100))
         edit(settings)
+    }
+}
+
+// A version is independent of the bounded undo list. It lives in the same
+// atomic file, scoped to the source TIFF, project URL and initial settings.
+struct SavedVersion: Codable, Identifiable {
+    let id: UUID
+    let name: String
+    let settings: Settings
+}
+
+extension Library {
+    @discardableResult func saveVersion(_ text: String) -> Bool {
+        guard canExport, let item = current else { return false }
+        let name = text.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !name.isEmpty, name.count <= 80 else {
+            error = "Give the version a name between 1 and 80 characters."
+            return false
+        }
+        var history = item.history
+        var versions = history.versions ?? []
+        guard !versions.contains(where:{ $0.name.localizedCaseInsensitiveCompare(name) == .orderedSame }) else {
+            error = "That name is already in use. Choose a different version name."
+            return false
+        }
+        versions.insert(SavedVersion(id:UUID(),name:name,settings:item.values),at:0)
+        history.versions = versions
+        do { try history.save(item.historyFile) }
+        catch { self.error = "Could not save this version. " + error.localizedDescription; return false }
+        current?.history = history
+        return true
+    }
+
+    func nameVersion() {
+        guard canExport, let item = current else { return }
+        let alert = NSAlert()
+        alert.messageText = "Save a version of " + item.title
+        alert.informativeText = "Save these adjustments and crop. You can keep editing and return to this version later."
+        let field = NSTextField(frame:NSRect(x:0,y:0,width:280,height:24))
+        field.stringValue = "Version " + String((item.history.versions?.count ?? 0) + 1)
+        alert.accessoryView = field
+        alert.addButton(withTitle:"Save Version")
+        alert.addButton(withTitle:"Cancel")
+        alert.window.initialFirstResponder = field
+        field.selectText(nil)
+        if alert.runModal() == .alertFirstButtonReturn { saveVersion(field.stringValue) }
+    }
+
+    func restoreVersion(_ id: UUID) {
+        guard let version = current?.history.versions?.first(where:{ $0.id == id }),
+              !busy, !dragging, cropImage == nil, job == nil, setup == nil else { return }
+        if showingLooks { closeLooks() }
+        edit(version.settings)
     }
 }

@@ -5,7 +5,17 @@ let noCrop: Settings = ["cropX":0, "cropY":0, "cropW":0, "cropH":0]
 let newKeys = Set(noCrop.keys).union(["yb","sharpen_radius","core_white"])
 
 enum Look: String, CaseIterable {
-    case natural = "Natural", balanced = "Balanced", dramatic = "Dramatic"
+    case natural = "Natural", balanced = "Balanced", dramatic = "Dramatic", soft = "Soft glow", vivid = "Vivid"
+
+    var caption: String {
+        switch self {
+        case .natural: return "Quiet colour and light"
+        case .balanced: return "Recommended starting point"
+        case .dramatic: return "Brighter, stronger colour"
+        case .soft: return "Gentle highlights"
+        case .vivid: return "Richer colour"
+        }
+    }
 
     func settings(_ item: Session) -> Settings {
         var values = item.initial
@@ -18,6 +28,13 @@ enum Look: String, CaseIterable {
             values["sat"] = min(3, values["sat",default:1] * (bold ? 1.25 : 0.8))
             values["mid"] = min(0.95,max(0.05,values["mid",default:0.5] + (bold ? -0.04 : 0.03)))
         }
+        if self == .soft {
+            values["hdr"] = min(1,values["hdr",default:0] + 0.25)
+            values["sat"] = min(3,values["sat",default:1] * 0.92)
+            if let detail = values["sharpen"] { values["sharpen"] = detail * 0.5 }
+        } else if self == .vivid {
+            values["sat"] = min(3,values["sat",default:1] * 1.35)
+        }
         for key in noCrop.keys { values[key] = item.values[key] }
         return values
     }
@@ -29,7 +46,15 @@ extension Library {
         return !busy && !previewing && item.values == (item.rendered ?? item.initial)
     }
 
+    func applyLook(_ look: Look) {
+        guard let item = current, !busy, cropImage == nil else { return }
+        hoveringLook = nil
+        before = nil
+        edit(look.settings(item))
+    }
+
     func closeLooks() {
+        hoveringLook = nil
         lookHandle?.cancel()
         lookHandle = nil
         thumbnailFailed = []
@@ -46,21 +71,33 @@ extension Library {
         showingLooks = true
         projects.looks = true
         persistProjects()
+        buildLookPreviews(item)
+    }
+
+    func buildLookPreviews(_ item: Session) {
+        lookHandle?.cancel()
+        hoveringLook = nil
+        thumbnails = [:]
+        thumbnailFailed = []
         let handle = OperationHandle()
         lookHandle = handle
         let work = item.id, original = item.original, initial = item.initial
         for look in Look.allCases {
-            let values = look.settings(item).merging(noCrop) { _, v in v }
+            let values = look.settings(item)
             thumbnailQueue.async { [weak self] in
                 guard !handle.cancelled else { return }
                 let data = values == initial ? original : try? Engine.render(work, edits:values, handle:handle)
                 let options = [kCGImageSourceCreateThumbnailFromImageAlways:true,
-                               kCGImageSourceThumbnailMaxPixelSize:420] as CFDictionary
+                               kCGImageSourceThumbnailMaxPixelSize:900] as CFDictionary
                 let thumb = data.flatMap { CGImageSourceCreateWithData($0 as CFData,nil) }
                     .flatMap { CGImageSourceCreateThumbnailAtIndex($0,0,options) }
                 DispatchQueue.main.async {
                     guard let self, self.lookHandle === handle else { return }
-                    if let thumb { self.thumbnails[look] = NSImage(cgImage:thumb,size:.zero) }
+                    if let thumb {
+                        let crop = CGSize(width:values["cropW"] ?? 0,height:values["cropH"] ?? 0)
+                        let size = crop.width > 0 ? crop : item.image.size
+                        self.thumbnails[look] = NSImage(cgImage:thumb,size:size)
+                    }
                     else { self.thumbnailFailed.insert(look) }
                 }
             }
@@ -113,13 +150,12 @@ struct ResultPanel: View {
                 Text("Original exposures are unchanged.").font(.callout).foregroundStyle(.secondary)
                 Divider()
                 Text("Choose a look").font(.headline)
+                Text("Hover to preview. Click to apply. Your crop stays in place.").font(.callout).foregroundStyle(.secondary)
                 ForEach(Look.allCases,id:\.self) { look in
                     let values = look.settings(item)
                     let selected = item.values == values
                     Button {
-                        library.before = nil
-                        library.display()
-                        library.edit(values)
+                        library.applyLook(look)
                     } label: {
                         HStack(spacing:12) {
                             Group {
@@ -128,16 +164,21 @@ struct ResultPanel: View {
                                 } else if library.thumbnailFailed.contains(look) {
                                     Image(systemName:"photo")
                                 } else { ProgressView().controlSize(.small) }
-                            }.frame(width:90,height:76).clipped().cornerRadius(6)
+                            }.frame(width:128,height:102).clipped().cornerRadius(6)
                             VStack(alignment:.leading) {
                                 Text(look.rawValue).fontWeight(.semibold)
-                                if look == .balanced { Text("Recommended").font(.caption).foregroundStyle(.secondary) }
+                                Text(look.caption).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
                             }
                             Spacer()
                             if selected { Image(systemName:"checkmark.circle.fill").foregroundStyle(.blue) }
                         }.padding(6).background(Color.blue.opacity(selected ? 0.17 : 0.0), in:RoundedRectangle(cornerRadius:9))
                             .contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(library.busy)
+                    .onHover { inside in
+                        if inside && library.canFrame && library.before == nil && !selected {
+                            library.hoveringLook = look
+                        } else if library.hoveringLook == look { library.hoveringLook = nil }
+                    }
                 }
                 if !library.previewing && item.values != (item.rendered ?? item.initial) {
                     Button("Resume preview") { library.refresh() }.disabled(library.busy)
@@ -153,7 +194,11 @@ struct ResultPanel: View {
                     Button("Continue editing") { library.closeLooks() }
                 }
             }.padding(20)
-        }.frame(width:330)
+        }.frame(width:344)
+        .onChange(of:item.values.filter { noCrop[$0.key] != nil }) { _,_ in
+            library.buildLookPreviews(item)
+        }
+        .onDisappear { library.hoveringLook = nil }
     }
 }
 

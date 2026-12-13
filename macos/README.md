@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 3
+## Local Alpha 4
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 3. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 4. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -49,7 +49,7 @@ The first colour calibration for a field can take longer while Darkroom download
 2. Review the camera, frame count and suggested look. The count excludes repeated links to one file and exact copies of Seestar lights identified by their FITS creator card. Matching filenames alone never exclude a light. Quality flags are advisory. The stacker decides which frames to use. Common catalogue names select a starting look. For an unknown subject the LP filter suggests Nebula and other filters suggest Galaxy. Use Cluster for a star field.
 3. Darkroom checks for a `darklibrary` inside the exposure folder, its parent and its grandparent, plus the last successful library on this Mac. It selects the closest temperature among compatible darks. A manually chosen folder takes precedence. Choose another library or skip dark calibration if needed. Check the temperature warning when the closest match differs by more than 5 °C. Star separation is optional and requires an already installed, runnable [StarNet](../docs/install.md#starnet). Without it the app keeps stars in the image.
 4. Choose **Process**. The default destination is a new project under Pictures/Darkroom. You can choose a different parent outside the raw and calibration folders. Allow disk space for intermediates and network access for missing models, colour calibration data and Gaia catalogue queries. Processing runs locally. The app shows the current step and elapsed time since you chose Process or Resume. The percentage tracks the current operation (exposures checked, rows combined or noise reduction tiles processed). It starts again for each operation. Steps without a measurable total show an activity bar. Use **Cancel** during inspection or **Stop and save progress** during processing. Escape also stops the current operation.
-5. When processing finishes, check how many frames made it into the image and the total exposure time. Compare **Natural**, **Balanced** and **Dramatic** with previews made from your own image. Selecting a look replaces finish adjustments and keeps your crop. **Continue editing** opens the sliders. **Looks** returns to the choices.
+5. When processing finishes, check how many frames made it into the image and the total exposure time. Choose **Looks** (⌘K) to see **Natural**, **Balanced**, **Dramatic**, **Soft glow** and **Vivid**. Hover over a card to preview your photo at reduced resolution. Click to apply or press ⌘1 through ⌘5. The full render runs after selection. Selecting a look replaces finish adjustments and keeps your crop. **Continue editing** opens the sliders. **Looks** returns to the choices.
 6. Choose **Crop** to adjust the frame. Pick an aspect ratio, move the size slider and drag the grid into position. **Reset** restores the full processed frame. **Apply crop** records one undoable edit. Reopen Crop to move or expand it.
 7. Choose **File → Export JPEG for Sharing** (⌘E) or **Export 16-bit TIFF** (⇧⌘E). The toolbar offers both formats. The save panel starts in **Pictures → Darkroom Exports** and adds a number if the suggested name is taken. If that folder is unavailable, choose another destination outside your raw data and projects. Darkroom refuses to overwrite files. Finder reveals the exported file. JPEGs are rebuilt from pixels. Keep TIFFs, FITS, logs and project settings private.
 
@@ -80,12 +80,20 @@ Recovery is available for jobs started by this version of the app once initializ
 ## One editing session
 
 1. Open a folder containing `final.tif`, `darkroom.toml`, `stretched.tif` and, unless stars are kept, `starless.tif`. The saved TIFF is the comparison baseline. On first open the controls start from the current configuration, so earlier command-line overrides may give a different result. Reopening restores the last edit and its history.
-2. Choose **Fit** to see the whole frame, **Fill** to use the available canvas or **100%** to check detail after rendering. Fill changes only the view. Drag to pan and double-click to toggle zoom. The RGB graph samples a small display copy on a logarithmic scale. Use the original data to measure clipping.
+2. Choose **Fit** to see the whole frame, **Fill** to use the available canvas or **100%** to check detail after rendering. Fill changes only the view. Pinch, turn the mouse wheel or hold Option while scrolling to zoom around the pointer. Drag or scroll with two fingers to pan. Double-click to switch between Fit and 100%. Use ⌘= and ⌘− to zoom from the centre, ⌘0 to fit and ⌃⌘F for full screen. The RGB graph samples a small display copy on a logarithmic scale. Use the original data to measure clipping.
 3. Try Colour noise reduction at 0.60. In Basic mode, moving Brightness right brightens the midtones. Advanced shows the corresponding Rust midtone value, equal to one minus Brightness. After a 180 ms pause the app renders the full-resolution finish in the background. **Cancel** stops the preview and keeps the settings. **Resume preview** (⌘Return) retries it. After an edit finishes rendering, choose **Compare** (B). Drag the divider across the photo. Before shows the project's original processed TIFF with the same crop as After. Both sides pan and zoom together. Press B again to exit. Export always saves the edited result, even if the divider is all the way to the right.
 4. Use **Undo** (⌘Z) or **Redo** (⇧⌘Z). Each slider drag is one step. The arrow beside a changed control resets that control. **Reset** restores the original adjustments while keeping the current crop. Both actions can be undone.
 5. Export the displayed result to a new name. Previews leave the imported recipe, original TIFF and stage records untouched.
 
 The Mac stores up to 100 undo steps per project in Application Support under `Darkroom/History/v1`. History holds numeric settings and the current position. The lookup uses the resolved project path, original TIFF bytes and initial control values. Moving the project, replacing the image or changing the initial values can start a separate history. The history stays on this Mac.
+
+### Save different versions
+
+Choose **Versions → Save Version** (⌘S) and give the current edit a unique name. When the sidebar is visible, Versions appears as a clock icon above the photograph. Try another preset or crop, then choose the saved name to restore it. **⇧⌘R** restores the most recently saved version. Undo returns to the edit you had before restoring.
+
+A version stores adjustments and crop coordinates in the local edit history. It survives the undo limit and uses the project's intermediate files to render again. It does not include a copy of the photograph. Keep the project in place, and export a TIFF for an independent copy. Earlier alpha builds can discard saved versions if used to edit the same project.
+
+### Fine adjustments
 
 The editor opens with the project sidebar hidden. Use ⌥⌘S to toggle it. Expand **Histogram** to inspect the last full render. Use the − and + buttons to change a value by 0.01, or ⌘[ and ⌘] to darken and brighten. The number beside Adjustments counts changed processing settings, excluding the crop.
 

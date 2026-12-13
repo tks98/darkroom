@@ -22,13 +22,24 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
               !library.busy, !library.opening, !library.dragging, library.cropImage == nil,
               NSApp.modalWindow == nil else { return false }
         switch item.action {
-        case #selector(jpeg), #selector(tiff): return library.canExport
+        case #selector(restoreLatest): return library.current?.history.versions?.isEmpty == false
+        case #selector(saveVersion), #selector(jpeg), #selector(tiff): return library.canExport
         case #selector(undoEdit): return library.current?.history.canUndo == true
         case #selector(redoEdit): return library.current?.history.canRedo == true
         case #selector(reset): return library.current?.adjustmentCount != 0
         default: return true
         }
     }
+    @objc func saveVersion() { library.nameVersion() }
+    @objc func restoreLatest() {
+        if let id = library.current?.history.versions?.first?.id { library.restoreVersion(id) }
+    }
+    @objc func looks() { library.showingLooks ? library.closeLooks() : library.openLooks() }
+    @objc func preset(_ sender:NSMenuItem) { library.applyLook(Look.allCases[sender.tag]) }
+    @objc func zoomIn() { NotificationCenter.default.post(name:.canvasZoom,object:1.25) }
+    @objc func zoomOut() { NotificationCenter.default.post(name:.canvasZoom,object:0.8) }
+    @objc func fit() { NotificationCenter.default.post(name:.canvasZoom,object:0.0) }
+    @objc func fullScreen() { NSApp.keyWindow?.toggleFullScreen(nil) }
     @objc func jpeg() { library.export(jpeg:true) }
     @objc func tiff() { library.export(jpeg:false) }
     @objc func undoEdit() { library.step(-1) }
@@ -55,6 +66,8 @@ final class WorkspaceCommands: NSObject, NSMenuItemValidation {
 }
 let commands = WorkspaceCommands()
 commands.add("File", [
+    ("Save Version…",#selector(WorkspaceCommands.saveVersion),"s",false),
+    ("Restore Latest Version",#selector(WorkspaceCommands.restoreLatest),"r",true),
     ("Export JPEG for Sharing…",#selector(WorkspaceCommands.jpeg),"e",false),
     ("Export 16-bit TIFF…",#selector(WorkspaceCommands.tiff),"e",true)
 ])
@@ -65,6 +78,23 @@ commands.add("Edit", [
     ("Increase Brightness",#selector(WorkspaceCommands.brighter),"]",false),
     ("Reset Adjustments",#selector(WorkspaceCommands.reset),"",false)
 ])
+
+commands.add("View", [
+    ("Zoom In",#selector(WorkspaceCommands.zoomIn),"=",false),
+    ("Zoom Out",#selector(WorkspaceCommands.zoomOut),"-",false),
+    ("Fit Image",#selector(WorkspaceCommands.fit),"0",false),
+    ("Toggle Full Screen",#selector(WorkspaceCommands.fullScreen),"f",false)
+])
+menu.items.last?.submenu?.items.last?.keyEquivalentModifierMask = [.command,.control]
+commands.add("Looks", [("Show or Hide Presets",#selector(WorkspaceCommands.looks),"k",false)])
+if let presets = menu.items.last?.submenu {
+    presets.addItem(.separator())
+    for (i,look) in Look.allCases.enumerated() {
+        let entry = presets.addItem(withTitle:look.rawValue,action:#selector(WorkspaceCommands.preset(_:)),keyEquivalent:String(i+1))
+        entry.tag = i
+        entry.target = commands
+    }
+}
 
 let paths = CommandLine.arguments.dropFirst().filter { !$0.hasPrefix("-") }
 let pictures = FileManager.default.urls(for:.picturesDirectory,in:.userDomainMask)[0]

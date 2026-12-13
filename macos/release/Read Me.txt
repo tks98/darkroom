@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 3
+Darkroom for Mac · Alpha 4
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -17,7 +17,9 @@ Drop one Seestar S30 or S30 Pro exposure folder into the window. Check the
 frame count, suggested look and calibration. Choose Process. Check elapsed
 time and the frame, row and tile counts. Try a look, crop the image, press
 B to compare and choose Edit. Use the minus and plus buttons to fine-tune
-a value. Reset keeps your crop. Press Command-E to export a JPEG to
+a value. Reset keeps your crop. Pinch to zoom and drag to pan.
+Save a named version with Command-S. Try a different look with Command-K,
+then restore your saved edit from Versions. Press Command-E to export to
 Pictures → Darkroom Exports. Reopen Darkroom to check that your work resumes.
 
 If something goes wrong, note your Mac model, macOS version, stage and
