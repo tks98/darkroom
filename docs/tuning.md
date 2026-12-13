@@ -28,6 +28,20 @@ darkroom finish  --work m31 --out ghs_final
 
 When you decide, put the settings in `[stretch]` in `darkroom.toml`. If you do not, the next `run` uses the settings in the file again. [Configuration](configuration.md#stretch) has the settings and what they did on M31.
 
+## Highlight protection and colour noise reduction
+
+Both controls range from 0 to 1 and start at 0. Check the same area at 100% after each change.
+
+**If a bright centre looks flat**, check `stretched.tif` first. If the centre already looks white there, add `highlights = 0.55` to the existing `[stretch]` section of `darkroom.toml` and run `darkroom run --work WORK`. This also updates star separation when enabled. Lower the value if the bright gas or stars look too dim. If the stretch still shows structure and only the finished image clips, try `[finish] hdr` first. Detail lost in every exposure needs shorter exposures.
+
+**If you see coloured speckles**, try a separate export:
+
+```sh
+darkroom finish --work WORK --chroma 0.6 --out colour_trial
+```
+
+Compare `colour_trial.tif` with `final.tif` around faint dust and small stars. Brightness grain remains. Try 0.95 if the speckles persist, or back off if fine colour boundaries soften. Save the chosen value as `chroma` under `[finish]`. The [gallery](gallery.md) shows both controls on M42 and colour smoothing alone on M31, M81 and M110.
+
 ## How far is too far
 
 The tables below give each setting, its effect, and what too far looked like. Most of the examples come from M31.
