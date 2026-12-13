@@ -177,6 +177,8 @@ pub(crate) enum Cmd {
         sky_strength: Option<f64>,
         #[arg(long)]
         stride: Option<i64>,
+        #[arg(long, value_parser = ["graxpert", "darkroom-v3"])]
+        denoise_model: Option<String>,
         #[arg(long)]
         cpu: bool,
     },
@@ -326,6 +328,8 @@ pub(crate) enum Cmd {
         sky_strength: Option<f64>,
         #[arg(long)]
         denoise_stride: Option<i64>,
+        #[arg(long, value_parser = ["graxpert", "darkroom-v3"])]
+        denoise_model: Option<String>,
         #[arg(long)]
         crop: Option<String>,
         #[arg(long)]
@@ -631,10 +635,11 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
             run_single_stage(&work, "color", &s, None, true, || run_stage_color(&work, &s))
         }
-        Cmd::Denoise { work, config, strength, sky_strength, stride, cpu } => {
+        Cmd::Denoise { work, config, strength, sky_strength, stride, cpu, denoise_model } => {
             let mut ov = HashMap::new();
             if let Some(v) = strength { ov.insert(("denoise".into(), "strength".into()), Val::Float(v)); }
             if let Some(v) = sky_strength { ov.insert(("denoise".into(), "sky_strength".into()), Val::Float(v)); }
+            if let Some(name) = denoise_model { ov.insert(("denoise".into(), "model".into()), Val::Str(name)); }
             if let Some(v) = stride { ov.insert(("denoise".into(), "stride".into()), Val::Int(v)); }
             if cpu { ov.insert(("denoise".into(), "cpu".into()), Val::Bool(true)); }
             let s = config::resolve(&work, config.as_deref(), &ov, true)?;
@@ -711,11 +716,12 @@ fn dispatch(cmd: Cmd) -> Result<()> {
         }
         Cmd::Run {
             work, config, subs, dark, dark_library, no_dark, bias, flats, from, to, force,
-            starnet_dir, cpu, drizzle, pixfrac, sky_strength, denoise_stride, crop, crop_center, crop_scale, palette, stars,
+            starnet_dir, cpu, drizzle, pixfrac, sky_strength, denoise_stride, denoise_model, crop, crop_center, crop_scale, palette, stars,
         } => {
             let mut ov = HashMap::new();
             if let Some(d) = drizzle { ov.insert(("stack".into(), "drizzle".into()), Val::Int(d)); }
             if let Some(pf) = pixfrac { ov.insert(("stack".into(), "pixfrac".into()), Val::Float(pf)); }
+            if let Some(name) = denoise_model { ov.insert(("denoise".into(), "model".into()), Val::Str(name)); }
             if let Some(ds) = denoise_stride { ov.insert(("denoise".into(), "stride".into()), Val::Int(ds)); }
             if let Some(p) = palette { ov.insert(("finish".into(), "palette".into()), Val::Str(p)); }
             if let Some(p) = subs { ov.insert(("target".into(), "subs".into()), Val::Str(p.display().to_string())); }

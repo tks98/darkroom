@@ -573,6 +573,7 @@ pub fn run_stage_denoise(work: &Path, s: &Settings, reuse_prediction: bool) -> R
         s.get_bool("denoise", "cpu"),
         sky,
         reuse_prediction,
+        s.get_str("denoise", "model") == Some(crate::denoise_ml::NAME),
         |m| slog.log(m),
     )?;
     let mut outs = vec![dst];
@@ -866,7 +867,9 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
             let dstride = s.get_i64("denoise", "stride");
             // Recorded unless it is 128, the only stride before 10 December 2026. Work folders
             // denoised then have no `stride` key, so they rerun denoise once at the new default.
-            if dstride != 128 {
+            if s.get_str("denoise", "model") == Some(crate::denoise_ml::NAME) {
+                m.insert("engine".into(), serde_json::json!(crate::denoise_ml::NAME));
+            } else if dstride != 128 {
                 m.insert("stride".into(), serde_json::json!(dstride));
             }
             m.insert("cpu".into(), serde_json::json!(s.get_bool("denoise", "cpu")));
@@ -973,6 +976,7 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
     };
     let model = match stage {
         "bge" => crate::models::BGE_SHA256,
+        "denoise" if s.get_str("denoise", "model") == Some(crate::denoise_ml::NAME) => crate::denoise_ml::SHA,
         "denoise" => crate::models::DENOISE_SHA256,
         "deconv" => crate::models::DECONV_SHA256,
         _ => return params,

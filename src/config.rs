@@ -339,6 +339,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "color", key: "whiteref", typ: Str, default: Val::Str("Average Spiral Galaxy".into()), doc: "SPCC white reference" },
         SchemaEntry { section: "color", key: "narrowband", typ: Str, default: Val::Str("none".into()), doc: "\"none\", or SPCC narrowband mode for a dual-band filter: \"R_nm/bw,G_nm/bw,B_nm/bw\" (e.g. \"656.28/12,500.7/12,500.7/12\")" },
         // [denoise]
+        SchemaEntry { section: "denoise", key: "model", typ: Str, default: Val::Str("graxpert".into()), doc: "graxpert or darkroom-v3 (experimental, requires the verified model)" },
         SchemaEntry { section: "denoise", key: "strength", typ: Float, default: Val::Float(0.6), doc: "denoise strength 0..1" },
         SchemaEntry { section: "denoise", key: "sky_strength", typ: Float, default: Val::Float(0.0), doc: "denoise strength 0..1 for the sky, blended in after the stretch (strength then sets the target); 0 = off" },
         SchemaEntry { section: "denoise", key: "stride", typ: Int, default: Val::Int(192), doc: "step between denoise tiles in pixels, 64 to 224; 128 keeps the centre of each tile as GraXpert does, other values blend overlapping tiles (192: about half the time of 128)" },
@@ -775,6 +776,9 @@ fn check_values(values: &mut HashMap<(String, String), Val>) -> Result<()> {
         return Err(StageError::new(format!(
             "[finish] stars should be \"reduce\" or \"keep\", got {stars:?}"
         )));
+    }
+    if !matches!(get(values, "denoise", "model").as_str(), Some("graxpert" | "darkroom-v3")) {
+        return Err(StageError::new("[denoise] model must be graxpert or darkroom-v3"));
     }
     let palette = get(values, "finish", "palette").as_str().unwrap().to_string();
     if !matches!(palette.as_str(), "rgb" | "hoo" | "foraxx") {

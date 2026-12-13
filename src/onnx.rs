@@ -472,11 +472,11 @@ const DN_PREDICTION_DIGEST_LEN: usize = 32;
 
 // One disposable cache entry per work directory. The key hashes the actual input pixels
 // so concurrent replacements of the source cannot associate a prediction with another image.
-fn denoise_prediction_key(img: &[f32], w: usize, h: usize, stride: usize, cpu: bool) -> [u8; 32] {
+fn denoise_prediction_key(img: &[f32], w: usize, h: usize, stride: usize, cpu: bool, native: bool) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();
     hash.update(DN_PREDICTION_MAGIC);
-    hash.update(crate::models::DENOISE_SHA256);
+    hash.update(if native { crate::denoise_ml::SHA } else { crate::models::DENOISE_SHA256 });
     hash.update(crate::pipeline::algorithm_version("denoise").to_le_bytes());
     hash.update(std::env::consts::OS);
     hash.update(std::env::consts::ARCH);
@@ -580,6 +580,7 @@ pub fn run_denoise<F: FnMut(&str)>(
     cpu: bool,
     sky: Option<(&Path, f64)>,
     reuse_prediction: bool,
+    native: bool,
     mut log: F,
 ) -> Result<()> {
     let dn_stride = stride.clamp(64, 224);
@@ -587,17 +588,20 @@ pub fn run_denoise<F: FnMut(&str)>(
     let w = img_fits.header.width;
     let h = img_fits.header.height;
     let img = img_fits.to_hwc()?;
-    if w.min(h) < dn_stride / 2 {
+    let minimum = if native { 256 } else { dn_stride / 2 };
+    if w.min(h) < minimum {
         return Err(StageError::new(format!(
             "{}: the image is {w}x{h}; denoise needs at least {} pixels on each side",
             src.display(),
-            dn_stride / 2
+            minimum
         )));
     }
 
-    let model = fetch_denoise_model(&mut log)?;
+    let native_weights = native.then(crate::denoise_ml::weights).transpose()?;
+    let model = if native { None } else { Some(fetch_denoise_model(&mut log)?) };
     let cache_path = dst.with_file_name(".denoise-prediction.bin");
-    let key = denoise_prediction_key(&img, w, h, dn_stride, cpu);
+    let dn_stride = if native { crate::denoise_ml::STEP } else { dn_stride };
+    let key = denoise_prediction_key(&img, w, h, dn_stride, cpu, native);
     let cache_cpu = cpu || !cfg!(any(target_os = "macos", target_os = "windows", feature = "cuda"));
     let cached = if reuse_prediction {
         read_denoise_prediction(&cache_path, &key, img.len())
@@ -611,10 +615,15 @@ pub fn run_denoise<F: FnMut(&str)>(
             (blend, backend, false)
         }
         None => {
-            let (blend, backend) = predict_denoise(&img, w, h, &model, dn_stride, cpu, &mut log)?;
+            let (blend, backend) = if let Some(data) = native_weights {
+                crate::denoise_ml::predict(&data, &img, w, h, cpu, &mut log)?
+            } else {
+                predict_denoise(&img, w, h, model.as_deref().unwrap(), dn_stride, cpu, &mut log)?
+            };
             (blend, backend, cache_cpu || backend != "CPU")
         }
     };
+    let label = if native { "Darkroom ML v3".to_string() } else { format!("GraXpert denoise {DENOISE_VERSION}") };
     let write_one = |out_path: &Path, k: f64| -> Result<()> {
         let kf = k as f32;
         let inv_k = 1.0 - kf;
@@ -634,7 +643,7 @@ pub fn run_denoise<F: FnMut(&str)>(
             &out,
             Some(&img_fits.header),
             &[format!(
-                "GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}"
+                "{label} strength {k} via ort {backend}"
             )],
         )
     };
@@ -1767,15 +1776,16 @@ mod tests {
         let path = crate::paths::temp_beside(&std::env::temp_dir().join("denoise-prediction"));
         let input = [0.0, 0.1, 0.2];
         let prediction = [0.01, 0.1, 0.19];
-        let key = denoise_prediction_key(&input, 1, 1, 192, false);
+        let key = denoise_prediction_key(&input, 1, 1, 192, false, false);
         write_denoise_prediction(&path, &key, &prediction, "CoreML").unwrap();
         assert_eq!(
             read_denoise_prediction(&path, &key, 3).unwrap(),
             (prediction.to_vec(), "CoreML")
         );
-        let other_stride = denoise_prediction_key(&input, 1, 1, 208, false);
+        assert_ne!(key, denoise_prediction_key(&input, 1, 1, 192, false, true));
+        let other_stride = denoise_prediction_key(&input, 1, 1, 208, false, false);
         assert!(read_denoise_prediction(&path, &other_stride, 3).is_none());
-        let other_input = denoise_prediction_key(&prediction, 1, 1, 192, false);
+        let other_input = denoise_prediction_key(&prediction, 1, 1, 192, false, false);
         assert!(read_denoise_prediction(&path, &other_input, 3).is_none());
         assert!(read_denoise_prediction(&path, &key, 2).is_none());
         std::fs::remove_file(path).unwrap();
@@ -1785,7 +1795,7 @@ mod tests {
     fn denoise_prediction_cache_rejects_corruption_and_legacy_files() {
         let path = crate::paths::temp_beside(&std::env::temp_dir().join("denoise-prediction"));
         let prediction = [0.01, 0.1, 0.19];
-        let key = denoise_prediction_key(&prediction, 1, 1, 193, true);
+        let key = denoise_prediction_key(&prediction, 1, 1, 193, true, false);
         write_denoise_prediction(&path, &key, &prediction, "CPU").unwrap();
         let saved = std::fs::read(&path).unwrap();
 

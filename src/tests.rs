@@ -904,6 +904,17 @@ fn test_stride_and_palette_validation() {
     assert_eq!(s.get_i64("denoise", "stride"), 192);
     assert_eq!(s.get_str("finish", "palette"), Some("foraxx"));
 
+    let before = crate::pipeline::stage_params("denoise", &s, None);
+    assert_eq!(before["model"], crate::models::DENOISE_SHA256);
+    assert!(before.get("engine").is_none());
+    ov.insert(("denoise".into(), "model".into()), Val::Str("darkroom-v3".into()));
+    let native = config::resolve(&dir, None, &ov, false).unwrap();
+    let record = crate::pipeline::stage_params("denoise", &native, None);
+    assert_eq!(record["model"], crate::denoise_ml::SHA);
+    assert!(record.get("stride").is_none());
+    ov.insert(("denoise".into(), "model".into()), Val::Str("unknown".into()));
+    assert!(config::resolve(&dir, None, &ov, false).is_err());
+
     let mut bad_stride = HashMap::new();
     bad_stride.insert(("denoise".into(), "stride".into()), Val::Int(240));
     assert!(config::resolve(&dir, None, &bad_stride, false).is_err());
