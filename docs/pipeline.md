@@ -110,6 +110,8 @@ With `[stretch] method = "ghs"`, a generalised hyperbolic stretch replaces the `
 
 With `[denoise] sky_strength` set, `denoise` also writes `denoised_sky.fits` at that strength. When `deconv` is on, it also writes `deconvolved_sky.fits`. This stage then measures the stretch curve on the normal version, applies that same curve to both, and blends them through a brightness mask. The target comes from the normal version and the sky from the stronger one. See [tuning](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength).
 
+Optional `[stretch] highlights` uses the peak channel from the linear input to keep bright regions distinct after saturation. It scales all three output channels together. With two denoise strengths it acts on both versions before the brightness mask is made.
+
 ### What to check after stretch
 
 - The sky should be dark grey, not black. The brightest core should not be pure white.
@@ -133,7 +135,7 @@ With stars removed, `finish` works on two layers:
 - The starless layer gets an optional HDR compression of its bright regions (`hdr`). Then it gets a black point (with an optional soft knee, `black_knee`), a midtone lift and saturation. `core` compresses its brightest part. Inside the target only, it then gets a yellow and blue contrast push and sharpening.
 - A gamma curve shrinks the star layer.
 
-`finish` combines the two layers with a screen blend, makes the sky neutral, and crops the result. When `blue_shift` and `core_white` are on, they then turn purple hues toward blue and remove colour from the brightest areas. `green`, when on, then takes out a green cast. [Configuration](configuration.md#finish) covers each setting with examples.
+`finish` combines the two layers with a screen blend, makes the sky neutral, and crops the result. When `blue_shift` and `core_white` are on, they then turn purple hues toward blue and remove colour from the brightest areas. `green`, when on, then takes out a green cast. Finally, optional `chroma` smooths colour differences across nearby pixels of similar brightness and colour while preserving display luma. It also works with `stars = "keep"`. [Configuration](configuration.md#finish) covers each setting with examples.
 
 darkroom measures the sky colour as the median of every pixel outside the target. An earlier version measured only the darker half of those pixels. That method is biased toward whichever colour channel is noisiest. On M13 it added a blue cast to a sky that was already neutral. See [history](history.md#phase-5-a-second-target).
 

@@ -178,6 +178,7 @@ Start at about 0.3 to 0.5, and compare 1:1 crops before and after. Dark rings ar
 | `asinh` | 25 | `asinh` stretch factor (`asinh` method only) |
 | `ghs_d` | 4 | `ghs` stretch strength, 0 to 10 |
 | `ghs_b` | 12 | `ghs` local intensity, -5 to 15. Higher values concentrate the stretch around `ghs_sp` |
+| `highlights` | 0 (off) | reserve headroom in bright regions using the linear input, from 0 to 1. Works with both stretch methods. Try 0.55 for a bright nebula core |
 | `ghs_hp` | 0.9 | `ghs` highlight protection, 0 to 1. Above this level the stretch is linear |
 | `ghs_sp` | `auto` | `ghs` symmetry point, 0 to `ghs_hp`, or `"auto"` for the sky level of the input |
 | `balance` | `"1,1,1"` | R,G,B multipliers on the linear image before the stretch, each 0.5 to 2 |
@@ -188,6 +189,8 @@ Start at about 0.3 to 0.5, and compare 1:1 crops before and after. Dark rings ar
 A low `asinh` factor gives a softer, flatter image with a brighter core. Higher values keep the core resolved and the star colours visible, but a value that is too high mottles the sky with colour noise. The galaxy and nebula looks use 25. The cluster look uses 100.
 
 `method = "ghs"` replaces the `asinh` step with a generalised hyperbolic stretch (parameters D, b, SP and HP). The autostretch and saturation after it are the same. With the earlier Python version, I tried GHS on the two-night M31 stack with SPCC colour (D 4, b 12, HP 0.9, SP at the sky level of 0.0023). The core did not saturate to white, and the dust lanes showed all the way to the centre.
+
+Use `darkroom stretch --work WORK --highlights 0.55` to preview highlight protection. It rolls off the brightest channel after saturation and scales all three channels together. The linear peak helps distinguish bright pixels that would otherwise map to the same white. Increasing the strength starts the roll-off earlier and can darken bright stars. It cannot recover detail missing from the input. With two denoise strengths, both stretches use the same rule before the mask is measured. To carry the change through star separation and finishing, set `highlights` in `[stretch]` and use `darkroom run --work WORK`.
 
 With `ghs_sp = "auto"`, darkroom measures the sky level of the linear input before it stretches. The sky level is the median of the mean of R, G and B (after `balance`), over the pixels that are not 0 in every channel. darkroom prints the value and writes it to `logs/stretch.log`.
 
@@ -229,6 +232,7 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `sharpen` | 0.8 | sharpening of the target |
 | `sharpen_radius` | 2.0 | sharpening radius in pixels |
 | `black` | 0.02 | black point |
+| `chroma` | 0 (off) | smooth colour differences while keeping display brightness fixed, from 0 to 1. Try 0.6, then inspect fine colour detail at full size |
 | `black_knee` | 0 (hard clip) | width of a soft knee at the black point. The knee moves values just below `black` toward 0 and does not cut them. Faint glow around the target then fades into the sky without a step. M81: 0.08 with `black = 0.10` |
 | `erode` | 0 | erosion passes on the star layer |
 | `neutral` | true | make the sky colour neutral |
@@ -236,7 +240,9 @@ A folder with `starnet2` in it is StarNet2 2.6. A folder with `starnet++` in it 
 | `crop_center` | the target | `"x,y"` centre for a shape crop |
 | `crop_scale` | 1.0 | fraction of the largest box of that shape |
 
-With `stars = "keep"`, only `mid`, `sat`, `black`, `black_knee`, `hdr`, `neutral`, `blue_shift`, `core_white`, `green` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
+Preview colour noise reduction with `darkroom finish --work WORK --chroma 0.6 --out colour_trial`. It runs after grading and cropping. Compare the trial with the same patch of the original at 100%. Raise the value for coloured speckles in faint regions, or lower it if fine colour boundaries soften. Brightness grain remains. To keep the change, set `chroma` in `[finish]`.
+
+With `stars = "keep"`, only `mid`, `sat`, `chroma`, `black`, `black_knee`, `hdr`, `neutral`, `blue_shift`, `core_white`, `green` and the crop settings apply, to the whole image. The others work on the star layer or inside the target and need StarNet.
 
 `gamma` and `erode` shrink the stars in different ways. See [tuning](tuning.md#shrinking-stars).
 
@@ -260,7 +266,7 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `method`: `asinh` or `ghs`
   - `ghs_d`: from 0 to 10
   - `ghs_b`: from -5 to 15
-  - `ghs_hp`: from 0 to 1
+  - `highlights` and `ghs_hp`: from 0 to 1
   - `ghs_sp`: `"auto"` or from 0 to `ghs_hp`
   - `balance`: three numbers from 0.5 to 2
 - Finish settings:
@@ -268,7 +274,7 @@ darkroom checks values when it reads the settings, before any stage runs:
   - `mid`: between 0 and 1
   - `black`: from 0 to below 1
   - `black_knee`: from 0 to 0.5
-  - `hdr` and `green`: from 0 to 1
+  - `chroma`, `hdr` and `green`: from 0 to 1
   - `sat`, `yb` and `sharpen`: at least 0
   - `core`, `star_strength`, `blue_shift` and `core_white`: from 0 to 1
   - `palette`: `rgb`, `hoo`, or `foraxx`

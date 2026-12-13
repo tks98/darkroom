@@ -332,3 +332,18 @@ The M31 and M42 reference stacks were byte-identical to the previous algorithm, 
 A few shifted subs can narrow the crop for a whole night. The optional [coverage framing](tuning.md#preview-the-crop-and-frame-selection) allows up to three partial frames while at least 95% of the selection covers the entire rectangle. Every selected exposure still contributes where it overlaps and passes rejection.
 
 On M42 the new mode kept all 703 selected subs and gained 11.67% in area. On M31 it kept 1,178 and gained 1.41%. In the area common to both framings M31 was pixel-identical. On M42 the wider field changed the global brightness scale by up to 0.0000195 on a 0–1 scale. See the [measurements](performance.md#framing-preview). The default remains `min`. Existing stacks need no rebuild unless the framing setting changes.
+
+### Optional highlight protection and colour noise reduction
+
+On M42 the Trapezium stars showed broken pink and cyan edges after recombination. In a 128 × 128 patch starting at (614, 1680) in the stretched TIFF, 8,229 pixels reached 65,535 in at least one channel. The denoised linear input had no full-scale pixels in that patch. Setting `[stretch] highlights = 0.55` brought the count to zero. After running star separation and finishing again, the jagged edges disappeared. Strength 1 also avoided clipping but dimmed more of the surrounding nebula. These settings do not restore the original colour ratios of already clipped input data.
+
+The optional `[finish] chroma` filter averages red minus green and blue minus green in a 9 × 9 neighbourhood. Differences in brightness and colour reduce the weight across edges. The correction keeps the weighted display luma fixed. In the four trial exports the largest luma change from this filter alone after 16-bit rounding was less than one code value.
+
+| Field | Chroma | Patch origin in final TIFF | Fine red–blue variation before → after |
+| --- | ---: | --- | ---: |
+| M31 | 0.60 | (330, 706) | 9.04 → 4.50 |
+| M81 | 0.95 | (650, 970) | 5.97 → 1.50 |
+| M110 | 0.95 | (895, 880) | 7.09 → 1.57 |
+| M42, with highlights at 0.55 in both versions | 0.60 | (532, 1040) | 2.88 → 1.66 |
+
+For each 96 × 96 patch on a 0–255 scale, subtract a Gaussian blur (sigma 1.5 pixels) from red minus blue. Report 1.4826 times the median absolute deviation of that residual. Real colour texture also contributes. These are local comparisons, not estimates of total image noise. Both controls default to zero. The original M42 stretch and all four original finishes reproduced their saved TIFFs byte for byte with the controls off.

@@ -1086,3 +1086,21 @@ fn negative_cfa_and_nonfinite_decode() {
         }
     }
 }
+
+#[test]
+fn optional_colour_controls_only_change_their_own_stage_records() {
+    let dir = tmp_dir("colour_controls");
+    let default = resolve(&dir, None, &HashMap::new(), false).unwrap();
+    for (stage, key, other) in [("stretch", "highlights", "finish"), ("finish", "chroma", "stretch")] {
+        assert!(stage_params(stage, &default, None).get(key).is_none());
+        let set = |v| resolve(&dir, None, &HashMap::from([
+            ((stage.to_string(), key.to_string()), Val::Float(v)),
+        ]), false);
+        assert!(set(-0.01).is_err());
+        assert!(set(1.01).is_err());
+        let enabled = set(0.5).unwrap();
+        assert_eq!(stage_params(stage, &enabled, None)[key], 0.5);
+        assert_eq!(stage_params(other, &enabled, None), stage_params(other, &default, None));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
