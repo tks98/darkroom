@@ -67,7 +67,8 @@ struct History: Codable {
 
     static func load(_ file: URL, initial: Settings) -> History {
         let current = Set(initial.keys)
-        let supported = [current, current.subtracting(neutralRegions.keys), current.subtracting(newKeys)]
+        let supported = [current, current.subtracting(["subjectDetail"]),
+                         current.subtracting(neutralRegions.keys), current.subtracting(newKeys)]
         func compatible(_ values: Settings) -> Bool {
             supported.contains(Set(values.keys)) && neutralRegions.keys.allSatisfy {
                 (-1.0...1.0).contains(values[$0, default:0])

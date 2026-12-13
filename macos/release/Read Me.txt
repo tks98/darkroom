@@ -1,4 +1,4 @@
-Darkroom for Mac · Alpha 11
+Darkroom for Mac · Alpha 12
 Apple silicon · macOS Sonoma 14 or later
 
 This local test build has an ad hoc signature. It has no Apple Developer ID
@@ -35,6 +35,11 @@ Check screenshots for local paths or observing details before sharing.
 
 This build is based on darkroom, licensed under GPL-3.0-or-later.
 The licence is in the application bundle under Contents/Resources.
+
+Try Selective Edits (Shift-Command-M) on a galaxy or nebula. Select
+Subject and compare Enhance (D) with Smooth (S) at 100%. Neutral resets
+detail alone. Cancel leaves the project unchanged. Older apps cannot open
+histories saved by this build. Back up your projects before testing.
 
 Choose Guide (Command-J) to compare a treatment with your current edit.
 Try Gentle or Standard. Use 1–4 to check highlights, detail, stars and

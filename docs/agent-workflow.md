@@ -1,4 +1,4 @@
-# Agent workflow · Alpha 11
+# Agent workflow · Alpha 12
 
 ## Process a new project
 
@@ -20,6 +20,24 @@ Each command authorizes one project, including writing the processed files. Only
 
 
 Use the shared library for ongoing work or a standalone snapshot for a single edit. In both modes, the Rust engine measures the image and renders selective adjustments. An agent can propose a version. You choose whether to keep it. These tools cannot run the raw processing pipeline or change the active edit.
+
+## Detail experiments
+
+Use `subjectDetail` for the [Alpha 12 detail control](../macos/README.md#detail-and-restoration-in-alpha-12).
+It inherits the current value unless explicitly set. Older snapshots start
+at zero. A positive value adds local contrast to extended structure and a
+negative value smooths fine luminance noise. The Mac slider displays 100
+times the agent value. Compare independent treatments with this tool call.
+
+```json
+{"name":"darkroom_experiment","arguments":{"inspect":true,"variants":[{"subjectDetail":0},{"subjectDetail":0.45},{"subjectDetail":-0.35}]}}
+```
+
+Check a native crop around stars as well as a quiet area. The subject mask
+shows extended light. Detail also protects the neighbourhood of stellar peaks.
+Watch for halos and visible grain. Lower noise can also mean lost structure.
+The guide can return more than three suggestions. Send at most three variants
+per experiment and retain the same reference and crop between batches.
 
 ## Guided finishing
 
@@ -86,7 +104,7 @@ The server has no network listener. Returned pixels can still go to the agent pr
 | `darkroom_experiment` | One to three `variants` of absolute settings. Returns current first, then each independent variant. Optional common `size` (64–768, default 640) and `crop` |
 | `darkroom_propose` | Available with `--proposal`. Supply `revision`, a short `name` and `settings`. Creates one JSON candidate |
 
-Controls range from −1 through neutral 0 to +1. Each region has brightness and saturation controls. Use `subjectLight`, `subjectColor`, `starsLight`, `starsColor`, `skyLight` and `skyColor`. Omitted controls inherit their snapshot values. Compare moderate adjustments before stronger ones. Check for rings around stars and clipped cores.
+Controls range from −1 through neutral 0 to +1. Each region has brightness and saturation controls. Use `subjectLight`, `subjectColor`, `starsLight`, `starsColor`, `skyLight` and `skyColor`. The subject also supports `subjectDetail`. Omitted controls inherit their snapshot values. Compare moderate adjustments before stronger ones. Check for rings around stars and clipped cores.
 
 Images are pixel-only JPEGs. A crop is `[left, top, width, height]` in pixels from the visible top left. Crops are returned at native resolution and both dimensions must fit the requested size. Overviews average the covered pixels. Measurements always describe the whole visible edit, including when requesting a small detail. Values are fractions. Median and upper are median and 99th percentile luminance, bright measures broad highlights, clipped counts pixels with any saturated channel and scatter estimates dark-area colour variation when enough samples exist.
 
@@ -158,3 +176,33 @@ M42 stack processed with stretch and finish.
 The Sonoma VM ran the packaged app on a small M31 JPEG and the full M42
 stack. Checks included matched inspection, switching treatments, cancellation,
 applying a selective edit and undoing it.
+
+## Alpha 12 validation
+
+The Mac helper rendered the same five inputs as Alpha 11. At zero detail,
+all five TIFFs matched the originals byte for byte. Across Enhance (+0.45),
+Smooth (−0.35) and a stronger +0.90 trial, all RGB samples at pixels with a
+star-mask weight above 0.98 were unchanged. No additional channel reached
+full scale. Lower-confidence stars and halos are outside that guarantee.
+
+| Image | Change in local contrast with Enhance | Full render |
+| --- | ---: | ---: |
+| M31 sample | +4.2% | 0.64 s |
+| M42 sample | +6.4% | 0.53 s |
+| M81 RGB stack | +5.7% | 0.64 s |
+| M110 RGB stack | +7.2% | 0.55 s |
+| M42 multi-night stack | +6.7% | 0.37 s |
+
+Local contrast here is the mean absolute luminance difference between
+horizontal pairs six pixels apart where both subject weights exceed 0.8.
+This measures contrast, including any noise, and cannot establish an
+increase in optical resolution. Just 0.42% of the M81 frame passed that
+subject threshold. Times are single runs on an M1 Max, including helper
+startup and rendering the existing finish settings. Other builds were
+running, so these are indicative timings.
+
+The MCP client opened Alpha 11 snapshots and matched the Mac helper’s sampled
+metrics within 0.0000001 for the 15 detail trials. The Sonoma VM opened the
+packaged build on an existing M42 project. Smooth and Enhance rendered in the
+comparison view, the applied +45 edit survived relaunch, and Undo restored
+the prior state.

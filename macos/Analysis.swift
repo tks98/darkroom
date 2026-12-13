@@ -52,6 +52,11 @@ struct Analysis: Decodable {
                 reason:"The midtones are dark and there’s room to brighten them. Check the sky too.",
                 value:mid - 0.025))
         }
+        if values["subjectDetail"] == 0, let detail = treatments["subjectDetail"], (values["sharpen"] ?? 0) == 0 {
+            choices.append(Suggestion(id:"subjectDetail",title:"Enhance structure",
+                reason:"Try a little more contrast in extended light. Inspect at 100% for grain and outlines around stars.",
+                value:detail))
+        }
         return choices
     }
 }
@@ -264,7 +269,7 @@ struct AnalysisSheet: View {
 
     private func change(_ choice: Suggestion) -> String {
         let name = ["hdr":"Compression","chroma":"Smoothing","mid":"Midtone level",
-                    "subjectLight":"Subject light","skyColor":"Sky saturation","starsLight":"Star light"][choice.id] ?? choice.id
+                    "subjectDetail":"Detail","subjectLight":"Subject light","skyColor":"Sky saturation","starsLight":"Star light"][choice.id] ?? choice.id
         return name + String(format:"  %.3f → %.3f",item.values[choice.id] ?? 0,proposal[choice.id] ?? choice.value)
     }
 

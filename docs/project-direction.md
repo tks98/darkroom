@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Alpha 11, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Alpha 12, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -66,7 +66,9 @@ Accept original observations, supported linear stacked FITS from Seestar or othe
 
 ### Alpha 12 · Detail and restoration
 
-Evaluate PSF-aware deconvolution, multiscale detail, local contrast, star-aware sharpening, structure-aware denoising, improved mask boundaries and interactive gradient models. Inspect halos, ringing, colour shifts, false detail and loss of faint signal at 100%. Keep changes opt-in until proven on multiple fields. Preserve astronomical structure.
+The [Detail control](../macos/README.md#detail-and-restoration-in-alpha-12) adds opt-in multiscale local contrast and fine luminance smoothing to the shared Rust editor. The Mac app and agents can compare independent treatments before accepting an edit. Existing processing defaults stay unchanged.
+
+**Follow-up** — Evaluate PSF-aware restoration on linear data separately. Investigate star-mask boundaries, residual colour noise and gradient modelling on more fields. Check star profiles and faint structure at native scale before increasing default strength.
 
 ### Alpha 13 · Explore the sky
 

@@ -10,7 +10,7 @@ private enum Region: Int, CaseIterable {
 }
 
 let neutralRegions: Settings = Dictionary(uniqueKeysWithValues:
-    Region.allCases.flatMap { [($0.light,0.0),($0.color,0.0)] })
+    Region.allCases.flatMap { [($0.light,0.0),($0.color,0.0)] } + [("subjectDetail",0.0)])
 
 func hasSelectiveEdits(_ values: Settings) -> Bool {
     neutralRegions.keys.contains { values[$0,default:0] != 0 }
@@ -51,7 +51,7 @@ struct SelectiveSheet: View {
                         Button("100%") { position = CanvasPosition(); position.zoom = 1 }
                     }
                 }
-                VStack(alignment:.leading,spacing:14) {
+                VStack(alignment:.leading,spacing:9) {
                     HStack(spacing:5) {
                         ForEach(Region.allCases,id:\.self) { choice in
                             Button(choice.title) {
@@ -70,10 +70,21 @@ struct SelectiveSheet: View {
                     Divider()
                     control("Brightness",region.light)
                     control("Saturation",region.color)
+                    if region == .subject {
+                        control("Detail","subjectDetail")
+                        HStack {
+                            Button("Smooth") { change("subjectDetail",-0.35) }
+                                .keyboardShortcut("s",modifiers:[])
+                            Button("Neutral") { change("subjectDetail",0) }
+                            Button("Enhance") { change("subjectDetail",0.45) }
+                                .keyboardShortcut("d",modifiers:[])
+                        }.controlSize(.small).help("Smooth fine grain or enhance local contrast in extended light. Inspect at 100%.")
+                    }
                     HStack {
                         Button("Reset region") {
                             proposal[region.light] = 0
                             proposal[region.color] = 0
+                            if region == .subject { proposal["subjectDetail"] = 0 }
                             mask = false
                             render()
                         }

@@ -24,10 +24,15 @@ struct AgentSnapshot {
         SHA256.hash(data:bytes).map { String(format:"%02x",$0) }.joined()
     }
 
+    // Keep previous revision hashes and pending proposals valid at zero detail.
+    static func compact(_ values: Settings) -> Settings {
+        values.filter { $0.key != "subjectDetail" || $0.value != 0 }
+    }
+
     static func parent(_ item:Session) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return digest(Data(item.historyFile.lastPathComponent.utf8) + (try encoder.encode(item.values)))
+        return digest(Data(item.historyFile.lastPathComponent.utf8) + (try encoder.encode(compact(item.values))))
     }
 
     static func neutral(_ item: Session) -> Settings {
@@ -37,7 +42,7 @@ struct AgentSnapshot {
     static func neutralID(_ item: Session) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
-        return digest(try encoder.encode(neutral(item)))
+        return digest(try encoder.encode(compact(neutral(item))))
     }
 
     static func manifest(_ item:Session, pixelHash:String) throws -> Data {
@@ -45,7 +50,7 @@ struct AgentSnapshot {
         encoder.outputFormatting = .sortedKeys
         let crop = ["cropX","cropY","cropW","cropH"].map { item.values[$0,default:0] }
         return try encoder.encode(Manifest(sha256:pixelHash,parent:Self.parent(item),
-            crop:crop,settings:item.values.filter { neutralRegions[$0.key] != nil }))
+            crop:crop,settings:compact(item.values).filter { neutralRegions[$0.key] != nil }))
     }
 
     init(_ item: Session) throws {
@@ -71,7 +76,8 @@ struct AgentSnapshot {
 
     func validate(_ data: Data) throws -> Proposal {
         let p = try JSONDecoder().decode(Proposal.self,from:data)
-        guard p.version == 1, p.revision == revision, p.settings.keys == neutralRegions.keys,
+        guard p.version == 1, p.revision == revision, (p.settings.keys == neutralRegions.keys ||
+              Set(p.settings.keys) == Set(neutralRegions.keys).subtracting(["subjectDetail"])),
               p.settings.values.allSatisfy({ (-1.0...1.0).contains($0) }),
               p.name.rangeOfCharacter(from:.controlCharacters) == nil else {
             throw CocoaError(.fileReadCorruptFile)

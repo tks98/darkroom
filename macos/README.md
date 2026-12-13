@@ -7,7 +7,7 @@ bash macos/build.sh
 open target/Darkroom.app
 ```
 
-## Local Alpha 11
+## Local Alpha 12
 
 Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
@@ -21,7 +21,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 11. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/alpha` and copy **Darkroom Alpha** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 12. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -64,17 +64,42 @@ Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Confi
 
 For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
 
+## Detail and restoration in Alpha 12
+
+Open **Looks → Selective Edits** (⇧⌘M) and select **Subject**. At 100%,
+compare a dust lane or nebula edge with a nearby star and a smooth area.
+Press **B** to move the comparison divider into view.
+
+- **Enhance** (D) sets Detail to +45. It increases local contrast in extended
+  light where two scales agree. Check whether grain becomes more visible.
+- **Smooth** (S) sets Detail to −35. It reduces fine luminance fluctuations.
+  Ease back towards zero if faint texture disappears.
+- **Neutral** clears Detail. The slider covers −100 to +100. Apply saves
+  the adjustment with your current crop and other edits in one undo step.
+
+**Guide** (⌘J) can offer Enhance structure on a dim subject with room in its
+highlights. The guide skips this suggestion if global sharpening is active.
+No detail adjustment is applied automatically. Show mask displays the general
+subject selection. Detail further protects compact stars and their surroundings,
+deep shadows and bright cores. On small subjects or crowded star fields the
+effect may be subtle. Images under 25 pixels on either side bypass this pass.
+
+The adjustment works on existing display pixels. It cannot reconstruct
+missing information or correct tracking blur. The optional linear deconvolution
+stage remains separate. Alpha 12 reads earlier histories and named versions
+with Detail at zero. Back up histories before testing with older builds.
+
 ## Selective edits in Alpha 8
 
 Open a finished project and choose **Selective edits** in the inspector or **Looks → Selective Edits** (⇧⌘M).
 
 1. Choose **Subject**, **Stars** or **Background** with the buttons or keys 1–3. Press **M** to inspect the mask at Fit or 100%. White receives the full adjustment, grey receives a fraction and black stays unchanged.
-2. Move **Brightness** or **Saturation** to return to the photograph. Try a small subject lift and lower background saturation. The − and = keys change brightness in steps of 15. Switch regions to combine adjustments. **Reset region** clears just that pair of controls.
+2. Move **Brightness** or **Saturation** to return to the photograph. Try a small subject lift and lower background saturation. The − and = keys change brightness in steps of 15. Switch regions to combine adjustments. **Reset region** clears all controls for that region.
 3. Press **B** to compare against the edit you started with. **Apply** saves all three regions as one undo step. **Cancel** discards them. Only the rendered photograph can be applied or exported.
 
 The Rust helper finds compact peaks and extended light from full-resolution pixels on this Mac. It needs no download or StarNet. The subject includes all extended light, so a second galaxy can be selected too. Bright star halos, small galaxy cores, gradients and faint nebulosity can confuse the masks. Check them before making large changes.
 
-Masks are computed after global adjustments and before cropping. Changing looks keeps the six controls but can change which pixels they affect. Adding a night recalculates the masks on the new stack. With selective edits active, the app waits for a full render instead of showing an approximate Metal draft. Neutral settings skip mask processing.
+Masks are computed after global adjustments and before cropping. Changing looks keeps the regional controls but can change which pixels they affect. Adding a night recalculates the masks on the new stack. With selective edits active, the app waits for a full render instead of showing an approximate Metal draft. Neutral settings skip mask processing.
 
 Alpha 8 opens Alpha 7 histories and named versions with regional controls at zero. Back up the history before testing. Older builds cannot safely edit a history saved by Alpha 8.
 

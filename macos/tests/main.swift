@@ -144,12 +144,22 @@ precondition(restored.shown?.size == framing.box.size)
 restored.closeLooks()
 let after = try Data(contentsOf:work.appendingPathComponent("final.tif"))
 precondition(after == original)
+let alpha11 = cropped.values.filter { $0.key != "subjectDetail" }
+let saved11 = SavedVersion(id:UUID(),name:"Earlier edit",settings:alpha11)
+try History(entries:[alpha11],versions:[saved11]).save(session.historyFile)
+let from11 = try Session(work)
+precondition(from11.values == cropped.values && from11.history.versions?.first?.settings == cropped.values)
+precondition(from11.values["subjectDetail"] == 0)
+precondition(AgentSnapshot.compact(from11.values) == alpha11)
 let alpha7 = cropped.values.filter { neutralRegions[$0.key] == nil }
 let oldVersion = SavedVersion(id:UUID(),name:"First night",settings:alpha7)
 try History(entries:[alpha7],versions:[oldVersion]).save(session.historyFile)
 var upgraded = try Session(work)
 precondition(upgraded.values == cropped.values && upgraded.history.versions?.first?.settings == cropped.values)
 precondition(upgraded.history.versions?.first?.id == oldVersion.id)
+upgraded.values["subjectDetail"] = 0.45
+precondition(hasSelectiveEdits(upgraded.values) && Look.dramatic.settings(upgraded)["subjectDetail"] == 0.45)
+precondition(!DraftRenderer.supports(upgraded.initial,upgraded.values))
 upgraded.values["skyLight"] = -0.4
 precondition(Look.dramatic.settings(upgraded)["skyLight"] == -0.4)
 precondition(!DraftRenderer.supports(upgraded.values,upgraded.values))
@@ -521,13 +531,14 @@ candidate.standardInput = requestPipe
 candidate.standardOutput = FileHandle.nullDevice
 try candidate.run()
 let call: [String:Any] = ["name":"darkroom_propose","arguments":[
-    "name":"Faint arms","settings":["subjectLight":0.25],"revision":snap.revision] as [String:Any]]
+    "name":"Faint arms","settings":["subjectLight":0.25,"subjectDetail":0.45],"revision":snap.revision] as [String:Any]]
 try requestPipe.fileHandleForWriting.write(contentsOf:JSONSerialization.data(withJSONObject:call))
 requestPipe.fileHandleForWriting.closeFile()
 candidate.waitUntilExit()
 precondition(candidate.terminationStatus == 0)
 let proposalData = try Data(contentsOf:proposalURL)
 let proposal = try AgentSnapshot(cropped).validate(proposalData)
+precondition(proposal.settings["subjectDetail"] == 0.45)
 let proposedValues = cropped.values.merging(proposal.settings) { _,v in v }
 precondition(agentLibrary.saveVersion(proposal.name,settings:proposedValues))
 precondition(agentLibrary.current?.values == cropped.values)

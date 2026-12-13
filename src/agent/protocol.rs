@@ -13,7 +13,7 @@ fn tools(session: &Router) -> Vec<Value> {
         })
         .collect();
     let settings = json!({"type":"object","properties":fields,"additionalProperties":false,
-        "description":"Absolute values from -1 to 1. Omitted controls inherit the current edit. Light adjusts brightness, Color adjusts saturation."});
+        "description":"Absolute values from -1 to 1. Omitted controls inherit the current edit. Light adjusts brightness, Color adjusts saturation. subjectDetail enhances extended structure above zero and smooths fine noise below zero. Start at 0.35 or -0.25 and inspect stars and sky."});
     let crop = json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":4,"maxItems":4,"description":"Native pixels [left,top,width,height] within the visible image. Both dimensions must fit size."});
     let tool = |name: &str, description: &str, properties: Value, required: Vec<&str>| {
         json!({

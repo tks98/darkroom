@@ -356,3 +356,25 @@ fn integer_fits_display_keeps_brightness_and_orients_planes() {
     assert_eq!(&img.data[..3], &[0., 0., 0.]);
     assert_eq!(&img.data[img.data.len() - 3..], &[1., 0., 0.]);
 }
+
+#[test]
+fn detail_accepts_legacy_snapshots_and_rejects_invalid_strength() {
+    let f = Fixture::new();
+    let path = f.0.join("session.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    manifest["settings"]
+        .as_object_mut()
+        .unwrap()
+        .remove("subjectDetail");
+    fs::write(path, manifest.to_string()).unwrap();
+    let calls = [0., 0.45, -0.35, 1.01].map(|amount|
+        json!({"name":"darkroom_analyze","arguments":{"settings":{"subjectDetail":amount}}}));
+    let replies = f.rpc(&[], &calls);
+    for (reply, value) in replies[1..4].iter().zip([0., 0.45, -0.35]) {
+        assert_eq!(
+            reply["result"]["structuredContent"]["renders"][0]["settings"]["subjectDetail"],
+            value
+        );
+    }
+    assert_eq!(replies[4]["result"]["isError"], true);
+}

@@ -159,6 +159,9 @@ pub fn guide(image: &RgbImage) -> Guide {
             && metrics.bright < 0.001
         {
             treatments.insert("subjectLight", 0.18);
+            if metrics.upper - metrics.median > 0.18 {
+                treatments.insert("subjectDetail", 0.45);
+            }
         }
         if metrics.scatter.is_some_and(|s| s >= 0.004) {
             treatments.insert("skyColor", -0.22);

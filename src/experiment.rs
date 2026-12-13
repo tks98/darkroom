@@ -9,7 +9,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 
 pub type Controls = BTreeMap<String, f64>;
-pub const KEYS: [&str; 6] = [
+pub const KEYS: [&str; 7] = [
+    "subjectDetail",
     "subjectLight",
     "subjectColor",
     "starsLight",

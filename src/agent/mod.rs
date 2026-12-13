@@ -86,8 +86,10 @@ fn read(path: &Path, limit: u64) -> Result<Vec<u8>> {
 impl Session {
     fn open(directory: &Path, metrics_only: bool, proposal: Option<PathBuf>) -> Result<Self> {
         let manifest = read(&directory.join("session.json"), 16384)?;
-        let info: Snapshot =
+        let mut info: Snapshot =
             serde_json::from_slice(&manifest).map_err(|_| invalid("Invalid session.json"))?;
+        // Alpha 9–11 snapshots predate the optional detail control.
+        info.settings.entry("subjectDetail".into()).or_insert(0.);
         if info.settings.len() != KEYS.len()
             || info.version != 1
             || info.parent.len() != 64

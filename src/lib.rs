@@ -10,6 +10,7 @@
 )]
 
 pub mod analysis;
+mod detail;
 pub mod selective;
 pub mod experiment;
 mod agent;

@@ -9,14 +9,15 @@ pub struct Adjustments {
     light: [f32; 3],
     color: [f32; 3],
     mask: usize,
+    detail: f32,
 }
 
-fn smooth(x: f32) -> f32 {
+pub(crate) fn smooth(x: f32) -> f32 {
     let t = x.clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
 
-fn luma(p: &[f32]) -> f32 {
+pub(crate) fn luma(p: &[f32]) -> f32 {
     0.2126 * p[0] + 0.7152 * p[1] + 0.0722 * p[2]
 }
 
@@ -84,6 +85,11 @@ pub(crate) fn masks(image: &RgbImage) -> (Vec<f32>, Vec<f32>) {
 
 impl Adjustments {
     pub fn set(&mut self, key: &str, v: f64) -> Result<bool, &'static str> {
+        if key == "subjectDetail" {
+            if !(-1.0..=1.).contains(&v) { return Err("Invalid detail adjustment"); }
+            self.detail = v as f32;
+            return Ok(true);
+        }
         if key == "showMask" {
             if !(0.0..=3.).contains(&v) || v.fract() != 0. {
                 return Err("Invalid mask");
@@ -106,7 +112,7 @@ impl Adjustments {
         Ok(false)
     }
     pub fn active(&self) -> bool {
-        self.mask != 0 || self.light != [0.; 3] || self.color != [0.; 3]
+        self.detail != 0. || self.mask != 0 || self.light != [0.; 3] || self.color != [0.; 3]
     }
 
     pub fn apply(&self, image: &mut RgbImage) {
@@ -118,6 +124,10 @@ impl Adjustments {
 
     pub(crate) fn apply_masks(&self, image: &mut RgbImage, masks: &(Vec<f32>, Vec<f32>)) {
         let (stars, broad) = masks;
+        if self.mask == 0 && self.detail != 0. {
+            crate::detail::apply(image, stars, broad, self.detail);
+            if self.light == [0.; 3] && self.color == [0.; 3] { return; }
+        }
         image
             .data
             .par_chunks_exact_mut(3)
