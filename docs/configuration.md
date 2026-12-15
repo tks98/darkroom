@@ -60,7 +60,7 @@ The stack record identifies the selected calibration inputs by path and content.
 | `clean` | false | accepted, but it does nothing: `stack` keeps no scratch folder (it deletes its own temporary file by itself) |
 | `cpu` | false | stack on the CPU instead of the GPU (flag `--cpu`) |
 | `mosaic` | false (`init` turns it on for a mosaic) | plate-solve every frame and stack them onto one canvas (see [mosaics](usage.md#mosaics)) |
-| `mosaic_crop` | `rotate` | how a mosaic's canvas is cropped: `rotate`, `rect` or `none` (see below) |
+| `mosaic_crop` | `auto` | Crop a mosaic with `auto`, `rotate`, `rect` or `none` (see below). |
 | `drizzle` | 1 (off) | `1` debayers each sub and stacks it with a bicubic warp. `2` is Bayer drizzle: it puts the raw sensor pixels onto a grid with twice the resolution, with no debayering (flag `--drizzle`). See below |
 | `pixfrac` | 0.8 | size of each dropped pixel for Bayer drizzle, from 0.1 to 1. A smaller value is sharper, but it needs more subs with more offset between them (flag `--pixfrac`) |
 
@@ -80,11 +80,14 @@ With `mosaic = true`, darkroom uses `max` for any other framing setting. Both re
 
 When `crop_coverage` is off, `mosaic_crop` (flag `--mosaic-crop`) decides that crop:
 
-- `rotate`, the default, tries every angle. It turns the image when the largest rectangle at the best angle keeps at least 10% more pixels than the largest upright one. Otherwise it crops upright. A turned image no longer has north up, and darkroom resamples it once more (cubic spline).
+- `auto`, the default, starts with the same wide rectangle as `rotate`. It trims shallow edges before background extraction, aiming for at least one third of the median depth in that rectangle, rounded up. If that would keep less than 70% of the wide area, it uses the highest lower minimum that retains at least 70%. If no minimum above one works, it keeps the wide crop. The log reports the decision.
+- `rotate` keeps the wide rectangle, including shallow edges. It turns the image when the best angle keeps at least 10% more pixels than cropping upright. Both `auto` and `rotate` resample a turned image once, and the plate solution turns with it.
 - `rect` always crops upright and keeps the orientation. This is what darkroom did before `rotate` existed.
 - `none` leaves the whole canvas, empty parts and all. The later stages do not expect this, so use it only to crop by hand.
 
-To re-crop a mosaic with another `mosaic_crop`, run `darkroom stack` again.
+Depth is the smallest pre-clipping sample count across red, green and blue. A missing colour counts as zero. For a turn, the minimum includes all 16 input pixels touched by the cubic interpolation kernel. This measures exposure coverage. Unequal weights, gradients and rejection can still produce uneven noise.
+
+Run `darkroom stack` again to change the crop. For a second version without replacing the default stack, use `darkroom stack --work WORK --mosaic-crop rotate --out wide`.
 
 ### Frame selection
 

@@ -611,6 +611,11 @@ fn coverage_crop_uses_the_full_canvas_and_preserves_default_records() {
     let record = work.join("logs/stack.params.json");
     let params = || serde_json::from_slice::<serde_json::Value>(&fs::read(&record).unwrap()).unwrap();
     assert!(params()["params"]["request"].get("crop_coverage").is_none());
+    // A v4 single field recorded the unused default as rotate, even offline.
+    let mut old = params();
+    old["algorithm"] = 4.into();
+    old["params"]["request"]["mosaic_crop"] = "rotate".into();
+    fs::write(&record, serde_json::to_vec(&old).unwrap()).unwrap();
     let set = |p| fs::write(&config, format!("[stack]\ncrop_coverage = {p}\n")).unwrap();
     set(0);
     assert!(run_stack(&work, &args).contains("up to date, skipped"));
@@ -646,6 +651,38 @@ fn coverage_crop_uses_the_full_canvas_and_preserves_default_records() {
             "--crop-coverage", bad]);
         assert!(!ok);
         assert!(fs::read(work.join("stack.fit")).unwrap() == original);
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn s50_header_selects_camera_sensor_scale_and_filter() {
+    let root = tmp_dir("s50");
+    let subs = root.join("subs");
+    fs::create_dir(&subs).unwrap();
+    for (filter, expected) in [("LP", "ZWO Seestar LP"), ("IRCUT", "UV/IR Block")] {
+        let mut header = FitsHeader::default();
+        // The output writer deliberately drops CREATOR. Reserve an input card for it.
+        header.set_str("OBJECT", "ZWO Seestar S50");
+        header.set_str("BAYERPAT", "GRBG");
+        header.set_str("FILTER", filter);
+        header.set_f64("EXPTIME", 10.0);
+        let path = subs.join("Light_0.fit");
+        write_mono_f32_fits(&path, 16, 16, &[0.1; 256], Some(&header), None, &[]).unwrap();
+        let mut input = fs::read(&path).unwrap();
+        let card = input[..2880].chunks_exact_mut(80).find(|c| c.starts_with(b"OBJECT  ")).unwrap();
+        card[..8].copy_from_slice(b"CREATOR ");
+        fs::write(path, input).unwrap();
+        let work = root.join(filter);
+        let (ok, log) = darkroom(&["init", "--work", work.to_str().unwrap(),
+            "--subs", subs.to_str().unwrap(), "--no-dark", "--look", "nebula"]);
+        assert!(ok, "{log}");
+        let settings = darkroom::config::resolve(&work, None, &Default::default(), true).unwrap();
+        assert_eq!(settings.get_str("target", "camera"), Some("seestar-s50"));
+        assert_eq!(settings.get_str("color", "sensor"), Some("ZWO Seestar S50"));
+        assert_eq!(settings.get_str("color", "filter"), Some(expected));
+        assert_eq!(settings.get_f64("color", "focal"), 250.0);
+        assert_eq!(settings.get_f64("color", "pixel"), 2.9);
     }
     fs::remove_dir_all(root).unwrap();
 }

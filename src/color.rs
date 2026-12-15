@@ -264,7 +264,7 @@ fn load_white_ref(db: &Path, name: &str) -> Result<[f64; N_WL]> {
 
 /// Exercise the same curve readers as colour calibration, without a network request.
 pub fn check_seestar_database(db: &Path) -> Result<()> {
-    for name in ["seestar-s30", "seestar-s30-pro"] {
+    for name in crate::config::seestar_preset_names() {
         let (preset, meta, _, _) = crate::config::load_camera(name, None)?;
         let sensor = preset.get("color").and_then(|v| v.get("sensor")).and_then(|v| v.as_str())
             .ok_or_else(|| StageError::new(format!("missing sensor for {name}")))?;

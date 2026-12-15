@@ -46,8 +46,8 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
-        // 4: common-footprint framing, negative CFA bounds and mosaic drizzle weights.
-        "stack" => 4,
+        // 5: automatic mosaic crops exclude shallow edges. Other stacks still use v4.
+        "stack" => 5,
         // Retry weak Gaia solutions before SPCC.
         "color" => 3,
         // 3: odd-stride tiles can no longer overrun the padded image.
@@ -358,7 +358,7 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
         keep_bkg: s.get_f64("stack", "keep_bkg"),
         keep_stars: s.get_f64("stack", "keep_stars"),
         mosaic: mosaic_on,
-        mosaic_crop: s.get_str("stack", "mosaic_crop").unwrap_or("rotate").to_string(),
+        mosaic_crop: s.get_str("stack", "mosaic_crop").unwrap_or("auto").to_string(),
         focal: s.get_f64("color", "focal"),
         pixel: s.get_f64("color", "pixel"),
         drizzle: s.get_i64("stack", "drizzle").max(1) as usize,
@@ -482,7 +482,9 @@ pub(crate) fn stack_with_report(
         drizzle: table.drizzle,
         pixfrac: table.pixfrac,
     };
-    let Some(summary) = run_stack_mode(&cfg, report, maps, table.crop_coverage, |m| slog.log(m))? else {
+    let mut depth = (table.mosaic && table.crop_coverage == 0 && table.mosaic_crop == "auto")
+        .then(Vec::new);
+    let Some(summary) = run_stack_mode(&cfg, report, maps, table.crop_coverage, depth.as_mut(), |m| slog.log(m))? else {
         return Ok(());
     };
     slog.log(&format!(
@@ -496,7 +498,7 @@ pub(crate) fn stack_with_report(
     ));
     if table.mosaic && table.crop_coverage == 0 && table.mosaic_crop != "none" {
         let full = work.join(format!("{out_stem}_full.fit"));
-        mosaic::crop_to_data(&stacked, &full, &table.mosaic_crop, |m| slog.log(m))?;
+        mosaic::crop_to_data_with_depth(&stacked, &full, &table.mosaic_crop, depth, |m| slog.log(m))?;
     }
     check_outputs(&[stacked], &slog.path)
 }
@@ -689,6 +691,14 @@ pub fn forget_params(work: &Path, stage: &str) {
     }
 }
 
+// Only the new auto mosaic crop changes pixels in v5. Still compare the full
+// request and parameters, including the previous explicit crop mode.
+fn same_algorithm(stage: &str, previous: u64, params: &serde_json::Value) -> bool {
+    let current = u64::from(algorithm_version(stage));
+    previous == current || (stage == "stack" && previous == 4 && current == 5
+        && params["mosaic_crop"] != "auto")
+}
+
 pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Result<()> {
     let p = params_file(work, stage)?;
     let mut rec = serde_json::json!({
@@ -730,6 +740,10 @@ fn stack_request(s: &Settings) -> serde_json::Value {
             request.insert(key.clone(), v);
         }
     }
+    // Before auto, even single fields recorded the unused mosaic default as rotate.
+    if !s.get_bool("stack", "mosaic") && request.get("mosaic_crop").is_some_and(|v| v == "auto") {
+        request.insert("mosaic_crop".into(), "rotate".into());
+    }
     for key in ["subs", "dark", "dark_library", "bias", "flats"] {
         if key == "dark_library" && s.get_str("target", "dark") != Some("auto") { continue; }
         if let Some(path) = s.get_str("target", key) {
@@ -757,7 +771,8 @@ fn offline_stack(work: &Path, s: &Settings) -> bool {
     let Ok(bytes) = fs::read(work.join("logs/stack.params.json")) else { return false };
     let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
     let params = &record["params"];
-    if record["algorithm"] != algorithm_version("stack") || params["request"] != request {
+    if !same_algorithm("stack", record["algorithm"].as_u64().unwrap_or(1), params)
+        || params["request"] != request {
         return false;
     }
     if !offline(subs) {
@@ -1081,9 +1096,9 @@ pub fn up_to_date(
     let Ok(rec) = serde_json::from_str::<serde_json::Value>(&text) else {
         return (false, "unreadable parameter record".into());
     };
-    let was_alg = rec.get("algorithm").and_then(|v| v.as_u64()).unwrap_or(1) as u32;
-    let now_alg = algorithm_version(stage);
-    if was_alg != now_alg {
+    let was_alg = rec.get("algorithm").and_then(|v| v.as_u64()).unwrap_or(1);
+    if !same_algorithm(stage, was_alg, params) {
+        let now_alg = algorithm_version(stage);
         return (
             false,
             format!("darkroom's {stage} algorithm changed (version {was_alg} -> {now_alg})"),

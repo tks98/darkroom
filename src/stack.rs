@@ -634,7 +634,7 @@ fn fallback_dark_index(dark: Option<&Path>, candidates: &[(f64, PathBuf)]) -> us
 }
 
 pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, log: F) -> Result<StackSummary> {
-    run_stack_mode(cfg, None, false, 0, log)?.ok_or_else(|| StageError::new("missing stack result"))
+    run_stack_mode(cfg, None, false, 0, None, log)?.ok_or_else(|| StageError::new("missing stack result"))
 }
 
 struct MeasuredFrame {
@@ -653,6 +653,7 @@ pub(crate) fn run_stack_mode(
     report: Option<crate::stack_report::Report>,
     write_maps: bool,
     crop_coverage: u8,
+    mosaic_depth: Option<&mut Vec<u32>>,
     mut log: impl FnMut(&str),
 ) -> Result<Option<StackSummary>> {
     let preview = report.is_some_and(|r| r.only);
@@ -1271,7 +1272,7 @@ pub(crate) fn run_stack_mode(
     }
 
     let mut maps = MapWriter::for_stack(
-        &cfg.out, out_w, out_h, weights.len(), write_maps, crop_coverage > 0,
+        &cfg.out, out_w, out_h, weights.len(), write_maps, crop_coverage > 0 || mosaic_depth.is_some(),
     )?;
     crate::pipeline::progress("rows", 0, out_h);
     let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
@@ -1493,6 +1494,10 @@ pub(crate) fn run_stack_mode(
         "darkroom v2 stack ({backend}, {} of {} frames, {method_str}, Winsorized)",
         kept_indices.len(), cfg.subs.len()
     )];
+    if let Some(depth) = mosaic_depth {
+        *depth = maps.as_mut().ok_or_else(|| StageError::new("missing mosaic coverage"))?
+            .take_depth(out_w, out_h)?;
+    }
     let (out_w, out_h) = if let Some(writer) = maps.as_mut().filter(|_| crop_coverage > 0) {
         let crop = writer.crop(out_w, out_h, crop_coverage)?;
         log(&format!(

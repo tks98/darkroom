@@ -1,6 +1,10 @@
 // Offline integration checks with a synthetic RGB TIFF, no models or external tools.
 import SwiftUI
 
+precondition(cameraDisplayName("seestar-s50") == "Seestar S50")
+precondition(cameraDisplayName("seestar-s30-pro") == "Seestar S30 Pro")
+precondition(cameraDisplayName("Custom") == "Custom")
+
 let app = NSApplication.shared
 let root = URL(fileURLWithPath:CommandLine.arguments[1], isDirectory:true)
 let work = root.appendingPathComponent("Work Ω")

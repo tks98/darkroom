@@ -6,6 +6,8 @@ For Apple silicon running macOS Sonoma 14 or later. Read [installation options](
 
 The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
 
+**After Build 20.** The [source build](#build-from-source) recognises S50 light folders and linear RGB FITS with the matching camera, filter and pointing headers. For older projects see [S50 settings](../docs/tuning.md#cameras). New mosaic stacks automatically trim shallow edges. The wider canvas is saved as `stack_full.fit` when cropped.
+
 Build 20 labels exposure time separately from processing time. Choose a **Processing preset** before stacking and a finishing **look** afterwards. Adding a night keeps the existing project and its edits. VoiceOver reports whether each processing step is complete, in progress or waiting.
 
 Build 19 keeps failed JPEG and TIFF exports out of the destination filename. If a disk fills up, free space and try the same name again. Resume identifies missing source, project and calibration locations. Escape closes idle Setup and Compare Nights.
@@ -42,7 +44,7 @@ The first colour calibration for a field can take longer while Darkroom download
 
 ## Import a photograph
 
-Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open folder** for existing work. Only original Seestar S30 and S30 Pro light folders support adding nights.
+Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open folder** for existing work. Only original Seestar S30, S30 Pro and S50 light folders support adding nights.
 
 | Input | What to choose |
 | --- | --- |
@@ -251,7 +253,7 @@ The exported 1,999 × 3,656 16-bit TIFF matched the project TIFF byte for byte.
 
 ## From exposures to a photograph
 
-1. Drag a Seestar S30 or S30 Pro folder onto the window, choose **Import** (⌘I) or use **Open folder** (⌘O). All three recognise a finished project automatically. Use the original Light FITS files. You can include multiple targets and nested night folders. Choose one compatible group to process. Keep the exposures connected throughout processing.
+1. Drag a Seestar S30, S30 Pro or S50 folder onto the window, choose **Import** (⌘I) or use **Open folder** (⌘O). All three recognise a finished project automatically. Use the original Light FITS files. You can include multiple targets and nested night folders. Choose one compatible group to process. Keep the exposures connected throughout processing.
 2. Review the camera, frame count and suggested processing preset. The exposure total is the time the camera collected light. The count excludes repeated links to one file and exact copies of Seestar lights identified by their FITS creator card. Matching filenames alone never exclude a light. Quality flags are advisory. The stacker decides which frames to use. Common catalogue names select a processing preset. For an unknown subject the LP filter suggests Nebula and other filters suggest Galaxy. Use Cluster for a star field.
 3. Darkroom checks for a `darklibrary` inside the import root and exposure folders, their parents and grandparents, plus the last successful library on this Mac. It selects the closest temperature among compatible darks. A manually chosen folder takes precedence. Choose another library or skip dark calibration if needed. Check the temperature warning when the closest match differs by more than 5 °C. Star separation is optional and requires an already installed, runnable [StarNet](../docs/install.md#starnet). Without it the app keeps stars in the image.
 4. Choose **Process**. The default destination is a new project under Pictures/Darkroom. You can choose a different parent outside the raw and calibration folders. Allow disk space for intermediates and network access for missing models, colour calibration data and Gaia catalogue queries. Processing runs locally. The app shows the current step and elapsed time since you chose Process or Resume. The percentage tracks the current operation (exposures checked, rows combined or noise reduction tiles processed). It starts again for each operation. Steps without a measurable total show an activity bar. While stacking, the preview shows a single exposure from inspection. It then shows the latest available stage result. Darkroom brightens linear previews temporarily to reveal detail. The caption identifies the image shown, while the checklist shows the work in progress. Quick steps can pass without a preview. Use **Cancel** during inspection or **Stop and save progress** during processing. Escape also stops the current operation.

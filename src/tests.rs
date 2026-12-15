@@ -41,6 +41,7 @@ fn test_all_presets_resolve_cleanly() {
     let looks = look_preset_names();
     assert!(cams.contains(&"seestar-s30-pro"));
     assert!(cams.contains(&"seestar-s30"));
+    assert!(cams.contains(&"seestar-s50"));
     assert!(cams.contains(&"zwo-asi294mc-pro"));
     assert!(looks.contains(&"galaxy"));
     assert!(looks.contains(&"nebula"));
@@ -1125,4 +1126,43 @@ fn unique_lights_check_content_before_dropping_copies() {
     assert!(matched);
     assert_eq!(files, vec![first, last]);
     std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
+    let work = tmp_dir("auto_mosaic_skip");
+    let subs = work.join("subs");
+    std::fs::create_dir(&subs).unwrap();
+    std::fs::write(work.join("stack.fit"), b"output").unwrap();
+    let mut overrides = HashMap::from([
+        (("target".into(), "subs".into()), Val::Str(subs.display().to_string())),
+        (("target".into(), "dark".into()), Val::Str("none".into())),
+        (("stack".into(), "mosaic".into()), Val::Bool(true)),
+    ]);
+    let params = |ov: &HashMap<_, _>| {
+        let settings = resolve(&work, None, ov, false).unwrap();
+        let table = crate::pipeline::build_stack_table(&settings, Some(&work), false).unwrap();
+        let params = stage_params("stack", &settings, Some(&table));
+        (settings, table, params)
+    };
+    let (settings, table, auto) = params(&overrides);
+    assert_eq!(auto["mosaic_crop"], "auto");
+    overrides.insert(("stack".into(), "mosaic_crop".into()), Val::Str("rotate".into()));
+    let (explicit, wide_table, wide) = params(&overrides);
+    record_params(&work, "stack", &wide).unwrap();
+    let path = work.join("logs/stack.params.json");
+    let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    record["algorithm"] = 4.into();
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
+    assert!(!up_to_date(&work, "stack", &settings, Some(&table), &auto).0);
+    record_params(&work, "stack", &auto).unwrap();
+    assert!(up_to_date(&work, "stack", &settings, Some(&table), &auto).0);
+
+    overrides.insert(("stack".into(), "crop_coverage".into()), Val::Int(25));
+    let (_, _, manual) = params(&overrides);
+    overrides.remove(&("stack".into(), "mosaic_crop".into()));
+    assert_eq!(manual, params(&overrides).2);
+    assert!(manual.get("mosaic_crop").is_none());
+    std::fs::remove_dir_all(work).unwrap();
 }

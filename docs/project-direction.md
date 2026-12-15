@@ -22,7 +22,7 @@ Polish the native Mac app first. Plan for a native Windows desktop client next, 
 
 The [Mac beta](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
 
-Current limits include a beginner import path aimed at original S30 and S30 Pro lights, Mac-only edit history, a separate Finish settings interface and full-resolution TIFF transfer for previews. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
+Current limits include a beginner import path aimed at original S30, S30 Pro and S50 lights, Mac-only edit history, a separate Finish settings interface and full-resolution TIFF transfer for previews. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
 
 ## What to learn from other tools
 

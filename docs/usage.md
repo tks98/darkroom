@@ -93,15 +93,15 @@ The Seestar's mosaic mode moves the mount between frames. It takes a couple of f
 2. fetches the Gaia star spectra for the whole field into darkroom's local catalogue, if they are not there yet. It needs the network only for this.
 3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration.
 4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap.
-5. crops the canvas to the largest rectangle that has data in every pixel, at the angle that keeps the most (see below). It keeps the plate solution and moves it with the crop. It keeps the uncropped canvas as `stack_full.fit`.
+5. finds a wide rectangle with data throughout, turning the image if that saves enough sky. By default, `mosaic_crop = "auto"` then trims edges covered by very few exposures. It keeps at least 70% of that rectangle, moves the plate solution with the crop and saves the original canvas as `stack_full.fit` when it crops.
 
 `stack` prints how many frames were solved and stacked, and the crop. With the earlier Python version, 139 of 151 frames of the Rosette mosaic were solved, and most of the others had too few stars. The 215-frame Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae) had pointings in a diagonal band.
 
 The later stages need an image with data everywhere, so the canvas has to be cropped. On a diagonal mosaic an upright rectangle wastes most of the canvas. On the Orion's Belt mosaic the largest upright rectangle kept 52% of the pixels with data. So `stack` tries every angle. When the best angle keeps at least 10% more, `stack` turns the image before it crops. With the earlier version, the best angle on that mosaic was 27.5° clockwise, and the crop kept 71% of the pixels with data and all three belt stars, the Horsehead and the Flame Nebula.
 
-A turned image is resampled once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). When the crop still removes too much, start from `stack_full.fit` and crop it yourself.
+A turned image is resampled once, with a cubic spline. Stars become about 2% wider and the noise does not change. North is no longer up, and the plate solution turns with the image. Set `[stack] mosaic_crop = "rect"` to keep the canvas upright (see [configuration](configuration.md#stack)). To keep the wider view, including the noisier edges, use `mosaic_crop = "rotate"`. You can also crop `stack_full.fit` yourself.
 
-For uneven depth, try [cropping by measured coverage](tuning.md#crop-by-measured-coverage) with a separate `--out` name. This overrides the rotation search. The peak may be in a small overlap, so check the logged dimensions and inspect the edges. In this mode, add `--maps` to keep the full image in the maps directory as `full.fit`.
+For a specific minimum depth, try [cropping by measured coverage](tuning.md#crop-by-measured-coverage) with a separate `--out` name. This overrides the rotation search. The peak may be in a small overlap, so check the logged dimensions and inspect the edges. In this mode, add `--maps` to keep the full image in the maps directory as `full.fit`.
 
 To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic needs more memory than a normal stack, since the registered frames are as big as the whole canvas.
 
@@ -199,7 +199,7 @@ Not run with the Rust version yet:
 
 - StarNet and `finish` on Windows, and anything on Linux.
 - M13 from raw subs (the subs are gone; the gallery image starts from the Python version's background-extracted stack).
-- Data from the original Seestar S30 (two mosaics) and a ZWO ASI294MC Pro (two targets, with raw darks, bias frames and flats). The Python version processed these.
+- The two original S30 mosaics from the Python runs and two ZWO ASI294MC Pro targets with raw darks, bias frames and flats.
 - Frame-selection percentages other than 90.
 
 I tuned each look on one or two images. The cluster look had only 7.5 minutes of data. The only test of automatic dark selection used a library of copies of one real master dark. darkroom does not support mono or LRGB data.
