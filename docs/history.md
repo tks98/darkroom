@@ -370,3 +370,24 @@ M81 still shows some mottling. M110’s broad colour spread rose slightly despit
 ## Darkroom for Mac · Beta 1
 
 [Build 20](releases/macos-0.1.0-beta.1-build.20.md) brings the Rust pipeline to a SwiftUI workspace. Projects can span nights, preserve versions and recover edits. The app also imports existing images, offers local recommendations and supports optional agent access. See the [UI review](beta-ui-review.md) for tested workflows and limitations. Mac build numbers are independent of CLI versions.
+
+## S50 colour and shallow mosaic edges
+
+The S50 preset selects the ZWO Seestar S50 sensor and maps the LP and IRCUT filters. Older versions could read 250 mm from the header but silently use the default IMX585 sensor and UV/IR Block filter for an LP capture. Existing project settings are preserved. See [updating an S50 project](tuning.md#cameras).
+
+On 100 ten-second Eagle lights, 86 frames survived selection. Automatic and explicitly configured S50 processing produced byte-identical colour-calibrated FITS files on the same background-corrected input. Both used 730 SPCC stars. Relative to the previous fallback, pooled R/G increased 0.42% and B/G fell 1.57% for 504 isolated bright peaks measured in radius-five apertures with a local background from radii 8–10. This compares configurations on one field. It does not establish absolute colour accuracy.
+
+The default [mosaic crop](configuration.md#stack) now checks exposure counts before background extraction. For Heart, 165 of 200 ten-second lights contributed. The 4,126 × 3,408 full FITS and the explicit `rotate` result matched the earlier files byte for byte. The automatic crop kept 71.0% of the wide rectangle, with at least nine samples per colour before rejection. Every retained RGB value matched the corresponding wide-stack value exactly, offset by 77 columns and 298 rows. The plate solution moved with the crop.
+
+| Heart, CLI nebula look with stars kept | Wide | Automatic |
+|---|---:|---:|
+| Size after the 25° turn | 2,956 × 2,319 | 2,607 × 1,866 |
+| Gaia matches / RMS in pixels | 16 / 0.88 | 173 / 0.33 |
+| Corner variation after colour calibration, ×10⁻⁶ | 293.5 | 141.8 |
+| Corner variation after denoising, ×10⁻⁶ | 199.3 | 73.8 |
+
+For each 160 × 160 corner, take the median absolute deviation of the horizontal second difference of mean RGB and divide by 0.67449 × √6. Report the median of the four corners. These are different sky regions. The measurement includes real structure and describes how noisy the new borders look. The denoiser stayed at GraXpert 3.0.2, strength 0.60 and stride 192. Some edge noise remains.
+
+The Mac import worker processed both sessions with its recommended Nebula recipe, including GHS and 0.6 chroma smoothing. The final Heart TIFF's median corner variation fell from 0.08975 to 0.06383 on a 0–1 scale (29%). In a separate trial, [sky strength](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength) of 0.9 brought it to 0.04094. This also affects faint detail away from the edges, so the default denoise settings stay unchanged.
+
+Both sessions are [Markus Pössel’s Seestar observations](https://zenodo.org/records/17843622), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Darkroom stacked, cropped, background-corrected and colour-calibrated the exposures, then denoised, stretched and finished the comparison images.

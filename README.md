@@ -20,6 +20,8 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 2. Click a look, compare with **B**, and save versions with **⌘S**. Use Guide, curves or selective edits to refine the result.
 3. Export with **⌘E**. To combine sessions, [add observations](macos/README.md#living-projects) and compare nights.
 
+[Building from source](macos/README.md#build-from-source) also gives you Seestar S50 import and [automatic trimming of noisy mosaic edges](docs/usage.md#mosaics). These changes came after Build 20.
+
 ## Compared with the Seestar's own stack
 
 ![Side-by-side comparison of the same field of M31. Left, labelled "Seestar in-app stack (402 frames, 1 night)": a grey-beige galaxy with a bright core, faint low-contrast dust lanes and a brown-grey sky. Right, labelled "darkroom (1178 frames, 3 nights)": the same galaxy with a cream-gold core, a golden inner disk, lilac outer arms, clearer brown dust lanes and a darker, more neutral background.](docs/images/m31_seestar_vs_darkroom_2026-12-12.jpg)
@@ -102,7 +104,7 @@ On an M1 Max, the whole pipeline takes about 30 seconds for two sessions of M81/
 
 ## Limitations
 
-I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and `stack` to `stretch` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML). StarNet and `finish` have not been run on Windows. Linux builds and passes the tests in CI, but I have not run the pipeline there. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The earlier Python version also processed data from the original Seestar S30 and a ZWO ASI294MC Pro, which I have not rerun. darkroom does not support mono or LRGB data.
+I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and `stack` to `stretch` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML). StarNet and `finish` have not been run on Windows. Linux builds and passes the tests in CI, but I have not run the pipeline there. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
 
 ## Licence
 

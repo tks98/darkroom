@@ -1,5 +1,14 @@
 import SwiftUI
 
+func cameraDisplayName(_ camera: String) -> String {
+    switch camera {
+    case "seestar-s30": return "Seestar S30"
+    case "seestar-s30-pro": return "Seestar S30 Pro"
+    case "seestar-s50": return "Seestar S50"
+    default: return camera
+    }
+}
+
 private let panel = Color(red:0.105, green:0.115, blue:0.135)
 private let accent = Color(red: 0.38, green: 0.72, blue: 1)
 private let secondary = Color(white: 0.68)
@@ -212,7 +221,7 @@ struct Workspace: View {
                             VStack(alignment:.leading, spacing:10) {
                                 Text("Capture").font(.headline).foregroundStyle(.primary)
                                 if let camera = info.camera {
-                                    Label(camera == "seestar-s30-pro" ? "Seestar S30 Pro" : camera, systemImage:"camera")
+                                    Label(cameraDisplayName(camera), systemImage:"camera")
                                 }
                                 if let count = info.count { Label(String(format:"%.0f frames",count), systemImage:"square.stack.3d.up") }
                                 if let seconds = info.exposure { Label(String(format:"%g s exposure",seconds), systemImage:"timer") }

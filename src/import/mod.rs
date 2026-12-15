@@ -186,14 +186,14 @@ pub fn execute() -> Result<()> {
         }
     }
     let mut presets = BTreeMap::new();
-    for name in config::camera_preset_names().into_iter().filter(|s| s.starts_with("seestar-")) {
+    for name in config::seestar_preset_names() {
         presets.insert(name.to_string(), config::load_camera(name, None)?.1);
     }
     let prior = q.parent.as_deref().map(|p| living::Prior::load(p, &presets)).transpose()?.unwrap_or_default();
     let mut catalog = catalog::Catalog::default();
     catalog.walk(&subs, &presets)?;
     if catalog.groups.is_empty() {
-        return Err(format!("No supported Seestar Light files. Found {} stacked images and {} unreadable or incompatible lights. Choose original S30 or S30 Pro exposures.",catalog.stacks,catalog.skipped).into());
+        return Err(format!("No supported Seestar Light files. Found {} stacked images and {} unreadable or incompatible lights. Choose original S30, S30 Pro or S50 exposures.",catalog.stacks,catalog.skipped).into());
     }
     if q.parent.is_none() && q.group.is_none() && catalog.groups.len() > 1 && q.work.is_none() {
         let groups: Vec<_> = catalog.groups.iter().map(|(key, paths)| {
@@ -209,7 +209,7 @@ pub fn execute() -> Result<()> {
     candidates.sort();
     let total = candidates.len();
     let files = prior.additions(candidates)?;
-    let camera = darks::detect_camera(&files[0], &presets)?.ok_or("Choose original Seestar S30 or S30 Pro FITS exposures.")?;
+    let camera = darks::detect_camera(&files[0], &presets)?.ok_or("Choose original Seestar S30, S30 Pro or S50 FITS exposures.")?;
     let meta = &presets[&camera];
     let mut combined = prior.files.clone();
     combined.extend(files.iter().cloned());

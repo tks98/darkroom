@@ -109,6 +109,7 @@ pub(crate) enum Cmd {
         mosaic: bool,
         #[arg(long)]
         no_mosaic: bool,
+        /// auto (default, trim shallow edges), rotate (wide), rect (upright), or none
         #[arg(long)]
         mosaic_crop: Option<String>,
         #[arg(long)]

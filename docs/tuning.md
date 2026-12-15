@@ -298,13 +298,16 @@ To make your own look:
 
 ## Cameras
 
-darkroom ships three camera presets:
+darkroom ships four camera presets.
 
 - `seestar-s30-pro` (160 mm, Sony IMX585)
 - `seestar-s30` for the original S30 (150 mm, the `ZWO Seestar S30` sensor entry in the SPCC database)
+- `seestar-s50` (250 mm, 2.9 µm, GRBG, the `ZWO Seestar S50` sensor entry)
 - `zwo-asi294mc-pro`, a cooled colour camera (Sony IMX294, 4.63 µm pixels, Bayer RGGB)
 
 `init` detects the Seestars from the `CREATOR` keyword in the FITS header, and the ASI294MC Pro from `INSTRUME`. A preset whose text equals the header value wins. If no preset equals it, the longest matching text wins. So S30 Pro subs never get the S30 preset.
+
+**Existing S50 projects.** Check the camera and filter if you imported lights before S50 support. Existing configuration files stay as written. For an automatic setup, import the original lights into a new project. To update a CLI project by hand, set `camera = "seestar-s50"` under `[target]`. Under `[color]`, remove an incorrect sensor override and set `filter = "ZWO Seestar LP"` for LP or `filter = "UV/IR Block"` for IRCUT. Explicit overrides take priority over the camera preset.
 
 Besides the `[color]` values, each preset records:
 

@@ -21,7 +21,7 @@ a separate project and retains the original. A new MCP source session can
 also process a selected folder or file into a fresh project. Only grant
 access to inputs you trust. Keep projects and configuration private.
 
-Drop a Seestar S30 or S30 Pro folder into the window. Check the
+Drop a Seestar S30, S30 Pro or S50 folder into the window. Check the
 frame count, processing preset and calibration. Choose Process. Check elapsed
 time and the frame, row and tile counts. Try a look, crop the image, press
 B to compare and choose Edit. Use the minus and plus buttons to fine-tune

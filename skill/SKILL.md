@@ -209,8 +209,10 @@ the end.
   Seams are tiles of different brightness or colour, or steps along frame
   edges. The stack is 32-bit to prevent exactly that. If seams show anyway,
   stop. Tell the user.
-- Look at the crop that `stack` printed. `stack.fit` is the largest rectangle
-  with data everywhere. With the default `[stack] mosaic_crop = "rotate"`,
+- Check the logged median depth and the corners of `stack.fit`. The default
+  `[stack] mosaic_crop = "auto"` trims shallow borders within the wide crop
+  when it can keep at least 70% of its area. Use `--mosaic-crop rotate --out wide`
+  for a second stack if a feature is near the edge. In either mode,
   `stack` may turn it ("turned the ... canvas N deg"). On the diagonal
   Orion's Belt mosaic (around Alnilam, with the Flame and Horsehead nebulae), a
   turn of 27.5 deg kept 71% of the pixels with data, instead of 52% upright. North is then no longer up. If the user wants north up, set

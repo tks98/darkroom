@@ -14,7 +14,7 @@ use crate::paths::{expand_str, resolve_path};
 
 pub const CONFIG_NAME: &str = "darkroom.toml";
 pub const FRAMINGS: &[&str] = &["min", "coverage", "cog", "max"];
-pub const MOSAIC_CROPS: &[&str] = &["rotate", "rect", "none"];
+pub const MOSAIC_CROPS: &[&str] = &["auto", "rotate", "rect", "none"];
 pub const STRETCH_METHODS: &[&str] = &["asinh", "ghs"];
 pub const BALANCE_RANGE: (f64, f64) = (0.5, 2.0);
 
@@ -26,6 +26,10 @@ pub const SHIPPED_CAMERAS: &[(&str, &str)] = &[
     (
         "seestar-s30",
         include_str!("../presets/cameras/seestar-s30.toml"),
+    ),
+    (
+        "seestar-s50",
+        include_str!("../presets/cameras/seestar-s50.toml"),
     ),
     (
         "zwo-asi294mc-pro",
@@ -322,7 +326,7 @@ pub fn schema() -> Vec<SchemaEntry> {
         SchemaEntry { section: "stack", key: "keep_stars", typ: Float, default: Val::Float(100.0), doc: "percent of frames kept by number of stars, most first (100 = no filter)" },
         SchemaEntry { section: "stack", key: "clean", typ: Bool, default: Val::Bool(false), doc: "delete any temporary scratch folder after a successful stack" },
         SchemaEntry { section: "stack", key: "mosaic", typ: Bool, default: Val::Bool(false), doc: "mosaic (many pointings): plate-solve each frame, stack onto one canvas (framing max), crop to the data" },
-        SchemaEntry { section: "stack", key: "mosaic_crop", typ: Str, default: Val::Str("rotate".into()), doc: "rotate (largest rectangle with data everywhere at any angle) | rect (upright) | none" },
+        SchemaEntry { section: "stack", key: "mosaic_crop", typ: Str, default: Val::Str("auto".into()), doc: "auto (trim shallow edges) | rotate (widest filled rectangle) | rect (upright) | none" },
         SchemaEntry { section: "stack", key: "drizzle", typ: Int, default: Val::Int(1), doc: "1 (normal RCD debayer + bicubic stack) | 2 (2x CFA Bayer Drizzle: skips debayering, drops raw sensels onto a 2x grid)" },
         SchemaEntry { section: "stack", key: "pixfrac", typ: Float, default: Val::Float(0.8), doc: "drop shrink factor for Bayer Drizzle (0.1 to 1.0; smaller = sharper but needs more dithered subs)" },
         SchemaEntry { section: "stack", key: "cpu", typ: Bool, default: Val::Bool(false), doc: "run stacking on the CPU instead of the GPU (Metal / DX12 / Vulkan via wgpu)" },
@@ -450,6 +454,10 @@ pub fn camera_preset_names() -> Vec<&'static str> {
     let mut v: Vec<&'static str> = SHIPPED_CAMERAS.iter().map(|(k, _)| *k).collect();
     v.sort_unstable();
     v
+}
+
+pub(crate) fn seestar_preset_names() -> impl Iterator<Item = &'static str> {
+    camera_preset_names().into_iter().filter(|s| s.starts_with("seestar-"))
 }
 
 pub fn look_preset_names() -> Vec<&'static str> {

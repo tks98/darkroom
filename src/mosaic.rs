@@ -385,6 +385,7 @@ fn resample_plane(
     height: usize,
     m: [[f64; 2]; 2],
     off: [f64; 2],
+    inset: (usize, usize),
     out_w: usize,
     out_h: usize,
 ) -> Vec<f32> {
@@ -408,9 +409,11 @@ fn resample_plane(
 
     let mut out = vec![0.0f32; out_w * out_h];
     out.par_chunks_mut(out_w).enumerate().for_each(|(r, row)| {
+        let y = (r + inset.1) as f64;
         for c in 0..out_w {
-            let sr = m[0][0] * r as f64 + m[0][1] * c as f64 + off[0];
-            let sc = m[1][0] * r as f64 + m[1][1] * c as f64 + off[1];
+            let x = (c + inset.0) as f64;
+            let sr = m[0][0] * y + m[0][1] * x + off[0];
+            let sc = m[1][0] * y + m[1][1] * x + off[1];
             let r0 = sr.floor() as isize;
             let c0 = sc.floor() as isize;
             let wr = catmull_rom(sr - r0 as f64);
@@ -496,13 +499,94 @@ pub struct CropResult {
     pub angle: f64,
 }
 
+impl CropResult {
+    /// Same inverse transform for coverage, resampling and the cropped WCS.
+    fn transform(&self, width: usize, height: usize) -> ([[f64; 2]; 2], [f64; 2]) {
+        let (m, mut off, _) = rotation_matrix(width, height, self.angle);
+        off[0] += m[0][0] * self.y as f64 + m[0][1] * self.x as f64;
+        off[1] += m[1][0] * self.y as f64 + m[1][1] * self.x as f64;
+        (m, off)
+    }
+
+    fn support(&self, depth: &[u32], width: usize, height: usize) -> Vec<u32> {
+        let mut samples = vec![0; self.w * self.h];
+        let (m, off) = self.transform(width, height);
+        samples.par_chunks_mut(self.w).enumerate().for_each(|(y, row)| {
+            if self.angle == 0.0 {
+                let start = (self.y + y) * width + self.x;
+                row.copy_from_slice(&depth[start..start + self.w]);
+                return;
+            }
+            for (x, count) in row.iter_mut().enumerate() {
+                // Require support for the whole 4x4 cubic kernel, including its outer taps.
+                let sy = (m[0][0] * y as f64 + m[0][1] * x as f64 + off[0]).floor() as usize;
+                let sx = (m[1][0] * y as f64 + m[1][1] * x as f64 + off[1]).floor() as usize;
+                if sy == 0 || sx == 0 || sy + 2 >= height || sx + 2 >= width { continue; }
+                let mut min = u32::MAX;
+                for r in sy - 1..=sy + 2 {
+                    let first = r * width + sx - 1;
+                    for &n in &depth[first..first + 4] { min = min.min(n); }
+                }
+                *count = min;
+            }
+        });
+        samples
+    }
+
+    /// Trim inside the wide crop, preserving its orientation and at least 70% of its area.
+    /// A small overlap of many panels must not set the reference depth for the entire mosaic.
+    fn trim_shallow(&mut self, samples: &[u32]) -> (u32, u32) {
+        let mut counts = vec![0usize; samples.iter().copied().max().unwrap_or(0) as usize + 1];
+        for &n in samples { counts[n as usize] += 1; }
+        let mut cumulative = 0;
+        let median = counts.iter().position(|&n| {
+            cumulative += n;
+            cumulative >= samples.len().div_ceil(2)
+        }).unwrap_or(0) as u32;
+
+        // One third of the median limits the ideal equal-weight noise penalty to sqrt(3).
+        // If that costs too much sky, the largest eligible area shrinks monotonically
+        // with the threshold, so search for the highest floor that keeps 70%.
+        let mut low = 2;
+        let mut high = median.div_ceil(3);
+        let mut floor = high;
+        let mut best = None;
+        while low <= high {
+            let (y, x, h, w) = largest_rectangle_by(self.w, self.h, 2, |i| samples[i] >= floor);
+            if (w * h) as f64 >= 0.70 * samples.len() as f64 {
+                best = Some((floor, x, y, w, h));
+                low = floor + 1;
+            } else {
+                high = floor - 1;
+            }
+            floor = low.midpoint(high);
+        }
+        let Some((floor, x, y, w, h)) = best else { return (median, 0) };
+        self.x += x;
+        self.y += y;
+        self.w = w;
+        self.h = h;
+        (median, floor)
+    }
+}
+
 pub fn crop_to_data<F: FnMut(&str)>(
     path: &Path,
     full_path: &Path,
     mode: &str,
-    mut log: F,
+    log: F,
 ) -> Result<CropResult> {
-    if mode != "rotate" && mode != "rect" {
+    crop_to_data_with_depth(path, full_path, mode, None, log)
+}
+
+pub(crate) fn crop_to_data_with_depth(
+    path: &Path,
+    full_path: &Path,
+    mode: &str,
+    depth: Option<Vec<u32>>,
+    mut log: impl FnMut(&str),
+) -> Result<CropResult> {
+    if !matches!(mode, "auto" | "rotate" | "rect") {
         return Err(StageError::new(format!("unknown mosaic crop mode {mode:?}")));
     }
     let img = read_fits(path)?;
@@ -526,18 +610,11 @@ pub fn crop_to_data<F: FnMut(&str)>(
             path.display()
         )));
     };
-    if uw == w_in && uh == h_in {
-        log(&format!(
-            "mosaic: {} ({w_in}x{h_in}) has data everywhere; not cropped",
-            path.file_name().unwrap_or_default().to_string_lossy()
-        ));
-        return Ok(CropResult { x: ux, y: uy, w: uw, h: uh, angle: 0.0 });
-    }
     let n_valid = valid.iter().filter(|&&v| v).count();
     let mut hdr = img.header.clone();
 
-    let mut turn: Option<(f64, (usize, usize, usize, usize))> = None;
-    if mode == "rotate" {
+    let mut crop = CropResult { x: ux, y: uy, w: uw, h: uh, angle: 0.0 };
+    if mode != "rect" && (uw != w_in || uh != h_in) {
         let mut trimmed = valid.clone();
         for _ in 0..EDGE_TRIM {
             trimmed = binary_erosion_box3(&trimmed, w_in, h_in);
@@ -547,7 +624,7 @@ pub fn crop_to_data<F: FnMut(&str)>(
             let (rm, rw, rh) = rotate_mask(&trimmed, w_in, h_in, a);
             if let Some(rb) = valid_box(&rm, rw, rh, 400) {
                 if (rb.2 * rb.3) as f64 >= MIN_ROTATE_GAIN * (uw * uh) as f64 {
-                    turn = Some((a, rb));
+                    crop = CropResult { x: rb.0, y: rb.1, w: rb.2, h: rb.3, angle: a };
                 } else {
                     log(&format!(
                         "mosaic: turning the image by {a} deg would keep less than {:.0}% more; cropping upright",
@@ -558,19 +635,46 @@ pub fn crop_to_data<F: FnMut(&str)>(
         }
     }
 
-    let (crop, nr, ng, nb) = if let Some((a, (rx, ry, rw, rh))) = turn {
-        let (m, mut off, _) = rotation_matrix(w_in, h_in, a);
-        off[0] += m[0][0] * ry as f64 + m[0][1] * rx as f64;
-        off[1] += m[1][0] * ry as f64 + m[1][1] * rx as f64;
-        let nr = resample_plane(r, &valid, w_in, h_in, m, off, rw, rh);
-        let ng = resample_plane(g, &valid, w_in, h_in, m, off, rw, rh);
-        let nb = resample_plane(b, &valid, w_in, h_in, m, off, rw, rh);
+    let wide = crop;
+    if mode == "auto" {
+        let depth = depth.filter(|d| d.len() == npix)
+            .ok_or_else(|| StageError::new("automatic mosaic crop needs full-canvas RGB coverage"))?;
+        let samples = crop.support(&depth, w_in, h_in);
+        drop(depth);
+        let (median, floor) = crop.trim_shallow(&samples);
+        if floor > 0 {
+            log(&format!("mosaic: median depth {median}, requiring {floor} samples per colour before clipping, keeping {:.1}% of the {}x{} wide crop",
+                100.0 * (crop.w * crop.h) as f64 / samples.len() as f64, wide.w, wide.h));
+            hdr.add_history(format!("darkroom: mosaic RGB floor {floor}, median {median}, wide {}x{}", wide.w, wide.h));
+        } else {
+            log(&format!("mosaic: median depth {median}, keeping the wide crop to preserve the field"));
+        }
+    }
+    if crop.w == w_in && crop.h == h_in && crop.angle == 0.0 {
+        log(&format!(
+            "mosaic: {} ({w_in}x{h_in}) has data everywhere; not cropped",
+            path.file_name().unwrap_or_default().to_string_lossy()
+        ));
+        return Ok(crop);
+    }
+
+    let (nr, ng, nb) = if crop.angle != 0.0 {
+        // Evaluate at the wide image's pixel indices so trimming changes no
+        // rounding, even where a kernel tap falls exactly on a pixel boundary.
+        let (m, off) = wide.transform(w_in, h_in);
+        let inset = (crop.x - wide.x, crop.y - wide.y);
+        let (a, rw, rh) = (crop.angle, crop.w, crop.h);
+        let nr = resample_plane(r, &valid, w_in, h_in, m, off, inset, rw, rh);
+        let ng = resample_plane(g, &valid, w_in, h_in, m, off, inset, rw, rh);
+        let nb = resample_plane(b, &valid, w_in, h_in, m, off, inset, rw, rh);
         rotate_wcs(&mut hdr, m, off);
+        if inset != (0, 0) { shift_wcs(&mut hdr, inset.0, inset.1); }
         hdr.add_history(format!(
             "darkroom: turned {a} deg and cropped to {rw}x{rh} of {w_in}x{h_in} (data everywhere)"
         ));
-        (CropResult { x: rx, y: ry, w: rw, h: rh, angle: a }, nr, ng, nb)
+        (nr, ng, nb)
     } else {
+        let (ux, uy, uw, uh) = (crop.x, crop.y, crop.w, crop.h);
         shift_wcs(&mut hdr, ux, uy);
         hdr.add_history(format!(
             "darkroom: cropped to x={ux} y={uy} w={uw} h={uh} of {w_in}x{h_in} (data everywhere)"
@@ -585,7 +689,7 @@ pub fn crop_to_data<F: FnMut(&str)>(
             ng[dst_off..dst_off + uw].copy_from_slice(&g[src_off..src_off + uw]);
             nb[dst_off..dst_off + uw].copy_from_slice(&b[src_off..src_off + uw]);
         }
-        (CropResult { x: ux, y: uy, w: uw, h: uh, angle: 0.0 }, nr, ng, nb)
+        (nr, ng, nb)
     };
 
     let tmp = temp_beside(path);
@@ -621,4 +725,66 @@ pub fn crop_to_data<F: FnMut(&str)>(
         ));
     }
     Ok(crop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automatic_crop_trims_a_populated_edge_and_shifts_the_solution() {
+        let dir = std::env::temp_dir().join(format!("darkroom-mosaic-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("stack.fit");
+        let full = dir.join("stack_full.fit");
+        let mut header = FitsHeader::default();
+        header.set_f64("CRPIX1", 10.5);
+        header.set_f64("CRPIX2", 5.5);
+        let plane: Vec<_> = (1..=200).map(|n| n as f32).collect();
+        write_rgb_f32_fits(&path, 20, 10, &plane, &plane, &plane, Some(&header), None, &[]).unwrap();
+        let raw = fs::read(&path).unwrap();
+        let wide = crop_to_data(&path, &full, "rotate", |_| {}).unwrap();
+        assert_eq!((wide.w, wide.h), (20, 10));
+        assert!(!full.exists());
+        let mut depth = vec![18; 200];
+        for i in 0..200 {
+            if i % 20 < 2 || i < 20 { depth[i] = 1; }
+        }
+        depth[105] = 900; // A small overlap must not dictate the threshold.
+        let crop = crop_to_data_with_depth(&path, &full, "auto", Some(depth), |_| {}).unwrap();
+        assert_eq!((crop.x, crop.y, crop.w, crop.h), (2, 1, 18, 9));
+        let img = read_fits(&path).unwrap();
+        assert_eq!(img.header.get_f64("CRPIX1"), Some(8.5));
+        assert_eq!(img.header.get_f64("CRPIX2"), Some(4.5));
+        assert_eq!(img.data[0], plane[22]);
+        assert_eq!(fs::read(&full).unwrap(), raw);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn automatic_crop_protects_shallow_panels_and_backs_off_for_uneven_depth() {
+        let wide = CropResult { x: 8, y: 12, w: 20, h: 10, angle: 25.0 };
+        let mut crop = wide;
+        assert_eq!(crop.trim_shallow(&[1; 200]), (1, 0));
+        let mut depth = [18; 200];
+        depth[..80].fill(1);
+        assert_eq!(crop.trim_shallow(&depth), (18, 0));
+        assert_eq!((crop.x, crop.y, crop.w, crop.h), (8, 12, 20, 10));
+        depth[20..80].fill(4);
+        assert_eq!(crop.trim_shallow(&depth), (18, 4));
+        assert_eq!((crop.x, crop.y, crop.w, crop.h), (8, 13, 20, 9));
+        assert_eq!(crop.angle, wide.angle);
+    }
+
+    #[test]
+    fn rotated_support_checks_outer_cubic_taps() {
+        // The centre of this rotated grid maps onto the central input pixel.
+        let (_, _, (w, h)) = rotation_matrix(13, 13, 32.0);
+        let crop = CropResult { x: w / 2, y: h / 2, w: 1, h: 1, angle: 32.0 };
+        let mut depth = vec![20; 13 * 13];
+        assert_eq!(crop.support(&depth, 13, 13), [20]);
+        depth[5 * 13 + 5] = 2;
+        assert_eq!(crop.support(&depth, 13, 13), [2]);
+        assert_eq!(CropResult { angle: 0.0, x: 6, y: 6, ..crop }.support(&depth, 13, 13), [20]);
+    }
 }

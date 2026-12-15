@@ -500,7 +500,7 @@ struct ImportView: View {
                     Button { library.chooseExposures() } label: {
                         Label("Import…",systemImage:"folder").frame(minWidth:170)
                     }.controlSize(.large).buttonStyle(.borderedProminent)
-                    Text("Seestar S30 / S30 Pro   ·   FITS   ·   TIFF   ·   PNG   ·   JPEG").font(.caption).foregroundStyle(.secondary)
+                    Text("Seestar S30, S30 Pro, S50  ·  FITS, TIFF, PNG, JPEG").font(.caption).foregroundStyle(.secondary)
                 }.padding(.vertical,45).frame(width:540)
                     .background(.blue.opacity(0.035),in:RoundedRectangle(cornerRadius:22))
                     .overlay { RoundedRectangle(cornerRadius:22).strokeBorder(.blue.opacity(0.45),

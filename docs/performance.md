@@ -342,3 +342,9 @@ All 40 TIFF comparisons matched byte for byte, including a change to Finish satu
 On macOS the processing page reuses a selected exposure thumbnail during stacking. A separate utility-priority helper samples completed RGB FITS products at stage transitions. It reads one row per output row per channel, averages horizontal bins and applies a temporary linked stretch to linear data. The longest side is at most 512 pixels. The helper uses one Rayon worker and returns a JPEG through a pipe. It writes no preview files. Newer previews supersede unfinished ones, and the pipeline never waits for them.
 
 On an M1 Max with the 1,499 × 3,492 M42 sample, standalone helper invocations took 0.56 seconds for the first launch and about 0.10 seconds each thereafter, with 10–12 MB peak resident memory per process. An instrumented Mac workspace run with 36 lights showed the first exposure, stack, background correction, colour calibration, denoise and stretch in 13.6 seconds overall. The final TIFF matched build 16 byte for byte. This measures one run, not the difference in processing time with previews disabled.
+
+### Automatic mosaic framing
+
+Only automatic mosaics need the extra depth pass for framing. Integration reuses the diagnostic strip to accumulate one 32-bit count per canvas pixel. No diagnostic FITS files are written unless requested. A second 32-bit count per wide-crop pixel records the weakest sample support across the rotation kernel. Both arrays are released before RGB resampling. On the 4,126 × 3,408 Heart canvas these two arrays total about 84 MB while they coexist. This excludes the strip and the image buffers.
+
+The [Heart check](history.md#s50-colour-and-shallow-mosaic-edges) reduced denoise work from 208 to 140 tiles at stride 192. Single fields and explicit `mosaic_crop` modes `rotate`, `rect` and `none` keep their previous processing paths. An explicit `crop_coverage` still takes precedence and uses its own measured upright crop.

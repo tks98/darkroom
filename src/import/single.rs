@@ -79,7 +79,7 @@ fn profile(h: &FitsHeader) -> Option<(&'static str, String)> {
     let filter = h.get_str("FILTER")?.trim();
     h.get_f64("RA").filter(|x| x.is_finite())?;
     h.get_f64("DEC").filter(|x| x.is_finite())?;
-    for name in ["seestar-s30", "seestar-s30-pro"] {
+    for name in crate::config::seestar_preset_names() {
         let meta = config::load_camera(name, None).ok()?.1;
         if meta.match_text.as_deref() == Some(creator) {
             return Some((name, meta.filters.get(filter)?.to_string()));
@@ -211,4 +211,19 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
     println!("@stage finish");
     pipeline::run_stage_finish(&work, &settings, pipeline::FINAL_BASE)?;
     Ok(())
+}
+
+#[test]
+fn s50_linear_import_requires_a_known_filter_and_pointing() {
+    let mut h = FitsHeader::default();
+    h.set_str("CREATOR", "ZWO Seestar S50");
+    h.set_str("FILTER", "LP");
+    assert!(profile(&h).is_none());
+    h.set_f64("RA", 1.0);
+    h.set_f64("DEC", 1.0);
+    assert_eq!(profile(&h), Some(("seestar-s50", "ZWO Seestar LP".into())));
+    h.set_str("FILTER", "IRCUT");
+    assert_eq!(profile(&h), Some(("seestar-s50", "UV/IR Block".into())));
+    h.set_str("FILTER", "unknown");
+    assert!(profile(&h).is_none());
 }
