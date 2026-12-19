@@ -6,6 +6,7 @@
 
 The [Build 22 checks](../beta-ui-review.md#build-22-release-checks) cover empty and populated caches, recovery after network loss, S50 profile selection, legacy settings, shallow mosaic edges and full-resolution JPEG export. The [Sonoma walkthrough](../beta-ui-review.md#sonoma-1461-builds-21-and-22) covers two nights of M42, interrupted processing and VoiceOver navigation.
 
+- Check the [illustrated guide](../../macos/README.md) and [README](../../README.md#darkroom-for-mac) against the candidate. For changed screens, capture the native views with a project that keeps stars. Inspect every image for paths, identifiers and location details. Rebuild PNGs from pixels, verify that metadata is absent and use new filenames. Update links in the docs and draft release.
 - Ask a first-time user to complete the [five tasks](../beta-ui-review.md#first-time-user-session) in a fresh account. Record which steps needed help.
 - Check recovery on a physical external drive, keyboard navigation, spoken VoiceOver feedback, increased contrast and scaled displays on real hardware. Record the OS and build.
 

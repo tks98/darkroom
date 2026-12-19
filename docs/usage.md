@@ -1,6 +1,6 @@
 # Using darkroom
 
-This page covers the CLI. For visual editing, project versions and export, see the [Mac guide](../macos/README.md).
+This page covers the CLI. For the Mac app, see the illustrated guides to [choosing an input](../macos/README.md#choose-what-to-open), [editing](../macos/README.md#one-editing-session), [adding nights](../macos/README.md#living-projects) and [export](../macos/README.md#export-a-photograph).
 
 ## A new target
 

@@ -1,12 +1,22 @@
 # Getting started
 
+[Mac app](#first-photograph-on-mac) · [Command line](#first-stack-from-the-command-line) · [Glossary](glossary.md)
+
 ## First photograph on Mac
 
-[Install the Mac beta](install.md#darkroom-for-mac) and choose **Download files** in Setup. Drop the folder containing Seestar exposures into the window. Check the target and frame count, then choose **Process**. Click a look and press **⌘E** to export a JPEG. For an existing stack or finished photograph, choose **File → Import**. See the [Mac guide](../macos/README.md) for examples.
+[Check the Mac beta requirements](install.md#darkroom-for-mac). On first launch, choose **Download files** and then **Continue**. You can leave StarNet out.
+
+![Darkroom’s empty workspace with the drop area, Import and Open existing projects](images/mac/start_b22_2026-12-19.png)
+
+1. Drop in the folder with your Seestar `Light_*.fit` files. A parent folder with several nights also works. If you have one finished image or stack, [choose that file](../macos/README.md#import-a-photograph). To resume editing an existing project, choose **Open existing projects**.
+2. Check the target, camera and selected frames. Leave **Recommended** and the starred preset selected for a first run. Choose **Process** and keep the source drive connected.
+3. Try **Balanced**, then click another look and wait for it to render. Press **B** to compare. Save a version with **⌘S**. Choose **Export JPEG** (⌘E) for a copy in **Pictures → Darkroom Exports**.
+
+[Follow the illustrated Orion walkthrough](../macos/README.md#from-exposures-to-a-photograph) for frame review, progress, cropping and export. If you stopped partway through, [resume in Library](../macos/README.md#recover-an-interrupted-import).
 
 ## First stack from the command line
 
-This page takes you from a new machine to a first finished image. The example is one night of M31 subs in a work directory called `m31`. Each section links to the page with the details. The [glossary](glossary.md) explains the terms.
+The command-line example uses one night of M31 subs in a work directory called `m31`. Each section links to the page with the details. The [glossary](glossary.md) explains the terms.
 
 ![Three panels of the same M31 field. Left, "one 30 s sub": a grey frame where only the bright core and a few stars are visible. Middle, "stacked, quick stretch": the full galaxy and its satellites appear, mostly neutral in colour. Right, "finished": the final processed image.](images/m31_progression.jpg)
 

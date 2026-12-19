@@ -84,7 +84,7 @@ A way to divide the sky into pixels of equal area, at several levels of detail. 
 
 ### Integration time
 
-The total exposure time of the subs in a stack. 404 subs of 30 s, for example, are 3 h 22 min. The SNR grows with the square root of the integration time.
+The total exposure time of the subs in a stack. The Mac [review screen](../macos/README.md#check-the-selection) sums the selected exposures. The finished image counts only those used. Elapsed time measures how long processing has run. 404 subs of 30 s, for example, are 3 h 22 min. The SNR grows with the square root of the integration time.
 
 ### Light
 
@@ -96,7 +96,9 @@ An image whose pixel values are in proportion to the light that the sensor colle
 
 ### Look
 
-A darkroom preset for the `[stretch]` and `[finish]` settings and the SPCC white reference. darkroom ships `galaxy`, `cluster` and `nebula`. `init --look NAME` or `[target] look` chooses one (see [looks](tuning.md#looks)).
+In the Mac editor, a [look](../macos/README.md#choose-a-look) changes the finish after processing. Natural, Balanced, Dramatic, Soft glow and Vivid are reversible.
+
+Before stacking, the Mac **Processing preset** sets up the recipe. The CLI uses `init --look NAME` or `[target] look` to choose `galaxy`, `cluster` or `nebula`. These [presets](tuning.md#looks) set stretch, finish and the SPCC white reference.
 
 ### Magnitudes per square arcsecond
 
@@ -126,9 +128,17 @@ The match of the star pattern in an image against a star catalogue. It gives the
 
 Point spread function: the shape into which the optics and the atmosphere spread the light of a point source, such as a star. Deconvolution needs it. `[deconv] psf` gives its FWHM, or measures it from the image with `"auto"` (see [deconv](pipeline.md#deconv)).
 
+### Project
+
+In the Mac app, the folder holding the recipe and processing results. [Edit history](../macos/README.md#edit-history-and-recovery-in-beta-1) lives separately on this Mac. Keep the original exposures connected if you plan to add nights.
+
 ### Registration
 
 The alignment of all subs to one reference frame before they are stacked. darkroom registers in the [`stack`](pipeline.md#stack) stage, against the best reference frame. A mosaic uses a plate solve of each frame instead.
+
+### Revision
+
+A fresh stack created by [adding observations](../macos/README.md#living-projects) to a Mac project. The earlier revision and its edits stay available.
 
 ### SCNR
 
@@ -173,6 +183,10 @@ An image with a curve applied to make faint parts visible. See [linear image](#l
 ### Sub
 
 One exposure of the target, short for sub-frame. Also called a light. A stack combines many subs. `--subs` and `[target] subs` name the folder that holds them.
+
+### Version
+
+A [named edit](../macos/README.md#save-different-versions) on one stack, including its crop. To save a separate photograph, export a JPEG or TIFF.
 
 ### WCS
 

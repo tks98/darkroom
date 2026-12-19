@@ -4,6 +4,8 @@ December 2026 · Builds 17–22
 
 **Recommendation.** Stay in Beta 1. A beginner should be able to open the folder they have, understand the current step, recover a session and export a photograph. The next release decision needs observations of first-time users.
 
+The [illustrated walkthrough](../macos/README.md#from-exposures-to-a-photograph) follows a two-night M42 sample. See [Build 22 release checks](#build-22-release-checks) for the packaged app results.
+
 ## What changed in build 18
 
 | Observed friction | Change | Regression check |
@@ -113,3 +115,7 @@ Use a separate test account, two compatible nights of sample exposures and an em
 5. In a separate interrupted test project, disconnect only the disposable sample volume. “Please finish this project.” Observe whether they can recover after reconnection without starting over.
 
 Record each task as independent, prompted or blocked. Note the first wrong turn and the participant’s own words. Treat any lost work, wrong revision or unintentionally shared private file as a release blocker. Rerun the affected task after a fix.
+
+## Build 22 documentation check
+
+With Looks open at a content size of 1,120 × 712 points, zooming the Orion Nebula to 103% added a fifth segment to the zoom control. The target name shortened and the Processed badge wrapped onto two lines. This was visible in the native SwiftUI view during screenshot capture. **Fit** removed the extra segment. Check the header with custom zoom, longer target names and a narrow inspector before the next build.

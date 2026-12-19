@@ -2,6 +2,8 @@
 
 This page explains the settings that change how the finished image looks, and what they did on real targets. [Configuration](configuration.md) lists every key with its default.
 
+In the Mac app, start with [before and after](../macos/README.md#one-editing-session) or [guided finishing](../macos/README.md#guided-finishing). The [curves and levels](../macos/README.md#curves-and-levels) view lets you check the histogram before setting black and white points. The examples below use the CLI.
+
 ## Comparing variants
 
 When you tune how the image looks, render two or three versions and put them side by side before you choose. Judging one change at a time is how you get a green core. `finish` takes about a second, so variants are cheap:

@@ -1,6 +1,21 @@
 # Troubleshooting
 
-In the [Mac beta](../macos/README.md), press **⌘,** to recheck setup. For missing files, reconnect the original drive and check the project, exposures and calibration locations before resuming. If export fails, check free space and destination permissions. For launch warnings see [Mac installation](install.md#darkroom-for-mac).
+## Darkroom for Mac
+
+| What you see | What to try |
+| --- | --- |
+| macOS blocks the test app | Check the [installation notes](install.md#darkroom-for-mac) and verify where the copy came from. Leave macOS protections enabled. |
+| Setup stops during a download | Check free space and your connection. Choose **Retry download**. The interrupted file starts again. Verified files stay in place. Reopen [Setup](../macos/README.md#first-launch) with **⌘,**. |
+| No exposures found, or a missing `final.tif` | [Check the input](../macos/README.md#choose-what-to-open). Import the folder with original Light files or its parent. For one existing stack, select the RGB file. For unfinished work, look in Library. |
+| The frame count looks low | Check the chosen group and nights. Duplicates are skipped. [Review frames](../macos/README.md#check-the-selection) shows your selection. The [stacking mode](../macos/README.md#smart-stacking) and alignment determine the final count. |
+| The preview still shows the previous step | The [caption](../macos/README.md#process-the-exposures) describes the latest available image. The checklist shows the active step. Noise reduction starts counting tiles after the first batch. |
+| Another night adds no exposures | Choose a folder with new compatible Light files. [Add Observations](../macos/README.md#living-projects) skips earlier selections and copies. |
+| The project drive was disconnected | Reconnect the original project, exposure and calibration drives at their previous locations. In Library choose [Resume processing](../macos/README.md#recover-an-interrupted-import) for an interrupted job, or click the recent project to reopen it. |
+| Compare or export is unavailable | Apply or cancel the crop and let the full render finish. If a preview was cancelled, choose **Resume preview**. Compare needs an edit. |
+| An export fails | Check free space and permissions. Use [a new filename](../macos/README.md#export-a-photograph) outside source, calibration and project folders. |
+| The corners of a mosaic look noisy | Check at 100% and [crop](../macos/README.md#crop-the-image) further if needed. When automatic framing crops the mosaic it saves the wider stack as `stack_full.fit`. |
+
+When reporting a problem, include your build, macOS version, Mac model, the step and a redacted error message. Check screenshots for paths, locations and device identifiers. Keep raw images, project files and logs private.
 
 ## Command-line diagnostics
 

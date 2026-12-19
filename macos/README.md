@@ -1,52 +1,101 @@
 # Darkroom for Mac · Beta 1 (Build 22)
 
-For Apple silicon running macOS Sonoma 14 or later. Read [installation options](../docs/install.md#darkroom-for-mac) and [release notes](../docs/releases/macos-0.1.0-beta.1-build.22.md) before opening existing projects. Older builds may be unable to read updated histories. Back up your projects first.
+This walkthrough follows 36 exposures of the Orion Nebula from a Seestar S30 Pro. You can follow along with your own S30, S30 Pro or S50 folder. If you already have a stack or a finished picture, skip to [Import a photograph](#import-a-photograph).
 
-[First launch](#first-launch) · [Stack a folder](#from-exposures-to-a-photograph) · [Import a photograph](#import-a-photograph) · [Add another night](#living-projects) · [Build from source](#build-from-source)
+**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. Build 22 is a private test build. See [installation options](../docs/install.md#darkroom-for-mac) and the [release notes](../docs/releases/macos-0.1.0-beta.1-build.22.md). Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
 
-The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
-
-**Build 22** fixes a vertical flip in early Seestar previews. It also cleans up partial model downloads if the helper exits unexpectedly during setup, shows activity during the first denoising batch and gives a clearer explanation for duplicate nights. See the [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22).
-
-**Build 21** recognises S50 light folders and linear RGB FITS with the matching camera, filter and pointing headers. For older projects see [S50 settings](../docs/tuning.md#cameras). New mosaic stacks automatically trim shallow edges. The wider canvas is saved as `stack_full.fit` when cropped.
-
-Build 20 labels exposure time separately from processing time. Choose a **Processing preset** before stacking and a finishing **look** afterwards. Adding a night keeps the existing project and its edits. VoiceOver reports whether each processing step is complete, in progress or waiting.
-
-Build 19 keeps failed JPEG and TIFF exports out of the destination filename. If a disk fills up, free space and try the same name again. Resume identifies missing source, project and calibration locations. Escape closes idle Setup and Compare Nights.
-
-Build 18 adds **File → Open Folder** (⌘O), protects frame selections against accidental drops and keeps export actions visible while browsing looks. See the [Beta 1 UI review](../docs/beta-ui-review.md).
-
-Build 17 adds processing previews and recognises exposure folders from Open. Narrow canvases use a zoom menu to leave room for Versions.
-
-Build 16 checks for uneven background colour and uses stronger sky denoising on new automatic broadband galaxy imports, including supported linear Seestar stacks. It leaves saved recipes alone. Processing again can rerun colour calibration with stricter Gaia checks. Use a separate project to compare an older finish with a fresh import.
-
-## Edit history and recovery in Beta 1
-
-The editor keeps undo steps and named versions in Application Support, separate from the originals. **File → Show Edit History in Finder** reveals the private history location. Back up this folder as well as the project. A version still needs the original project files to render.
-
-- Beta 1 creates a recovery copy when it opens a valid earlier history and updates the copy with each save. A missing or unreadable primary file triggers automatic recovery and a message. The app keeps damaged or incompatible data in a separate `.recovery` file. If neither copy loads, it warns you before you continue with the unedited image.
-- If another instance changes the primary file, saving from a stale session is blocked. Export the current result to a fresh file if needed, close other instances and reopen the project.
-- Open a project in Beta 1 before renaming its folder. On supported Mac volumes, reopening the renamed folder can recover edits when the old folder is gone and the original final TIFF and settings still match. Copies and cross-volume moves have different file identities. Keep the old history and export an independent TIFF before moving between disks. Share the new project separately if you want agent access.
-
-The editor keeps one finished image and its automatic masks available for quick local adjustments. It checks the input files and resolved Finish settings before reuse and releases an idle helper after 30 seconds. See the [preview measurements](../docs/performance.md#beta-1-editing-previews).
+[Set up](#first-launch) · [Choose a folder](#from-exposures-to-a-photograph) · [Export](#export-a-photograph) · [Edit](#one-editing-session) · [Add a night](#living-projects) · [Resume](#recover-an-interrupted-import) · [Build from source](#build-from-source)
 
 ## First launch
 
-Darkroom checks the processing engine, Metal support, camera colour profiles and optional StarNet installation. For automatic processing it uses GraXpert 1.0.1 for background correction and GraXpert 3.0.2 for noise reduction. Both models run locally. A Mac without an available GPU can still stack on the CPU.
+Choose **Download files**. On a fresh Mac, the two GraXpert models total about 696 MB. Darkroom also downloads Siril camera colour profiles. You can use files already on your Mac without installing either application.
 
-1. Choose **Download files** to get missing models and profiles. A fresh installation needs about 696 MB for the two models plus the Siril profile database. Darkroom can reuse files already installed by GraXpert and Siril. You do not need either application.
-2. Wait for the checks to finish. Downloaded models are checked by size and SHA-256. The downloaded Siril database is checked against a pinned digest. Setup also reads the Seestar sensor, filter and white-reference curves from the selected database. See [models and data](../docs/install.md) for licensing and cache locations.
-3. Choose **Continue** when the three files show Ready. Darkroom remembers successful setup. Use the gear button or ⌘, to reopen it. **Later** lets you browse now. Processing fetches missing files on demand, and setup returns on your next launch if unfinished.
+![Welcome to Darkroom with the engine ready, the three required downloads and the Download files button](../docs/images/mac/setup_b22_2026-12-19.png)
 
-**Stop after this file** finishes the current download before pausing. Check your connection and disk space if a transfer fails, then choose **Retry download**. If a file fails validation, use **Review in Finder**, move it aside and choose **Check again**. Keep the original until you have verified the replacement.
+When all three rows say **Ready**, choose **Continue**. **Later** lets you browse now. Processing fetches missing files on demand. Keep an internet connection for the first colour calibration of each patch of sky so Darkroom can fetch Gaia star data.
 
-**StarNet is optional.** Without it, processing keeps stars in the photograph. To add separate star controls after first launch, open **Setup** with the gear button, expand **StarNet**, follow the official download link and review the licence yourself. Select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup neither accepts the licence nor changes macOS security settings.
+**StarNet is optional.** Leave it out for your first image. The stars will stay in the photograph. Darkroom runs background correction and denoising locally and can stack on the CPU when Metal is unavailable.
 
-The first colour calibration for a field can take longer while Darkroom downloads the matching Gaia star data. Keep your connection available for this step. The optional deconvolution model is outside the beginner workflow.
+<details>
+<summary>Retry a download, check installed files or set up StarNet</summary>
+
+Click the gear button or press **⌘,**. **Stop after this file** pauses after the current download. If a transfer fails, check your connection and free space, then choose **Retry download**. If a file fails verification, use **Review in Finder**, move it aside and choose **Check again**. Keep the original until you have verified the replacement.
+
+Darkroom checks the size and SHA-256 digest of the GraXpert 1.0.1 background and 3.0.2 denoise models. It checks the downloaded Siril database against a pinned digest and reads the sensor, filter and white-reference curves. See [models and data](../docs/install.md) for licensing and cache locations. The optional deconvolution model is separate.
+
+For star separation, expand **StarNet** in Setup after first launch. Follow the official link, review the licence yourself and select the extracted Mac command-line folder with **Choose folder**. You can return to automatic detection for [StarNet installed with the CLI](../docs/install.md#starnet). Setup leaves licensing and macOS security decisions to you.
+
+</details>
+
+## From exposures to a photograph
+
+### Choose what to open
+
+Drop a folder or image on the window, or choose **File → Import** (⌘I).
+
+| What you have | What to select |
+| --- | --- |
+| A night of Seestar exposures | The folder containing the original `Light_*.fit` or `Light_*.fits` files. A folder ending in `_sub` is a good place to look. |
+| Several nights or targets | Their parent folder. Darkroom searches inside and lets you pick one compatible group at a time. |
+| One stack or a finished image | The [individual RGB FITS, TIFF, PNG or JPEG file](#import-a-photograph). A saved stack cannot supply its individual exposures. |
+| A finished Darkroom project | Use **File → Open Folder** (⌘O) and choose the folder containing `darkroom.toml` and `final.tif`. Keep its intermediate images for editing. |
+| A job you stopped | Reconnect the original drive and [resume from Library](#recover-an-interrupted-import). |
+
+### Check the selection
+
+For a first pass, keep **Recommended** and the starred **Processing preset**. Here the two nights contribute 14 and 22 exposures of 30 seconds each. The **18m exposure** beside Process is the time the telescope collected light. It tells you how much is selected before the final quality checks.
+
+![Review of M42 with two observing sessions, 36 selected lights, one quality warning and the Nebula preset](../docs/images/mac/review_b22_2026-12-19.png)
+
+A warning is a reason to look closer. Choose **Review frames** (⌘R) and open **Warnings**. Switch back to **All** to compare a flagged frame with its neighbours. Click a thumbnail to exclude it or click again to put it back. **Done** keeps your selection. The original files stay on disk.
+
+![Review frames showing included exposures with green checks, star counts, sky brightness, star width and roundness](../docs/images/mac/frames_b22_2026-12-19.png)
+
+Scroll down to check the calibration and project location. If you have a Seestar `darklibrary`, check the selected master dark or use **Choose library**. You can proceed without a dark. For details on duplicates, calibration and the three stacking modes, see [Smart stacking](#smart-stacking).
+
+### Process the exposures
+
+Choose **Process**. Darkroom creates a new project under **Pictures → Darkroom**. **Change** lets you choose another parent folder outside the originals and calibration files. Allow room for intermediate images and leave the drives connected.
+
+![Processing M42 at step four of six. The preview is labelled Colour calibrated while the active step is Reducing noise.](../docs/images/mac/progress_b22_2026-12-19.png)
+
+The caption tells you **what you’re seeing**. The checklist tells you **what’s running**. During stacking you see one exposure. Later, Darkroom shows the latest completed stage it could preview. It brightens dark linear images for display. A quick stage may pass without a preview.
+
+Elapsed time starts at Process or Resume. The percentage restarts for each operation, such as checking frames, combining rows or reducing noise. The first denoise batch shows activity before tile counts appear. The screenshot replays this step using a saved colour-calibrated stack. To stop, choose **Stop and save progress**. You can [resume later](#recover-an-interrupted-import).
+
+### Choose a look
+
+In this example all 36 exposures aligned. The quality cuts kept 31, giving **15m 30s** of light. Start with **Balanced**. Click a different card to apply it. Moving the pointer only highlights it.
+
+![Orion Nebula at Fit with 31 of 36 frames used, the Balanced look selected and both export buttons visible](../docs/images/mac/looks_b22_2026-12-19.png)
+
+**Looks** (⌘K) toggles between the cards and the editor. Press ⌘1 through ⌘5 for Natural, Balanced, Dramatic, Soft glow or Vivid. A look replaces global finish adjustments and keeps the crop and regional controls. Use **⌘Z** to undo. Once the new image renders, press **B** to [compare it with the original](#one-editing-session).
+
+### Crop the image
+
+Choose **Crop**, pick an aspect ratio, adjust **Size** and drag the grid over the part you want. This example uses a square to bring the nebula closer. The dimmed area stays outside the export.
+
+![Square crop grid around the Orion Nebula, with Reset above the image and Size and Apply crop below](../docs/images/mac/crop_b22_2026-12-19.png)
+
+**Apply crop** adds one undo step. Reopen Crop to expand the selection. **Reset** in Crop selects the whole processed image. **Fit** and **Fill** only change the view.
+
+## Export a photograph
+
+| Goal | Choose | What you keep |
+| --- | --- | --- |
+| Send or post a photo | **File → Export JPEG for Sharing** (⌘E) | A new JPEG built from the edited pixels without the camera headers. |
+| Continue in another editor | **File → Export 16-bit TIFF** (⇧⌘E) | A full-quality copy with the current crop and edits applied. Keep TIFFs private. |
+| Try another edit and come back | **File → Save Version** (⌘S) | A named set of adjustments and crop coordinates in [local history](#save-different-versions). Keep the project too. |
+
+Wait for the full render. Export always uses **After**, even while comparing. The save panel starts in **Pictures → Darkroom Exports** and suggests a numbered name if needed. Choose a fresh name outside your exposures, calibration and project folders. Darkroom refuses to overwrite files. Finder reveals the saved image.
+
+For the next session, [reopen your project](#project-library), [add another night](#living-projects) or try a [guided edit](#guided-finishing). If you get stuck, see [Mac troubleshooting](../docs/troubleshooting.md#darkroom-for-mac).
 
 ## Import a photograph
 
-Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open folder** for existing work. Only original Seestar S30, S30 Pro and S50 light folders support adding nights.
+Drop one file or choose **File → Import** (⌘I). Each import creates a separate project under Pictures/Darkroom. Use **Open Folder** for existing projects. Only original Seestar S30, S30 Pro and S50 light folders support adding nights.
+
+![Importing a single M42 FITS file with choices to process a linear stack, stretch only or edit an already stretched image](../docs/images/mac/single_b22_2026-12-19.png)
 
 | Input | What to choose |
 | --- | --- |
@@ -55,36 +104,102 @@ Drop one file or choose **File → Import** (⌘I). Each import creates a separa
 | Stretched FITS or TIFF | **Edit an already stretched image** keeps display brightness. Floating-point display samples must be in 0–1. |
 | JPEG or PNG | **Open in editor** skips stacking and stretching. |
 
-The app asks about FITS and TIFF because the file type alone cannot establish linearity. FITS requires three colour planes and defaults to bottom-up unless ROWORDER says TOP-DOWN. Import Bayer lights as a folder. Flatten transparency first. Use standard RGB colour because custom ICC profiles are not converted. The limit is 32 Mi pixels, up to 65,535 per side. Full processing needs at least 256 pixels per side.
+If you are unsure whether a stack has been stretched, check how the source app saved it. A [linear image](../docs/glossary.md#linear-image) usually looks very dark. The file extension alone cannot tell you.
+
+- FITS requires three colour planes and defaults to bottom-up unless `ROWORDER` says `TOP-DOWN`. Import individual Bayer exposures together as a folder.
+- Flatten transparency first. Use standard RGB colour because Darkroom does not convert custom ICC profiles.
+- Images can contain up to 33,554,432 pixels, with a maximum of 65,535 per side. Full processing needs at least 256 pixels per side.
 
 [Process an approved input with an agent](../docs/agent-workflow.md) using the bundled darkroom-cli. Existing sharing permissions stay separate.
 
-## Agent editing preview
+## More ways to work
 
-Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Configuration** provides local MCP settings. Review incoming candidates under **Versions**. Stop sharing from File to revoke access and remove the shared copy.
+| I want to… | Start here |
+| --- | --- |
+| Improve a finished image | [Guided finishing](#guided-finishing) · [Selective edits](#selective-edits) · [Detail](#detail-and-restoration) · [Curves and levels](#curves-and-levels) |
+| Find out what’s in the frame | [Explore the sky](#explore-the-sky) |
+| Keep building a project | [Library](#project-library) · [Versions](#save-different-versions) · [Add a night](#living-projects) · [Backups](#edit-history-and-recovery-in-beta-1) |
+| Understand processing | [Smart stacking](#smart-stacking) · [Live drafts](#live-drafts) · [Rust pipeline](../docs/pipeline.md) |
+| Work with an agent | [Share a project or snapshot](#agent-editing-preview) |
 
-For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
+## One editing session
 
-## Curves and levels
+Open a [finished project](#project-library) and choose **Edit**. For a command-line project keep `final.tif`, `darkroom.toml`, `stretched.tif` and, if you separated the stars, `starless.tif` together. On first open, controls reflect the configuration on disk. Earlier CLI overrides can give a different result.
 
-Choose **Looks → Curves and Levels** (Shift-Command-U), or open **Advanced → Curves, levels & mask**. The Basic controls are unchanged.
+1. Start at **Fit** to see the whole frame. **Fill** uses the canvas. Double-click to switch between Fit and 100%. Pinch, turn the mouse wheel or hold Option while scrolling to zoom around the pointer. Drag or scroll with two fingers to pan. Use ⌘= and ⌘− to zoom from the centre, ⌘0 to fit and ⌃⌘F for full screen.
+2. Try the Dramatic look or move **Brightness** to the right. Check the nebula’s bright centre and the sky between stars. After a 180 ms pause Darkroom renders the full-resolution finish. **Cancel** stops a preview and keeps your settings. **Resume preview** (⌘Return) retries it.
+3. After the render finishes, choose **Compare** (B). Drag the divider. Both sides use the same crop, zoom and position. Before shows the original processed TIFF. After shows your edit. Press B again to exit.
 
-- Start with RGB. Drag one of the three dots up to brighten or down to darken shadows, midtones or highlights. The points stay at 25%, 50% and 75% input. Use + and − for small steps. Switch to Red, Green or Blue to adjust one channel.
-- Drag the orange markers or use the Black and White sliders. Levels remap the input range before the RGB curve and individual channel curves. They operate after Finish and automatic selective edits. The graph shows the selected curve over a sampled logarithmic histogram of the preview. Small bright stars can disappear in the sample. Moving either endpoint inward can permanently clip detail in an exported copy. Check at 100%.
-- Choose **Draw ellipse** (D) and drag across the photograph. White in **Show mask** (M) receives the adjustment. Increase Feather to soften the edge. Use Inside (1), Outside (2) or Global (0). Invert (I) swaps inside and outside. One ellipse controls this set of curves and levels. Drawing another replaces it. It stays fixed on the original image through editor crops.
-- Turn off the mask, compare with B and choose Apply for a single undoable edit. Reset channel clears just that curve. Reset all clears the curves, levels and ellipse. Cancel discards the draft.
+![Orion at matching zoom on either side of the Before and After divider, with brightness and saturation increased on the right](../docs/images/mac/compare_b22_2026-12-19.png)
 
-Earlier histories load with neutral curves. Avoid editing an upgraded project with an older alpha. Older builds may discard settings they do not recognize.
+Each slider drag is one undo step. Use **⌘Z** to undo and **⇧⌘Z** to redo. The arrow beside a changed control resets just that control. **Reset** in the editor restores the starting adjustments and keeps the crop. Previews leave the saved TIFF, recipe and stage records untouched.
 
-## Explore the sky
+The Mac keeps up to 100 undo steps per project in Application Support under `Darkroom/History/v1`. The lookup uses the resolved project path, original TIFF bytes and starting control values. See [history and recovery](#edit-history-and-recovery-in-beta-1) before moving projects.
 
-Open a processed project and choose **View → Explore the Sky** (Shift-Command-X) or click the sparkles beside Versions. On first use, approve the optional 9 MB [D3-Celestial catalogue](https://github.com/ofrohn/d3-celestial/tree/7e720a3de062059d4c5400a379146a601d9010e0/data). Darkroom downloads seven fixed files from GitHub, checks their lengths and SHA-256 hashes and caches them locally. Your image and pointing stay on your Mac.
+### Save different versions
 
-Click a label or list entry to centre it at 3×. Toggle deep-sky objects with D and bright stars with S. The list includes object types and magnitudes where available. A catalogue entry can be too faint to see. Labels that would overlap may be omitted. The constellation name describes the centre of the frame. The lines control is available when a figure or boundary crosses the image.
+Choose **File → Save Version** (⌘S) and give the current edit a unique name. Try another look or crop. Open **Versions** above the photograph and choose the saved name to restore it. In a narrow view, look for the clock icon. **⇧⌘R** restores the most recently saved version. Undo returns to the edit you had before restoring.
 
-Press E to save a separate annotated JPEG of the full edited crop, including the enabled layers. Zoom only changes the preview. The labels reveal your target. The export excludes source metadata and leaves the project untouched.
+A version stores adjustments and crop coordinates in the local edit history. It survives the undo limit and uses the project's intermediate files to render again. It does not include a copy of the photograph. Keep the project in place, and export a TIFF for an independent copy. Older builds may discard settings they do not recognise.
 
-Darkroom checks a TAN plate solution against bright stars in the image. When needed, it can try another solve using a matching linear image and previously cached Gaia data. This affects the overlay only. A weak solution, missing project files, a finish-stage crop that changed the dimensions, or a frame above 32 megapixels can prevent identification. Use the editor for cropping. A standalone JPEG has no usable plate solution.
+### Fine adjustments
+
+The editor opens with the project sidebar hidden. Use ⌥⌘S to toggle it. Expand **Histogram** to see a logarithmic sample of the last full render. Use the original data to measure clipping. Use the − and + buttons to change a value by 0.01, or ⌘[ and ⌘] to darken and brighten. The number beside Adjustments counts changed processing settings, excluding the crop.
+
+Basic and Advanced share settings. The Advanced midtone value equals one minus Basic brightness. Advanced adds black point, green removal and star gamma. The highlight slider controls finish HDR. Changing stretch highlight protection after import requires rerunning from the stretch stage in the CLI.
+
+## Guided finishing
+
+Choose **Guide** (⌘J) after rendering finishes. Darkroom measures the visible
+edit at full resolution, including your crop. Everything runs locally. No
+additional model or connection is needed. If nothing stands out, you can
+simply keep your edit.
+
+![Guided finishing compares the current image and Reveal faint structure treatment side by side with highlight, clipping and sky measurements](../docs/images/mac/guide_b22_2026-12-19.png)
+
+1. Compare the current edit with the first suggested treatment. Use the menu
+   or press **N** for another treatment. Each starts from your current edit.
+   **Gentle** moves halfway towards the suggested setting. **Standard** uses
+   the full suggestion. Existing regional adjustments are respected.
+2. Press **B** to cycle through side by side, split, preview and Inspect.
+   In side by side, zoom or pan either image to move both. In split, drag
+   the divider. Inspect shows four pairs of matched crops. The first image
+   of each pair is the current edit. If no compact star is detected, the
+   top left corner replaces the star sample.
+3. Click a pair or press **1** for highlights, **2** for high contrast,
+   **3** for stars when available, or **4** for quiet sky. These jump to
+   100% using the same location in both images. Check the corners for
+   gradients and press **F** to fit. Small images may repeat regions.
+4. Compare the sampled measurements. Watch for clipping, a shift in core
+   colour, lost faint gas or halos. A lower number alone does not establish
+   a better image. The guide can compress highlights, smooth colour noise,
+   lift midtones or selectively adjust the subject, stars or background.
+
+**Cancel** discards the preview. **Apply** keeps the rendered pixels and adds
+one undo step. Use ⌘Z to undo or save a version to revisit it later. A preview
+doesn't change the project TIFF, the crop, saved versions or exports.
+
+The percentages estimate brightness, broad highlights and pixels reaching
+white in at least one channel. Dark colour variation measures the median
+absolute change in red-minus-green and blue-minus-green against four neighbours
+four pixels away in relatively even, dark areas. Real texture can contribute.
+Too few samples suppress noise and faint-detail advice. A bright neighbourhood
+favours highlight compression, while a dim image with little clipping and
+modest colour variation can get a midtone lift. No setting changes automatically.
+
+## Selective edits
+
+Open a finished project and choose **Selective edits** in the inspector or **Looks → Selective Edits** (⇧⌘M).
+
+![Selective edits with the Subject region selected and separate Brightness, Saturation and Detail sliders](../docs/images/mac/selective_b22_2026-12-19.png)
+
+1. Choose **Subject**, **Stars** or **Background** with the buttons or keys 1–3. Press **M** to inspect the mask at Fit or 100%. White receives the full adjustment, grey receives a fraction and black stays unchanged.
+2. Move **Brightness** or **Saturation** to return to the photograph. Try a small subject lift and lower background saturation. The − and = keys change brightness in steps of 15. Switch regions to combine adjustments. **Reset region** clears all controls for that region.
+3. Press **B** to compare against the edit you started with. **Apply** saves all three regions as one undo step. **Cancel** discards them. Only the rendered photograph can be applied or exported.
+
+The Rust helper finds compact peaks and extended light from full-resolution pixels on this Mac. It needs no download or StarNet. The subject includes all extended light, so a second galaxy can be selected too. Bright star halos, small galaxy cores, gradients and faint nebulosity can confuse the masks. Check them before making large changes.
+
+Masks are computed after global adjustments and before cropping. Changing looks keeps the regional controls but can change which pixels they affect. Adding a night recalculates the masks on the new stack. With selective edits active, the app waits for a full render instead of showing an approximate Metal draft. Neutral settings skip mask processing.
 
 ## Detail and restoration
 
@@ -108,26 +223,52 @@ effect may be subtle. Images under 25 pixels on either side bypass this pass.
 
 The adjustment works on existing display pixels. It cannot reconstruct
 missing information or correct tracking blur. The optional linear deconvolution
-stage remains separate. Alpha 12 reads earlier histories and named versions
-with Detail at zero. Back up histories before testing with older builds.
+stage remains separate.
 
-## Selective edits
+## Curves and levels
 
-Open a finished project and choose **Selective edits** in the inspector or **Looks → Selective Edits** (⇧⌘M).
+Choose **Looks → Curves and Levels** (⇧⌘U), or open **Advanced → Curves, levels & mask**.
 
-1. Choose **Subject**, **Stars** or **Background** with the buttons or keys 1–3. Press **M** to inspect the mask at Fit or 100%. White receives the full adjustment, grey receives a fraction and black stays unchanged.
-2. Move **Brightness** or **Saturation** to return to the photograph. Try a small subject lift and lower background saturation. The − and = keys change brightness in steps of 15. Switch regions to combine adjustments. **Reset region** clears all controls for that region.
-3. Press **B** to compare against the edit you started with. **Apply** saves all three regions as one undo step. **Cancel** discards them. Only the rendered photograph can be applied or exported.
+![Curves and levels showing the RGB histogram, three adjustable points, orange black and white markers and Draw ellipse](../docs/images/mac/curves_b22_2026-12-19.png)
 
-The Rust helper finds compact peaks and extended light from full-resolution pixels on this Mac. It needs no download or StarNet. The subject includes all extended light, so a second galaxy can be selected too. Bright star halos, small galaxy cores, gradients and faint nebulosity can confuse the masks. Check them before making large changes.
+- Start with RGB. Drag one of the three dots up to brighten or down to darken shadows, midtones or highlights. The points stay at 25%, 50% and 75% input. Use + and − for small steps. Switch to Red, Green or Blue to adjust one channel.
+- Drag the orange markers or use the Black and White sliders. Levels remap the input range before the RGB curve and individual channel curves. They operate after Finish and automatic selective edits. The graph shows the selected curve over a sampled logarithmic histogram of the preview. Small bright stars can disappear in the sample. Moving either endpoint inward can permanently clip detail in an exported copy. Check at 100%.
+- Choose **Draw ellipse** (D) and drag across the photograph. White in **Show mask** (M) receives the adjustment. Increase Feather to soften the edge. Use Inside (1), Outside (2) or Global (0). Invert (I) swaps inside and outside. One ellipse controls this set of curves and levels. Drawing another replaces it. It stays fixed on the original image through editor crops.
+- Turn off the mask, compare with B and choose Apply for a single undoable edit. Reset channel clears just that curve. Reset all clears the curves, levels and ellipse. Cancel discards the draft.
 
-Masks are computed after global adjustments and before cropping. Changing looks keeps the regional controls but can change which pixels they affect. Adding a night recalculates the masks on the new stack. With selective edits active, the app waits for a full render instead of showing an approximate Metal draft. Neutral settings skip mask processing.
+Earlier histories load with neutral curves.
 
-Alpha 8 opens Alpha 7 histories and named versions with regional controls at zero. Back up the history before testing. Older builds cannot safely edit a history saved by Alpha 8.
+## Live drafts
+
+With **Live drafts** on, Metal estimates changes to brightness, black point, saturation, green removal and colour noise reduction while you move the sliders. The orange **Live draft** badge identifies this temporary image. Switch drafts off for full renders only. This preference is local to this Mac.
+
+The draft uses the last completed image at up to 2,048 pixels on its long side. It cannot reconstruct lost colours or separate the star and nebula layers. Check fine texture, faint stars and highlights after the badge disappears. The histogram stays on the last completed render. Sharpening, star gamma and highlight compression always wait for Rust. A Mac without a working Metal pipeline uses Rust for every adjustment.
+
+The shader compiles at runtime and needs no separate Metal compiler download. One GPU request runs at a time, with one replaceable pending request. Changing sessions, cancelling or finishing the Rust render invalidates outstanding drafts. Only the full TIFF can reach either export format.
+
+## Explore the sky
+
+Open a processed project and choose **View → Explore the Sky** (⇧⌘X) or click the sparkles beside Versions. On first use, approve the optional 9 MB [D3-Celestial catalogue](https://github.com/ofrohn/d3-celestial/tree/7e720a3de062059d4c5400a379146a601d9010e0/data). Darkroom downloads seven fixed files from GitHub, checks their lengths and SHA-256 hashes and caches them locally. Your image and pointing stay on your Mac.
+
+Click a label or list entry to centre it at 3×. Toggle deep-sky objects with D and bright stars with S. The list includes object types and magnitudes where available. A catalogue entry can be too faint to see. Labels that would overlap may be omitted. The constellation name describes the centre of the frame. The lines control is available when a figure or boundary crosses the image.
+
+Press E to save a separate annotated JPEG of the full edited crop, including the enabled layers. Zoom only changes the preview. The labels reveal your target. The export excludes source metadata and leaves the project untouched.
+
+Darkroom checks a TAN plate solution against bright stars in the image. When needed, it can try another solve using a matching linear image and previously cached Gaia data. This affects the overlay only. A weak solution, missing project files, a finish-stage crop that changed the dimensions, or a frame above 32 megapixels can prevent identification. Use the editor for cropping. A standalone JPEG has no usable plate solution.
+
+## Project library
+
+Choose **Library** (⌘L) to browse recent projects. An interrupted import shows the source folder and selected exposure count. If you use an external drive, reconnect it at the original location before choosing **Resume processing**. On the first launch without a folder argument, Darkroom looks for finished projects directly under Pictures/Darkroom. Use **Open Folder** (⌘O) for projects elsewhere. You can select several folders together. The first opens in the editor and the others appear in Recents. The sidebar also lets you switch projects.
+
+Darkroom keeps up to 24 recent projects on this Mac. A card shows a small preview, the revision number for added nights and the project folder name to distinguish different sessions on the same target. The preview updates after a full render. Use the card menu to reveal the folder in Finder or remove the entry from Recents. Removing an entry leaves the project, original exposures and edit history untouched.
+
+Quit with a project open to resume there next time, including the last applied crop, look, undo history and choice of Looks or editor. Quit from the library to start there. Opening a folder explicitly takes precedence over automatic resume. If a drive is disconnected, reconnect it and click the card again. If you moved the folder, open it from its new location. Moving a project can start a new edit history.
+
+Unapplied crops, zoom and temporary comparisons are not restored. Darkroom can render the saved edits again using the project's intermediate TIFFs. The local index under Application Support/Darkroom contains paths and thumbnails. Keep it private.
 
 ## Living Projects
 
-Open a finished Mac import and choose **Nights → Add observations** (⇧⌘A).
+Open a finished Mac exposure project and choose **File → Add Observations** (⇧⌘A) or **Add night**.
 Select the new night's folder or a collection that includes earlier lights.
 The app matches the target, camera, dimensions, Bayer pattern, filter,
 exposure and gain. Only new compatible lights appear in review. It skips
@@ -170,29 +311,25 @@ use a separate new night folder and leave the original folder unchanged.
 CLI-only projects without an import record can be edited but cannot yet
 accept another night through this workflow.
 
-### Real-session checks
+## Recover an interrupted import
 
-Each row started with a single night, then added the remaining nights one
-at a time. Counts show the cumulative number of frames after registration
-and quality filtering. Recommended mode used a master dark and kept stars.
+Reconnect the original exposure, calibration and project drives. Open **Library** and choose **Resume processing** on the interrupted project. Darkroom also shows these cards first on the next launch and waits for you to resume.
 
-| Target | Nightly lights added | Frames retained after each run |
-| --- | --- | --- |
-| M31 | 404 + 487 + 576 | 358 → 715 → 1,178 |
-| M42 | 301 + 515 | 265 → 703 |
-| M81 | 191 + 70 | 168 → 211 |
+![Recent projects with an interrupted M42 import, the last processing step and Resume processing on the right](../docs/images/mac/recovery_b22_2026-12-19.png)
 
-For each target the last revision matched the SHA-256 digests of both
-`stack.fit` and `final.tif` from the single-folder Alpha 6 run. The prior
-stack, TIFF, settings and import record remained unchanged. Updates sort
-by original filename with a full-path tie-breaker so the M81 and NGC 3031
-labels follow the same order as a combined folder.
+Darkroom checks the saved project, input selection and calibration, then verifies completed stages using the same rules as the CLI. It restarts the first unfinished or outdated stage and runs the remaining steps. For example, stopping during denoise keeps a valid stack, background correction and colour calibration. Progress within a stage can be lost.
 
-On a Sonoma VM, the app reopened an Alpha 6 project with 58 selected lights
-and two manual exclusions. Adding 12 new lights produced a 70-frame input
-and increased the final stack from 49 to 57 frames. The previous TIFF
-checksum and named version survived the update. On the host, adding seven
-files to an existing 20-light folder correctly offered only those seven.
+Recovery is available for jobs started by this version of the app once initialization finishes. If initialization was interrupted or the project settings, folder or inputs changed, start a new import. **Dismiss and keep files** removes the recovery card only. The local library index and the project's hidden `.darkroom-import.json` file are private.
+
+## Edit history and recovery in Beta 1
+
+The editor keeps undo steps and named versions in Application Support, separate from the originals. **File → Show Edit History in Finder** reveals the private history location. Back up this folder as well as the project. A version still needs the original project files to render.
+
+- Beta 1 creates a recovery copy when it opens a valid earlier history and updates the copy with each save. A missing or unreadable primary file triggers automatic recovery and a message. The app keeps damaged or incompatible data in a separate `.recovery` file. If neither copy loads, it warns you before you continue with the unedited image.
+- If another instance changes the primary file, saving from a stale session is blocked. Export the current result to a fresh file if needed, close other instances and reopen the project.
+- Open a project in Beta 1 before renaming its folder. On supported Mac volumes, reopening the renamed folder can recover edits when the old folder is gone and the original final TIFF and settings still match. Copies and cross-volume moves have different file identities. Keep the old history and export an independent TIFF before moving between disks. Share the new project separately if you want agent access.
+
+The editor keeps one finished image and its automatic masks available for quick local adjustments. It checks the input files and resolved Finish settings before reuse and releases an idle helper after 30 seconds. See the [preview measurements](../docs/performance.md#beta-1-editing-previews).
 
 ## Smart stacking
 
@@ -203,6 +340,8 @@ Groups use the target name (including common aliases), camera, dimensions,
 Bayer pattern, filter, exposure and gain. The first screen shows candidate
 file counts. Choose a group to remove duplicates and inspect its pixels.
 **Other targets** returns to the group list. Each run creates one project.
+
+Darkroom counts repeated links to the same file only once. For Seestar lights identified by their FITS creator card, it also skips exact copies. Matching filenames alone never exclude a light.
 
 Observation times use FITS `DATE-OBS` in UTC. A gap of at least six hours
 starts a new session, so crossing midnight alone doesn't split a night.
@@ -234,88 +373,56 @@ Recovery checks the selection, recipe and source files. Contact sheets are
 temporary and never stored in the library. The project still contains private
 paths and metadata.
 
-### Validation on Apple silicon
+### Presets and calibration
 
-Using the same compatible master dark with star separation off, Recommended
-matched fresh Alpha 5 runs byte for byte for both `stack.fit` and `final.tif`.
+For a recognised target Darkroom recommends a processing preset by name. For an unknown field the LP filter suggests Nebula and other filters suggest Galaxy. Use Cluster for a star field.
 
-| Target | Sessions | Lights | Warnings | Frames used |
-| --- | ---: | ---: | ---: | ---: |
-| M31 | 3 | 1,467 | 92 | 1,178 |
-| M42 | 2 | 816 | 15 | 703 |
-| M81 | 2 | 261 | 70 | 211 |
+Darkroom looks for a `darklibrary` inside the import root and exposure folders, their parents and grandparents, and checks the last successful library. A manual choice takes priority. It selects the compatible master closest in temperature. If the difference exceeds 5 °C, check for a better match before processing.
 
-On the same 261 M81 lights, Maximum detail kept 160 and Max integration
-kept 261. The check verifies selection behaviour. No mode guarantees a
-better photograph for every sky or subject.
+The project stores the recipe in `darkroom.toml`. The Mac Galaxy and Nebula recipes start with GHS, highlight compression and colour noise reduction. M42 adds stretch highlight protection and stronger sky denoising. With star separation, the broadband M42 recipe uses the gallery contrast settings and keeps the full field. The shipped CLI presets are separate.
 
-On the Sonoma VM the packaged app opened 60 real M31 lights. Excluding
-two thumbnails left 58 project links. Recommended retained 49 frames.
-The exported 1,999 × 3,656 16-bit TIFF matched the project TIFF byte for byte.
+For M31 with the Galaxy recipe and separated stars, Natural keeps the processed image and Balanced adds brightness and colour. For other targets Balanced keeps the processed image. See [S50 settings](../docs/tuning.md#cameras) for older projects and [mosaic framing](../docs/usage.md#mosaics) for shallow borders.
 
-## From exposures to a photograph
+## Agent editing preview
 
-1. Drag a Seestar S30, S30 Pro or S50 folder onto the window, choose **Import** (⌘I) or use **Open folder** (⌘O). All three recognise a finished project automatically. Use the original Light FITS files. You can include multiple targets and nested night folders. Choose one compatible group to process. Keep the exposures connected throughout processing.
-2. Review the camera, frame count and suggested processing preset. The exposure total is the time the camera collected light. The count excludes repeated links to one file and exact copies of Seestar lights identified by their FITS creator card. Matching filenames alone never exclude a light. Quality flags are advisory. The stacker decides which frames to use. Common catalogue names select a processing preset. For an unknown subject the LP filter suggests Nebula and other filters suggest Galaxy. Use Cluster for a star field.
-3. Darkroom checks for a `darklibrary` inside the import root and exposure folders, their parents and grandparents, plus the last successful library on this Mac. It selects the closest temperature among compatible darks. A manually chosen folder takes precedence. Choose another library or skip dark calibration if needed. Check the temperature warning when the closest match differs by more than 5 °C. Star separation is optional and requires an already installed, runnable [StarNet](../docs/install.md#starnet). Without it the app keeps stars in the image.
-4. Choose **Process**. The default destination is a new project under Pictures/Darkroom. You can choose a different parent outside the raw and calibration folders. Allow disk space for intermediates and network access for missing models, colour calibration data and Gaia catalogue queries. Processing runs locally. The app shows the current step and elapsed time since you chose Process or Resume. The percentage tracks the current operation (exposures checked, rows combined or noise reduction tiles processed). It starts again for each operation. Steps without a measurable total show an activity bar. While stacking, the preview shows a single exposure from inspection. It then shows the latest available stage result. Darkroom brightens linear previews temporarily to reveal detail. The caption identifies the image shown, while the checklist shows the work in progress. Quick steps can pass without a preview. Use **Cancel** during inspection or **Stop and save progress** during processing. Escape also stops the current operation.
-5. When processing finishes, check how many frames made it into the image and the total exposure time. Choose **Looks** (⌘K) to see **Natural**, **Balanced**, **Dramatic**, **Soft glow** and **Vivid**. Moving the pointer highlights a card and leaves the canvas unchanged. Click to apply or press ⌘1 through ⌘5. The full render runs after selection. Selecting a look replaces finish adjustments and keeps your crop. **Continue editing** opens the sliders. **Looks** returns to the choices.
-6. Choose **Crop** to adjust the frame. The margin around the crop grid lets you see the entire outline. Reset selects every pixel. Pick an aspect ratio, move the size slider and drag the grid into position. **Reset** restores the full processed frame. **Apply crop** records one undoable edit. Reopen Crop to move or expand it.
-7. Choose **File → Export JPEG for Sharing** (⌘E) or **Export 16-bit TIFF** (⇧⌘E). The toolbar offers both formats. The save panel starts in **Pictures → Darkroom Exports** and adds a number if the suggested name is taken. If that folder is unavailable, choose another destination outside your raw data and projects. Darkroom refuses to overwrite files. Finder reveals the exported file. JPEGs are rebuilt from pixels. Keep TIFFs, FITS, logs and project settings private.
+Use **File → Share Project with Agents** for ongoing edits. **Copy Agent Configuration** provides local MCP settings. Keep those settings private. A remote agent provider can receive requested previews. Use `--metrics-only` to restrict responses to measurements and text. Review incoming candidates under **Versions**. Stop sharing from File to revoke access and remove the shared copy. This cannot recall previews already sent.
 
-The completion screen starts with the processed image. For M31 with the Galaxy recipe and separated stars, Natural keeps that image and Balanced uses a brighter, more colourful finish. For other targets Balanced keeps the processed image. Looks and framing are local edits and leave the saved TIFF alone.
+For a one-time handoff, use **File → Create Agent Snapshot** to prepare an isolated copy of the full uncropped picture and selective controls. Keep the snapshot private. The bundled Rust CLI supports a local MCP session or a single JSON call. **File → Import Agent Proposal** adds a verified suggestion to Versions without changing the current edit. See the [agent workflow](../docs/agent-workflow.md) for setup, limits and privacy.
 
-The project stores the processing recipe in `darkroom.toml`. Galaxy and Nebula start with GHS, highlight compression and colour noise reduction. M42 also uses stretch highlight protection and a stronger sky denoise. The broadband M42 recipe with separated stars uses the gallery contrast settings and keeps the full field. These are Mac import choices. Shipped CLI presets stay unchanged.
+## Build from source
 
-Drop a finished project to reopen it or use **Open folder**. During development, pass a raw folder or one or more finished projects to `target/Darkroom.app/Contents/MacOS/Darkroom`.
+Use a checkout that includes the `macos/` folder. The stable v2.0.0 CLI archive predates the Mac app. With Xcode and the repository’s Rust toolchain installed, run these commands from the repository root.
 
-## Project library
+```sh
+bash macos/build.sh
+open target/Darkroom.app
+```
 
-Choose **Library** (⌘L) to browse recent projects. An interrupted import shows the source folder and selected exposure count. If you use an external drive, reconnect it at the original location before choosing **Resume processing**. On the first launch without a folder argument, Darkroom looks for finished projects directly under Pictures/Darkroom. Use **Open folder** (⌘O) for projects elsewhere. You can select several folders together. The first opens in the editor and the others appear in Recents. The sidebar also lets you switch projects.
+To open a raw folder or finished projects on launch, pass their paths to `target/Darkroom.app/Contents/MacOS/Darkroom`.
 
-Darkroom keeps up to 24 recent projects on this Mac. A card shows a small preview, the revision number for added nights and the project folder name to distinguish different sessions on the same target. The preview updates after a full render. Use the card menu to reveal the folder in Finder or remove the entry from Recents. Removing an entry leaves the project, original exposures and edit history untouched.
+### Package a local beta
 
-Quit with a project open to resume there next time, including the last applied crop, look, undo history and choice of Looks or editor. Quit from the library to start there. Opening a folder explicitly takes precedence over automatic resume. If a drive is disconnected, reconnect it and click the card again. If you moved the folder, open it from its new location. Moving a project can start a new edit history.
+Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
 
-Unapplied crops, zoom and temporary comparisons are not restored. Darkroom can render the saved edits again using the project's intermediate TIFFs. The local index under Application Support/Darkroom contains paths and thumbnails. Keep it private.
+```sh
+bash macos/test.sh
+python3 -m venv target/dmg-tools
+target/dmg-tools/bin/pip install dmgbuild==2.0.0
+bash macos/package-alpha.sh
+(cd target/beta && shasum -a 256 -c *.dmg.sha256)
+```
 
-## Recover an interrupted import
+The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-After stopping a job, open **Library** and choose **Resume processing**. Darkroom shows interrupted imports first on the next launch. Reconnect the original exposure, calibration and project drives before resuming. Processing starts only when you choose Resume.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 22. The CLI has its own version. **About Darkroom** identifies the build.
 
-Darkroom checks the saved project, input selection and calibration, then verifies completed stages using the same rules as the CLI. It restarts the first unfinished or outdated stage and runs the remaining steps. For example, stopping during denoise keeps a valid stack, background correction and colour calibration. Progress within a stage can be lost.
+The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
-Recovery is available for jobs started by this version of the app once initialization finishes. If initialization was interrupted or the project settings, folder or inputs changed, start a new import. **Dismiss and keep files** removes the recovery card only. The local library index and the project's hidden `.darkroom-import.json` file are private.
+The mounted app must match the expected version, build and bundle identifier. The script runs its setup helper with an empty home and cache. It checks for a working runtime and exactly three missing downloads in order — background correction, denoising and colour profiles. This check downloads nothing.
 
-## One editing session
+**Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
-1. Open a folder containing `final.tif`, `darkroom.toml`, `stretched.tif` and, unless stars are kept, `starless.tif`. The saved TIFF is the comparison baseline. On first open the controls start from the current configuration, so earlier command-line overrides may give a different result. Reopening restores the last edit and its history.
-2. Choose **Fit** to see the whole frame, **Fill** to use the available canvas or **100%** to check detail after rendering. Fill changes only the view. Pinch, turn the mouse wheel or hold Option while scrolling to zoom around the pointer. Drag or scroll with two fingers to pan. Double-click to switch between Fit and 100%. Use ⌘= and ⌘− to zoom from the centre, ⌘0 to fit and ⌃⌘F for full screen. The RGB graph samples a small display copy on a logarithmic scale. Use the original data to measure clipping.
-3. Try Colour noise reduction at 0.60. In Basic mode, moving Brightness right brightens the midtones. Advanced shows the corresponding Rust midtone value, equal to one minus Brightness. After a 180 ms pause the app renders the full-resolution finish in the background. **Cancel** stops the preview and keeps the settings. **Resume preview** (⌘Return) retries it. After an edit finishes rendering, choose **Compare** (B). Drag the divider across the photo. Before shows the project's original processed TIFF with the same crop as After. Both sides pan and zoom together. Press B again to exit. Export always saves the edited result, even if the divider is all the way to the right.
-4. Use **Undo** (⌘Z) or **Redo** (⇧⌘Z). Each slider drag is one step. The arrow beside a changed control resets that control. **Reset** restores the original adjustments while keeping the current crop. Both actions can be undone.
-5. Export the displayed result to a new name. Previews leave the imported recipe, original TIFF and stage records untouched.
-
-The Mac stores up to 100 undo steps per project in Application Support under `Darkroom/History/v1`. History holds numeric settings and the current position. The lookup uses the resolved project path, original TIFF bytes and initial control values. Moving the project, replacing the image or changing the initial values can start a separate history. The history stays on this Mac.
-
-### Save different versions
-
-Choose **Versions → Save Version** (⌘S) and give the current edit a unique name. When the sidebar is visible, Versions appears as a clock icon above the photograph. Try another preset or crop, then choose the saved name to restore it. **⇧⌘R** restores the most recently saved version. Undo returns to the edit you had before restoring.
-
-A version stores adjustments and crop coordinates in the local edit history. It survives the undo limit and uses the project's intermediate files to render again. It does not include a copy of the photograph. Keep the project in place, and export a TIFF for an independent copy. Earlier alpha builds can discard saved versions if used to edit the same project.
-
-### Fine adjustments
-
-The editor opens with the project sidebar hidden. Use ⌥⌘S to toggle it. Expand **Histogram** to inspect the last full render. Use the − and + buttons to change a value by 0.01, or ⌘[ and ⌘] to darken and brighten. The number beside Adjustments counts changed processing settings, excluding the crop.
-
-Basic and Advanced share the same settings. Advanced adds black point, green removal and star gamma. The highlight slider controls finish HDR. Changing stretch highlight protection after import requires rerunning from the stretch stage in the CLI.
-
-## Live drafts
-
-With **Live drafts** on, Metal estimates changes to brightness, black point, saturation, green removal and colour noise reduction while you move the sliders. The orange **Live draft** badge identifies this temporary image. Switch drafts off for full renders only. This preference is local to this Mac.
-
-The draft uses the last completed image at up to 2,048 pixels on its long side. It cannot reconstruct lost colours or separate the star and nebula layers. Check fine texture, faint stars and highlights after the badge disappears. The histogram stays on the last completed render. Sharpening, star gamma and highlight compression always wait for Rust. A Mac without a working Metal pipeline uses Rust for every adjustment.
-
-The shader compiles at runtime and needs no separate Metal compiler download. One GPU request runs at a time, with one replaceable pending request. Changing sessions, cancelling or finishing the Rust render invalidates outstanding drafts. Only the full TIFF can reach either export format.
+See the [Mac release checklist](../docs/releases/README.md) for distribution.
 
 ## Boundary between Swift and Rust
 
@@ -341,42 +448,74 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
-## Guided finishing
+## Build history and checks
 
-Choose **Guide** (⌘J) after rendering finishes. Darkroom measures the visible
-edit at full resolution, including your crop. Everything runs locally. No
-additional model or connection is needed. If nothing stands out, you can
-simply keep your edit.
+The screenshots show the native Build 22 views with a real M42 project. The source contains no separate StarNet layer. The processing and recovery screens replay example states. Elapsed time in the walkthrough is illustrative. The [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22) and [Build 22 checks](../docs/beta-ui-review.md#build-22-release-checks) cover the packaged app.
 
-1. Compare the current edit with the first suggested treatment. Use the menu
-   or press **N** for another treatment. Each starts from your current edit.
-   **Gentle** moves halfway towards the suggested setting. **Standard** uses
-   the full suggestion. Existing regional adjustments are respected.
-2. Press **B** to cycle through side by side, split, preview and Inspect.
-   In side by side, zoom or pan either image to move both. In split, drag
-   the divider. Inspect shows four pairs of matched crops. The first image
-   of each pair is the current edit. If no compact star is detected, the
-   top left corner replaces the star sample.
-3. Click a pair or press **1** for highlights, **2** for high contrast,
-   **3** for stars when available, or **4** for quiet sky. These jump to
-   100% using the same location in both images. Check the corners for
-   gradients and press **F** to fit. Small images may repeat regions.
-4. Compare the sampled measurements. Watch for clipping, a shift in core
-   colour, lost faint gas or halos. A lower number alone does not establish
-   a better image. The guide can compress highlights, smooth colour noise,
-   lift midtones or selectively adjust the subject, stars or background.
+<details>
+<summary>Changes in Builds 16–22</summary>
 
-**Cancel** discards the preview. **Apply** keeps the rendered pixels and adds
-one undo step. Use ⌘Z to undo or save a version to revisit it later. A preview
-doesn't change the project TIFF, the crop, saved versions or exports.
+**Build 22** fixes a vertical flip in early Seestar previews. It also cleans up partial model downloads if the helper exits unexpectedly during setup, shows activity during the first denoising batch and gives a clearer explanation for duplicate nights. See the [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22).
 
-The percentages estimate brightness, broad highlights and pixels reaching
-white in at least one channel. Dark colour variation measures the median
-absolute change in red-minus-green and blue-minus-green against four neighbours
-four pixels away in relatively even, dark areas. Real texture can contribute.
-Too few samples suppress noise and faint-detail advice. A bright neighbourhood
-favours highlight compression, while a dim image with little clipping and
-modest colour variation can get a midtone lift. No setting changes automatically.
+**Build 21** recognises S50 light folders and linear RGB FITS with the matching camera, filter and pointing headers. For older projects see [S50 settings](../docs/tuning.md#cameras). New mosaic stacks automatically trim shallow edges. The wider canvas is saved as `stack_full.fit` when cropped.
+
+Build 20 labels exposure time separately from processing time. Choose a **Processing preset** before stacking and a finishing **look** afterwards. Adding a night keeps the existing project and its edits. VoiceOver reports whether each processing step is complete, in progress or waiting.
+
+Build 19 keeps failed JPEG and TIFF exports out of the destination filename. If a disk fills up, free space and try the same name again. Resume identifies missing source, project and calibration locations. Escape closes idle Setup and Compare Nights.
+
+Build 18 adds **File → Open Folder** (⌘O), protects frame selections against accidental drops and keeps export actions visible while browsing looks. See the [Beta 1 UI review](../docs/beta-ui-review.md).
+
+Build 17 adds processing previews and recognises exposure folders from Open. Narrow canvases use a zoom menu to leave room for Versions.
+
+Build 16 checks for uneven background colour and uses stronger sky denoising on new automatic broadband galaxy imports, including supported linear Seestar stacks. It leaves saved recipes alone. Processing again can rerun colour calibration with stricter Gaia checks. Use a separate project to compare an older finish with a fresh import.
+
+</details>
+
+<details>
+<summary>Earlier validation on real observations and the Sonoma VM</summary>
+
+### Validation on Apple silicon
+
+Using the same compatible master dark with star separation off, Recommended
+matched fresh Alpha 5 runs byte for byte for both `stack.fit` and `final.tif`.
+
+| Target | Sessions | Lights | Warnings | Frames used |
+| --- | ---: | ---: | ---: | ---: |
+| M31 | 3 | 1,467 | 92 | 1,178 |
+| M42 | 2 | 816 | 15 | 703 |
+| M81 | 2 | 261 | 70 | 211 |
+
+On the same 261 M81 lights, Maximum detail kept 160 and Max integration
+kept 261. The check verifies selection behaviour. No mode guarantees a
+better photograph for every sky or subject.
+
+On the Sonoma VM the packaged app opened 60 real M31 lights. Excluding
+two thumbnails left 58 project links. Recommended retained 49 frames.
+The exported 1,999 × 3,656 16-bit TIFF matched the project TIFF byte for byte.
+
+### Real-session checks
+
+Each row started with a single night, then added the remaining nights one
+at a time. Counts show the cumulative number of frames after registration
+and quality filtering. Recommended mode used a master dark and kept stars.
+
+| Target | Nightly lights added | Frames retained after each run |
+| --- | --- | --- |
+| M31 | 404 + 487 + 576 | 358 → 715 → 1,178 |
+| M42 | 301 + 515 | 265 → 703 |
+| M81 | 191 + 70 | 168 → 211 |
+
+For each target the last revision matched the SHA-256 digests of both
+`stack.fit` and `final.tif` from the single-folder Alpha 6 run. The prior
+stack, TIFF, settings and import record remained unchanged. Updates sort
+by original filename with a full-path tie-breaker so the M81 and NGC 3031
+labels follow the same order as a combined folder.
+
+On a Sonoma VM, the app reopened an Alpha 6 project with 58 selected lights
+and two manual exclusions. Adding 12 new lights produced a 70-frame input
+and increased the final stack from 49 to 57 frames. The previous TIFF
+checksum and named version survived the update. On the host, adding seven
+files to an existing 20-light folder correctly offered only those seven.
 
 ### Four-field check
 
@@ -401,35 +540,4 @@ Alpha 4. The suggested midtone change from 0.440 to 0.415 produced a different
 16-bit TIFF after Apply. Exports after Cancel and after one Undo both matched
 the pre-upgrade TIFF checksum.
 
-## Build from source
-
-Build on a Mac with Xcode and the repository’s Rust toolchain. From the repository root run
-
-```sh
-bash macos/build.sh
-open target/Darkroom.app
-```
-
-### Package a local beta
-
-Build on Apple silicon with Xcode and the pinned Rust toolchain. Run these commands from the repository root.
-
-```sh
-bash macos/test.sh
-python3 -m venv target/dmg-tools
-target/dmg-tools/bin/pip install dmgbuild==2.0.0
-bash macos/package-alpha.sh
-(cd target/beta && shasum -a 256 -c *.dmg.sha256)
-```
-
-The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
-
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 22. The CLI has its own version. **About Darkroom** identifies the build.
-
-The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
-
-The mounted app must match the expected version, build and bundle identifier. The script runs its setup helper with an empty home and cache. It checks for a working runtime and exactly three missing downloads in order — background correction, denoising and colour profiles. This check downloads nothing.
-
-**Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
-
-See the [Mac release checklist](../docs/releases/README.md) for distribution.
+</details>

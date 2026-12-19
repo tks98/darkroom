@@ -2,6 +2,8 @@
 
 Use the current source build or the bundled executable at `/Applications/Darkroom Beta.app/Contents/MacOS/darkroom-cli`. Quote the path in a shell. The stable v2.0.0 CLI predates MCP.
 
+See [Mac project sharing](../macos/README.md#agent-editing-preview) for the handoff and [before and after](../macos/README.md#one-editing-session) to check a proposed version in the editor.
+
 ## Process a new project
 
 Launch the CLI as a local MCP stdio server. Set the input and destination yourself in the client configuration. Use the bundled `darkroom-cli` on Mac or the standalone Rust binary. The output directory must be new, outside both input trees. Allow disk space for intermediates.
@@ -27,7 +29,9 @@ Use the shared library for ongoing work or a standalone snapshot for a single ed
 
 The Mac helper and agent experiments now render local edits with the same Rust code. The helper's `--controls` response describes version 1 of the shared local controls. MCP clients should continue using tool discovery and supply only keys they intend to change. An omitted setting inherits the active value. Manual mask mode accepts only the integers −1, 0 and 1. Reopen and share a moved project explicitly. History recovery does not transfer an agent grant.
 
-## Curves and masks in Alpha 14
+## Curves and masks
+
+The [Mac curves panel](../macos/README.md#curves-and-levels) shows how these controls affect the image.
 
 Use these absolute settings in previews, experiments, proposals and source exports. Unspecified values inherit the active edit. The default is zero for every new key.
 
@@ -197,7 +201,7 @@ The Sonoma VM ran the packaged app on a small M31 JPEG and the full M42
 stack. Checks included matched inspection, switching treatments, cancellation,
 applying a selective edit and undoing it.
 
-## Sky identification in Alpha 13
+## Sky identification
 
 After a `--source` job completes, call `darkroom_sky` with `{}`. It returns the frame dimensions, approximate arcseconds per pixel, catalogue objects at pixel positions measured from the top-left edge, constellation segments and star-match counts. Object names reveal the target even with metrics-only access. Treat deep-sky entries as predicted positions. Avoid claiming a detection from a label alone.
 
