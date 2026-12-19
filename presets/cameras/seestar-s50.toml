@@ -1,0 +1,26 @@
+# ZWO Seestar S50. The LP and IRCUT headers select different SPCC curves.
+
+[camera]
+name = "ZWO Seestar S50"
+match_keyword = "CREATOR"            # FITS keyword that identifies the camera
+match = "ZWO Seestar S50"
+bayer = "GRBG"                       # expected BAYERPAT of the subs
+sub_glob = "Light_*.fit"             # light frames inside the subs folder
+
+# FITS FILTER value -> Siril SPCC filter name. `darkroom init` uses this to
+# fill in [color] filter.
+[filters]
+IRCUT = "UV/IR Block"
+LP = "ZWO Seestar LP"
+
+# Master-dark library as the Seestar stores it:
+#   <library>/<exposure>s/MasterDark_<nframes>_<exposure>s_<temp>C_<YYYYMMDD-HHMMSS>.fit
+[darks]
+glob = "MasterDark_*.fit"
+filename = 'MasterDark_(?P<nframes>\d+)_(?P<exposure>\d+(?:\.\d+)?)s_(?P<temp>-?\d+(?:\.\d+)?)C_(?P<date>\d{8}-\d{6})\.fit'
+
+[color]
+sensor = "ZWO Seestar S50"           # Siril's SPCC entry for this camera
+filter = "UV/IR Block"               # the built-in IR-cut filter
+focal = 250
+pixel = 2.9

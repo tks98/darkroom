@@ -2,6 +2,8 @@
 
 This page explains the settings that change how the finished image looks, and what they did on real targets. [Configuration](configuration.md) lists every key with its default.
 
+In the Mac app, start with [before and after](../macos/README.md#one-editing-session) or [guided finishing](../macos/README.md#guided-finishing). The [curves and levels](../macos/README.md#curves-and-levels) view lets you check the histogram before setting black and white points. The examples below use the CLI.
+
 ## Comparing variants
 
 When you tune how the image looks, render two or three versions and put them side by side before you choose. Judging one change at a time is how you get a green core. `finish` takes about a second, so variants are cheap:
@@ -298,13 +300,16 @@ To make your own look:
 
 ## Cameras
 
-darkroom ships three camera presets:
+darkroom ships four camera presets.
 
 - `seestar-s30-pro` (160 mm, Sony IMX585)
 - `seestar-s30` for the original S30 (150 mm, the `ZWO Seestar S30` sensor entry in the SPCC database)
+- `seestar-s50` (250 mm, 2.9 µm, GRBG, the `ZWO Seestar S50` sensor entry)
 - `zwo-asi294mc-pro`, a cooled colour camera (Sony IMX294, 4.63 µm pixels, Bayer RGGB)
 
 `init` detects the Seestars from the `CREATOR` keyword in the FITS header, and the ASI294MC Pro from `INSTRUME`. A preset whose text equals the header value wins. If no preset equals it, the longest matching text wins. So S30 Pro subs never get the S30 preset.
+
+**Existing S50 projects.** Check the camera and filter if you imported lights before S50 support. Existing configuration files stay as written. For an automatic setup, import the original lights into a new project. To update a CLI project by hand, set `camera = "seestar-s50"` under `[target]`. Under `[color]`, remove an incorrect sensor override and set `filter = "ZWO Seestar LP"` for LP or `filter = "UV/IR Block"` for IRCUT. Explicit overrides take priority over the camera preset.
 
 Besides the `[color]` values, each preset records:
 

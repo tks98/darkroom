@@ -93,11 +93,16 @@ impl MapWriter {
         Ok(())
     }
 
-    pub fn crop(&mut self, width: usize, height: usize, percent: u8) -> Result<CoverageCrop> {
+    pub fn take_depth(&mut self, width: usize, height: usize) -> Result<Vec<u32>> {
         let depth = self.coverage.take().ok_or_else(|| StageError::new("missing coverage data"))?;
         if depth.len() != width * height {
             return Err(StageError::new("incomplete coverage data"));
         }
+        Ok(depth)
+    }
+
+    pub fn crop(&mut self, width: usize, height: usize, percent: u8) -> Result<CoverageCrop> {
+        let depth = self.take_depth(width, height)?;
         let peak = depth.iter().copied().max().unwrap_or(0);
         if peak == 0 {
             return Err(StageError::new("no pixel has accepted samples in all three channels"));

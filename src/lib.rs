@@ -9,12 +9,20 @@
     clippy::comparison_chain
 )]
 
+pub mod analysis;
+mod detail;
+mod tone;
+pub mod selective;
+pub mod sky;
+pub mod experiment;
+mod agent;
 pub mod archive;
 pub mod calib;
 pub mod cli;
 pub mod color;
 pub mod config;
 mod coverage;
+mod residual;
 pub mod darks;
 #[cfg(any(all(target_os = "macos", not(feature = "cuda")), test))]
 mod deconv_model;
@@ -27,7 +35,9 @@ pub mod gaia_xp;
 pub mod get_starnet;
 pub mod gpu;
 pub mod image_io;
+pub mod import;
 pub mod inspect;
+mod inspection;
 pub mod models;
 pub mod mosaic;
 pub mod onnx;

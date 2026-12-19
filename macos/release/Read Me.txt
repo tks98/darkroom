@@ -1,0 +1,96 @@
+Darkroom for Mac · Beta 1 · Build 23
+Apple silicon · macOS Sonoma 14 or later
+
+This beta is ad hoc signed. It has no Apple Developer ID signature or
+notarization. macOS may block a downloaded copy. Leave security settings
+in place. For the project and setup guide, see
+https://github.com/tks98/darkroom
+
+Copy Darkroom Beta to Applications before opening it. Keep your originals
+and your existing projects backed up. Use a fresh test project.
+
+On the welcome screen, let Darkroom check your Mac. Choose Download files
+for the missing models and camera profiles. Allow about 700 MB plus space
+for your project. Darkroom runs GraXpert noise reduction on your Mac.
+You do not need the GraXpert app. The first colour calibration for a
+target also needs internet access. StarNet is optional and is not included.
+
+Use File → Import (Command-I) to open an RGB FITS or TIFF. Choose Process
+for a linear stack, Stretch only for cleaned linear data, or Edit for a
+finished photograph. JPEG and PNG go straight to editing. Darkroom creates
+a separate project and retains the original. A new MCP source session can
+also process a selected folder or file into a fresh project. Only grant
+access to inputs you trust. Keep projects and configuration private.
+
+Drop a Seestar S30, S30 Pro or S50 folder into the window. Check the
+frame count, processing preset and calibration. Choose Process. Check elapsed
+time and the frame, row and tile counts. Try a look, crop the image, press
+B to compare and choose Edit. Use the minus and plus buttons to fine-tune
+a value. Reset keeps your crop. Pinch to zoom and drag to pan.
+If the zoom buttons need more space, choose the current percentage to open
+the zoom menu. Command-0 always returns to Fit.
+Save a named version with Command-S. Try a different look with Command-K,
+then restore your saved edit from Versions. Press Command-E to export to
+Pictures → Darkroom Exports. Reopen Darkroom to check that your work resumes.
+
+If something goes wrong, note your Mac model, macOS version, stage and
+the exact message. Keep FITS, TIFF, project settings and logs private.
+Check screenshots for local paths or observing details before sharing.
+
+This build is based on darkroom, licensed under GPL-3.0-or-later.
+The licence is in the application bundle under Contents/Resources.
+
+Choose View → Explore the Sky (Shift-Command-X) on a solved image.
+Download the optional D3-Celestial catalogue when prompted. Toggle stars
+with S and deep-sky objects with D. Click an object to zoom. Press E to
+export a separate annotated JPEG. Labels reveal the target.
+
+Try Selective Edits (Shift-Command-M) on a galaxy or nebula. Select
+Subject and compare Enhance (D) with Smooth (S) at 100%. Neutral resets
+detail alone. Cancel leaves the project unchanged. Older apps cannot open
+histories saved by this build. Back up your projects before testing.
+
+Choose Guide (Command-J) to compare a treatment with your current edit.
+Try Gentle or Standard. Use 1–4 to check highlights, detail, stars and
+sky at 100%. Press F to fit or B to switch comparison views. Choose
+Cancel to discard it or Apply to keep it. Command-Z undoes the change.
+
+Try a folder containing several nights or targets. Choose a compatible
+group, then Review frames (Command-R). Click thumbnails to exclude frames.
+Warnings are advisory. Done keeps the selection for this import. Compare
+Recommended with Maximum detail or Max integration on separate projects.
+Keep the original folders connected and leave project exposure links intact.
+
+For a completed Mac project, choose File → Add Observations (Shift-Command-A).
+Select a new night of compatible lights. Check the combined exposure count,
+then choose Create revision. Leave all earlier source folders connected.
+Compare Nights (Command-Y) shows both results. Press E to compare edits or
+O to reopen the other project. New revisions start with the full frame.
+
+Choose Looks → Selective Edits (Shift-Command-M). Press 1, 2 or 3 to
+select the subject, stars or background. Press M to check the mask.
+White areas receive the most adjustment. Change brightness with − or =
+and try the saturation slider. Press B to compare, then Apply or Cancel.
+Keep a backup of project history before testing. Older builds cannot
+read histories saved with selective edits.
+
+For an optional local agent session, choose File → Create Agent Snapshot.
+Keep the snapshot private. It contains uncropped image pixels. A remote
+agent can receive previews unless you launch the bundled darkroom-cli with
+--metrics-only. Import a proposed JSON file with File → Import Agent Proposal
+while the original edit is active. Find the candidate under Versions.
+
+To keep sharing selected projects, choose File → Share Project with Agents.
+Check the name and privacy notice. File → Copy Agent Configuration provides
+a local MCP configuration. It lets agents receive image previews and suggest
+edits. Keep its paths private. Review suggestions under Versions. Stop
+sharing from File to remove the shared copy and its pending proposal.
+
+Choose Looks → Curves and Levels to adjust RGB or individual channels.
+Drag the orange markers to set the black and white points. Draw an ellipse
+to limit the adjustment. Review it at 100% before applying.
+
+Beta 1 keeps a recovery copy of your edits. If history is damaged, Darkroom
+preserves the unreadable data and tells you what it recovered. File → Show
+Edit History in Finder opens the private history folder. Keep your own backup.
+Close other versions of Darkroom before opening a project.

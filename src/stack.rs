@@ -634,7 +634,7 @@ fn fallback_dark_index(dark: Option<&Path>, candidates: &[(f64, PathBuf)]) -> us
 }
 
 pub fn run_stack<F: FnMut(&str)>(cfg: &StackConfig, log: F) -> Result<StackSummary> {
-    run_stack_mode(cfg, None, false, 0, log)?.ok_or_else(|| StageError::new("missing stack result"))
+    run_stack_mode(cfg, None, false, 0, None, log)?.ok_or_else(|| StageError::new("missing stack result"))
 }
 
 struct MeasuredFrame {
@@ -653,6 +653,7 @@ pub(crate) fn run_stack_mode(
     report: Option<crate::stack_report::Report>,
     write_maps: bool,
     crop_coverage: u8,
+    mosaic_depth: Option<&mut Vec<u32>>,
     mut log: impl FnMut(&str),
 ) -> Result<Option<StackSummary>> {
     let preview = report.is_some_and(|r| r.only);
@@ -862,6 +863,15 @@ pub(crate) fn run_stack_mode(
     // When spilling to a TempFile, funnel writes through one dedicated I/O thread (bounded
     // queue of 16 frames) so Rayon workers don't contend on filesystem extent locks.
     let t_p1 = Instant::now();
+    let measured = std::sync::atomic::AtomicUsize::new(0);
+    let total = cfg.subs.len();
+    crate::pipeline::progress("frames", 0, total);
+    let report_frame = || {
+        let done = measured.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        if done == total || done % total.div_ceil(100) == 0 {
+            crate::pipeline::progress("frames", done, total);
+        }
+    };
     let pass1: Vec<Result<MeasuredFrame>> =
         if let Some(st) = disk_ref {
             let (tx, rx) = std::sync::mpsc::sync_channel::<(usize, Vec<u16>)>(16);
@@ -884,6 +894,7 @@ pub(crate) fn run_stack_mode(
                             tx.send((slot, packed)).map_err(|_| {
                                 StageError::new("stack cache writer thread terminated unexpectedly")
                             })?;
+                            report_frame();
                             Ok(frame)
                         },
                     )
@@ -904,7 +915,7 @@ pub(crate) fn run_stack_mode(
                 .map_init(
                     || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
                     |(raw_buf, data_buf, lum_buf), (slot, path)| {
-                        process_sub(path, raw_buf, data_buf, lum_buf, slot < ram_slots)
+                        process_sub(path, raw_buf, data_buf, lum_buf, slot < ram_slots).inspect(|_| report_frame())
                     },
                 )
                 .collect()
@@ -1261,8 +1272,9 @@ pub(crate) fn run_stack_mode(
     }
 
     let mut maps = MapWriter::for_stack(
-        &cfg.out, out_w, out_h, weights.len(), write_maps, crop_coverage > 0,
+        &cfg.out, out_w, out_h, weights.len(), write_maps, crop_coverage > 0 || mosaic_depth.is_some(),
     )?;
+    crate::pipeline::progress("rows", 0, out_h);
     let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
         let label = gpu.label();
         log(&format!("stack: {label} backend"));
@@ -1345,6 +1357,7 @@ pub(crate) fn run_stack_mode(
                     writer.write_strip(off, &data)?;
                 }
                 y0 += sh;
+                crate::pipeline::progress("rows", y0, out_h);
             }
         } else {
             let strip_h_max = cpu_strip_height(canvas.width, homographies.len())?;
@@ -1378,6 +1391,7 @@ pub(crate) fn run_stack_mode(
                     writer.write_strip(off, &data)?;
                 }
                 y0 += sh;
+                crate::pipeline::progress("rows", y0, out_h);
             }
         }
         ("Rayon CPU".to_string(), r, g, b)
@@ -1480,6 +1494,10 @@ pub(crate) fn run_stack_mode(
         "darkroom v2 stack ({backend}, {} of {} frames, {method_str}, Winsorized)",
         kept_indices.len(), cfg.subs.len()
     )];
+    if let Some(depth) = mosaic_depth {
+        *depth = maps.as_mut().ok_or_else(|| StageError::new("missing mosaic coverage"))?
+            .take_depth(out_w, out_h)?;
+    }
     let (out_w, out_h) = if let Some(writer) = maps.as_mut().filter(|_| crop_coverage > 0) {
         let crop = writer.crop(out_w, out_h, crop_coverage)?;
         log(&format!(

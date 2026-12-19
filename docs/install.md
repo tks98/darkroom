@@ -1,6 +1,20 @@
-# Installing darkroom
+# Installing Darkroom
 
-darkroom is one native program. You can download a release or build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
+## Darkroom for Mac
+
+**Beta 1 (Build 23)** requires Apple silicon and macOS Sonoma 14 or later. The stable v2.0.0 download contains the command-line tool. The Mac app is in private testing. [Build from source](../macos/README.md#build-from-source) with Xcode and Rust or see the [test DMG notes](releases/macos-0.1.0-beta.1-build.23.md) if you have a copy. The test build is ad hoc signed. Apple has not notarized it.
+
+For an unidentified developer warning, macOS may offer **Open Anyway** in **System Settings → Privacy & Security**. This is a per-app trust decision. Read [Apple’s guidance](https://support.apple.com/en-us/102445) first. If you cannot verify the source, or macOS reports malware or damage, stop. Keep Gatekeeper enabled.
+
+Back up your projects and [edit history](../macos/README.md#edit-history-and-recovery-in-beta-1). From the test DMG, copy **Darkroom Beta** to Applications before opening it.
+
+![First launch showing Metal support and the background correction, noise reduction and camera profile downloads](images/mac/setup_b22_2026-12-19.png)
+
+Choose **Download files**. Allow about 700 MB plus separate room for projects. Choose **Continue** when all three files are ready. StarNet is optional. Keep an internet connection for the first colour calibration of a new field. See [setup and retry instructions](../macos/README.md#first-launch) or [choose your first folder](../macos/README.md#choose-what-to-open).
+
+## Command line
+
+The CLI is a native Rust program. You can download a release or build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
 
 | System | Stacking | AI models | Status |
 |---|---|---|---|
@@ -12,7 +26,7 @@ darkroom is one native program. You can download a release or build it from sour
 
 ## Download a release
 
-The [releases page](https://github.com/tks98/darkroom/releases) has a program for each system:
+The [stable CLI release](https://github.com/tks98/darkroom/releases/latest) has a program for each system:
 
 | File | System | GPU stacking | AI models |
 |---|---|---|---|
@@ -24,7 +38,7 @@ For CUDA, or for another system, build from source (below).
 
 1. Check the download against `SHA256SUMS.txt` on the same page: `shasum -a 256 <file>` on macOS, `sha256sum <file>` on Linux, `certutil -hashfile <file> SHA256` on Windows.
 2. Unpack it. On Windows, keep the DLLs in the same folder as `darkroom.exe`: they are the DirectML library that the AI models use.
-3. On macOS, the program is not signed, so macOS blocks it the first time. Either open System Settings > Privacy & Security and choose Open Anyway after the first attempt, or remove the quarantine flag yourself with `xattr -d com.apple.quarantine darkroom`. Only do this for a file whose checksum matches.
+3. macOS may block the downloaded CLI. You can build it from source below.
 4. Run `darkroom fetch-models`, then `darkroom doctor`.
 
 Put the folder on your `PATH`, or run the program from it as `./darkroom`.

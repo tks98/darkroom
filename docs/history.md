@@ -2,7 +2,7 @@
 
 darkroom started as one-off scripts for a single night of M31 data from a Seestar S30 Pro: 404 subs of 30 seconds, taken on 2026-11-15. I made the scripts into a package in five phases. This page records each change, why I made it and how I checked it. [Design notes](design-notes.md) has the internals.
 
-Until the last section, this page describes the Python version of darkroom, which drove Siril, GraXpert and StarNet. The current darkroom is a Rust rewrite (see [the Rust rewrite](#the-rust-rewrite)). Every measurement before that section comes from the Python version. I have not repeated them with the Rust version. Where an entry mentions Siril, GraXpert's program, `darkroom setup` or `.venv`, those no longer exist.
+Until the Rust rewrite, this page describes the Python version of darkroom, which drove Siril, GraXpert and StarNet. The current darkroom is a Rust rewrite (see [the Rust rewrite](#the-rust-rewrite)). Every measurement before that section comes from the Python version. I have not repeated them with the Rust version. Where an entry mentions Siril, GraXpert's program, `darkroom setup` or `.venv`, those no longer exist.
 
 ## Phase 1: the port
 
@@ -347,3 +347,59 @@ The optional `[finish] chroma` filter averages red minus green and blue minus gr
 | M42, with highlights at 0.55 in both versions | 0.60 | (532, 1040) | 2.88 → 1.66 |
 
 For each 96 × 96 patch on a 0–255 scale, subtract a Gaussian blur (sigma 1.5 pixels) from red minus blue. Report 1.4826 times the median absolute deviation of that residual. Real colour texture also contributes. These are local comparisons, not estimates of total image noise. Both controls default to zero. The original M42 stretch and all four original finishes reproduced their saved TIFFs byte for byte with the controls off.
+
+## Beta 1 build 16 · Automatic galaxy processing
+
+The original M81 plate solution had six Gaia matches at 2.12 pixels RMS. Retrying weak solutions on green and narrowing the matching catalogue produced 37 matches at 0.32 pixels RMS. The number of stars used for colour calibration rose from 65 to 1,021. All six bright reference stars checked by the sky overlay aligned. Colour stage version 3 rejects unrefined solutions and requires at least 15 matches within 1.5 pixels RMS.
+
+New automatic imports of recognised IRCUT galaxies without star separation check for a residual single-channel gradient after background extraction. Only M81 triggered subtraction in this sample. The galaxy recipe also uses 0.9 sky denoising and 0.6 finish chroma. Existing projects keep their saved settings. Broad emission in one channel can resemble a cast, so check the saved background when faint colour matters.
+
+I compared full-resolution automatic TIFFs with earlier imports of the same data. M81 and M110 used linear camera stacks. M31 and M42 used 36-light samples from multiple nights. The comparison used no star separation or manual edits.
+
+| Target | Exposure | Red minus green spread | Fine colour variation | Mean absolute RGB change |
+| --- | ---: | ---: | ---: | ---: |
+| M81 | 35 min | 32.58 → 9.40 | 26.25 → 9.74 | 9.12 |
+| M110 | 152 min | 6.98 → 7.24 | 13.89 → 4.32 | 4.70 |
+| M31 | 15 min | 1.91 → 1.89 | 3.44 → 1.35 | 3.93 |
+| M42 | 15 min 30 s | 1.85 → 1.85 | 1.52 → 1.52 | 0 |
+
+Values use a 0–255 scale. Divide each image into eight columns and twelve rows. Skip the central six columns of the middle eight rows. For the 48 remaining tiles, take channel medians every third pixel along both axes. Spread is the difference between the 95th and 5th percentiles of tile red minus green. For fine variation, measure absolute changes in red minus green and blue minus green over four horizontal pixels at native resolution. Take the median within each tile, then across tiles. Both measures include real structure. Mean absolute change covers all pixels and channels.
+
+M81 still shows some mottling. M110’s broad colour spread rose slightly despite less fine variation. Both raw stacks matched their earlier FITS files byte for byte, as did the final M42 TIFF.
+
+## Darkroom for Mac · Beta 1
+
+[Build 20](releases/macos-0.1.0-beta.1-build.20.md) brings the Rust pipeline to a SwiftUI workspace. Projects can span nights, preserve versions and recover edits. The app also imports existing images, offers local recommendations and supports optional agent access. See the [UI review](beta-ui-review.md) for tested workflows and limitations. Mac build numbers are independent of CLI versions.
+
+## S50 colour and shallow mosaic edges
+
+[Mac Beta 1, Build 21](releases/macos-0.1.0-beta.1-build.21.md) includes both changes below and keeps GraXpert 3.0.2 for noise reduction.
+
+The S50 preset selects the ZWO Seestar S50 sensor and maps the LP and IRCUT filters. Older versions could read 250 mm from the header but silently use the default IMX585 sensor and UV/IR Block filter for an LP capture. Existing project settings are preserved. See [updating an S50 project](tuning.md#cameras).
+
+On 100 ten-second Eagle lights, 86 frames survived selection. Automatic and explicitly configured S50 processing produced byte-identical colour-calibrated FITS files on the same background-corrected input. Both used 730 SPCC stars. Relative to the previous fallback, pooled R/G increased 0.42% and B/G fell 1.57% for 504 isolated bright peaks measured in radius-five apertures with a local background from radii 8–10. This compares configurations on one field. It does not establish absolute colour accuracy.
+
+The default [mosaic crop](configuration.md#stack) now checks exposure counts before background extraction. For Heart, 165 of 200 ten-second lights contributed. The 4,126 × 3,408 full FITS and the explicit `rotate` result matched the earlier files byte for byte. The automatic crop kept 71.0% of the wide rectangle, with at least nine samples per colour before rejection. Every retained RGB value matched the corresponding wide-stack value exactly, offset by 77 columns and 298 rows. The plate solution moved with the crop.
+
+| Heart, CLI nebula look with stars kept | Wide | Automatic |
+|---|---:|---:|
+| Size after the 25° turn | 2,956 × 2,319 | 2,607 × 1,866 |
+| Gaia matches / RMS in pixels | 16 / 0.88 | 173 / 0.33 |
+| Corner variation after colour calibration, ×10⁻⁶ | 293.5 | 141.8 |
+| Corner variation after denoising, ×10⁻⁶ | 199.3 | 73.8 |
+
+For each 160 × 160 corner, take the median absolute deviation of the horizontal second difference of mean RGB and divide by 0.67449 × √6. Report the median of the four corners. These are different sky regions. The measurement includes real structure and describes how noisy the new borders look. The denoiser stayed at GraXpert 3.0.2, strength 0.60 and stride 192. Some edge noise remains.
+
+The Mac import worker processed both sessions with its recommended Nebula recipe, including GHS and 0.6 chroma smoothing. The final Heart TIFF's median corner variation fell from 0.08975 to 0.06383 on a 0–1 scale (29%). In a separate trial, [sky strength](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength) of 0.9 brought it to 0.04094. This also affects faint detail away from the edges, so the default denoise settings stay unchanged.
+
+Both sessions are [Markus Pössel’s Seestar observations](https://zenodo.org/records/17843622), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Darkroom stacked, cropped, background-corrected and colour-calibrated the exposures, then denoised, stretched and finished the comparison images.
+
+## Mac Beta 1, Build 22
+
+Fixed a vertical flip in early processing previews for images without a row-order tag. During setup, Darkroom now cleans up an interrupted helper’s partial model file. The interface explains the first denoising batch and tells users what to do when a night has no new frames.
+
+The [Sonoma walkthrough](beta-ui-review.md#sonoma-1461-builds-21-and-22) used two nights of M42 exposures. On the first-night repeat, the four checked linear FITS files, finished TIFF and exported JPEG matched Build 21 byte for byte. See the [Build 22 test guide](releases/macos-0.1.0-beta.1-build.22.md).
+
+## Mac Beta 1, Build 23
+
+At custom zoom levels the editor now switches to a percentage menu when the full control would crowd the project name or status. Wide windows keep the zoom shortcuts. The [Sonoma checks](beta-ui-review.md#build-23-zoom-and-export) cover switching looks, comparing versions and exporting M42. Image processing is unchanged.

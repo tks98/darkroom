@@ -1,6 +1,6 @@
 # How it works
 
-darkroom is one Rust program. It runs seven stages, plus an optional deconvolution stage that is off by default. Each stage reads the file of the previous stage from the work directory and writes its own file. You can thus run any stage again without the stages before it. Each stage writes its log to `<work>/logs/<stage>.log`.
+The Mac app and CLI share the Rust processing engine. On the [Mac processing screen](../macos/README.md#process-the-exposures), the checklist marks the current stage and the preview shows the latest available image. This page describes processing from raw exposures. [Photograph imports](../macos/README.md#import-a-photograph) can start later in the pipeline. It runs seven stages, plus an optional deconvolution stage that is off by default. Each stage reads the file of the previous stage from the work directory and writes its own file. You can thus run any stage again without the stages before it. Each stage writes its log to `<work>/logs/<stage>.log`.
 
 | Stage | What runs | Reads | Writes |
 |---|---|---|---|

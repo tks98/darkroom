@@ -11,7 +11,7 @@ use crate::image_io::{
     write_jpeg_rgb, write_tiff_u16_rgb, BorderMode, RgbImage,
 };
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct FinishParams {
     pub gamma: f64,
     pub star_strength: f64,
@@ -405,8 +405,9 @@ pub fn aspect_box(
     (x0, y0, w, h)
 }
 
-fn crop_rgb(img: &RgbImage, x0: usize, y0: usize, w: usize, h: usize) -> Result<RgbImage> {
-    if w == 0 || h == 0 || x0 + w > img.width || y0 + h > img.height {
+pub fn crop_rgb(img: &RgbImage, x0: usize, y0: usize, w: usize, h: usize) -> Result<RgbImage> {
+    if w == 0 || h == 0 || x0.checked_add(w).is_none_or(|x| x > img.width)
+        || y0.checked_add(h).is_none_or(|y| y > img.height) {
         return Err(StageError::new(format!(
             "crop {x0},{y0},{w},{h} does not fit in the {}x{} image",
             img.width, img.height
@@ -543,6 +544,31 @@ pub fn run_finish<F: FnMut(&str)>(
     p: &FinishParams,
     mut log: F,
 ) -> Result<()> {
+    let out_img = render_finish(original_path, starless_path, p, &mut log)?;
+    let tif_dst = Path::new(&format!("{}.tif", out_base.display())).to_path_buf();
+    let jpg_dst = Path::new(&format!("{}.jpg", out_base.display())).to_path_buf();
+    let (r_tif, r_jpg) = rayon::join(
+        || write_tiff_u16_rgb(&tif_dst, &out_img),
+        || write_jpeg_rgb(&jpg_dst, &out_img, 95),
+    );
+    r_tif?;
+    r_jpg?;
+    log(&format!(
+        "saved {}.tif/.jpg ({}x{}x3)",
+        out_base.display(),
+        out_img.height,
+        out_img.width
+    ));
+    Ok(())
+}
+
+/// Full precision finish pixels, without the pipeline's file encoders.
+pub fn render_finish<F: FnMut(&str)>(
+    original_path: &Path,
+    starless_path: Option<&Path>,
+    p: &FinishParams,
+    mut log: F,
+) -> Result<RgbImage> {
     let orig = read_tiff_rgb(original_path)?;
     let w = orig.width;
     let h = orig.height;
@@ -718,21 +744,7 @@ pub fn run_finish<F: FnMut(&str)>(
         smooth_chroma(&mut out_img, p.chroma as f32);
     }
     check_finite(&out_img.data, "finish")?;
-    let tif_dst = Path::new(&format!("{}.tif", out_base.display())).to_path_buf();
-    let jpg_dst = Path::new(&format!("{}.jpg", out_base.display())).to_path_buf();
-    let (r_tif, r_jpg) = rayon::join(
-        || write_tiff_u16_rgb(&tif_dst, &out_img),
-        || write_jpeg_rgb(&jpg_dst, &out_img, 95),
-    );
-    r_tif?;
-    r_jpg?;
-    log(&format!(
-        "saved {}.tif/.jpg ({}x{}x3)",
-        out_base.display(),
-        out_img.height,
-        out_img.width
-    ));
-    Ok(())
+    Ok(out_img)
 }
 
 #[test]

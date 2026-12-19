@@ -305,3 +305,46 @@ Before these changes, the first PC runs had the subs and the work folder on a SA
 ### Optional colour smoothing
 
 With `[finish] chroma` enabled, the filter works on the cropped image and holds three extra float32 values per pixel, about 53 MB for the 1714 × 2571 M31 export. It visits at most 81 neighbours per pixel. On the M1 Max one release finish run on M31 took 1.2 s at 0.6, compared with 1.1 s with the filter off. These are single runs including export. At zero the allocation and filtering are skipped.
+
+### macOS live drafts
+
+The Mac workspace estimates slider changes on the last completed image. Full-resolution finishing and export still use the Rust pipeline. On an M1 Max, the prototype took 1.7–3.6 ms per warm draft across M31, M42, M81 and M110. The range covers the median of 12 runs for each field and slider, including GPU readback. It excludes initial shader compilation, source upload and SwiftUI presentation.
+
+For each control, compare the draft with a full Rust render using the same change from the saved settings. Resample both to 256 × 512 in sRGB and take the mean absolute difference over RGB, on a 0–255 scale. This is a whole-field check. It can miss conspicuous errors at individual stars.
+
+| Control change | Mean absolute difference across the four fields (range) |
+| --- | ---: |
+| Midtone level +0.05 | 0.31–0.75 |
+| Saturation +0.25 | 0.16–1.71 |
+| Colour noise reduction +0.60 | 0.12–0.20 |
+| Black point +0.02 | 2.22–2.62 |
+| Green removal +0.15 | 0.02–0.20 |
+
+A display-space sharpening estimate was farther from the full result than the unchanged image on all four targets. Star gamma and highlight compression also failed that comparison on some targets. Those controls use the full renderer only. The remaining approximations were closer than the unchanged image in these trials. Reversing an earlier change, especially saturation or smoothing, can be less accurate because the displayed image has already lost information.
+
+## Beta 1 editing previews
+
+The Mac helper keeps one Rust experiment for repeated local edits. Its key includes resolved Finish parameters and SHA-256 digests of the stretched and optional starless TIFFs. It checks them again after a fresh Finish render. The base is rounded to TIFF16 precision in memory before editing. Each request writes one preview TIFF. The regular pipeline still writes both TIFF and JPEG. Automatic masks are calculated only when needed. The 192 MiB retention limit covers the reference and two masks, excluding transient allocations, the app's image and output buffers.
+
+On the development Mac, an alternating Alpha 14 and Beta 1 comparison used finished M31 and M42 projects from multi-night samples and M81 and M110 from linear stacks. Each row gives one first Beta render and the median of seven subsequent requests with the same Finish settings. The seven requests included neutral, curves, inverted mask, subject detail, subject light, mask display and crop. Times include helper communication, rendering, writing and reading the TIFF. They exclude SwiftUI debounce, decoding and display. The Beta helper was already running. These are single-session measurements.
+
+| Project | First Beta render | Alpha 14 median | Beta 1 median |
+|---|---:|---:|---:|
+| M31 | 358 ms | 427 ms | 44 ms |
+| M42 | 304 ms | 390 ms | 37 ms |
+| M81 | 298 ms | 434 ms | 65 ms |
+| M110 | 270 ms | 451 ms | 62 ms |
+
+All 40 TIFF comparisons matched byte for byte, including a change to Finish saturation and a return to the previous settings. A first automatic mask or a change to Finish still costs more than moving a curve on a cached frame. On M81, the first request requiring automatic masks took 192 ms.
+
+### Beta 1 processing previews
+
+On macOS the processing page reuses a selected exposure thumbnail during stacking. A separate utility-priority helper samples completed RGB FITS products at stage transitions. It reads one row per output row per channel, averages horizontal bins and applies a temporary linked stretch to linear data. The longest side is at most 512 pixels. The helper uses one Rayon worker and returns a JPEG through a pipe. It writes no preview files. Newer previews supersede unfinished ones, and the pipeline never waits for them.
+
+On an M1 Max with the 1,499 × 3,492 M42 sample, standalone helper invocations took 0.56 seconds for the first launch and about 0.10 seconds each thereafter, with 10–12 MB peak resident memory per process. An instrumented Mac workspace run with 36 lights showed the first exposure, stack, background correction, colour calibration, denoise and stretch in 13.6 seconds overall. The final TIFF matched build 16 byte for byte. This measures one run, not the difference in processing time with previews disabled.
+
+### Automatic mosaic framing
+
+Only automatic mosaics need the extra depth pass for framing. Integration reuses the diagnostic strip to accumulate one 32-bit count per canvas pixel. No diagnostic FITS files are written unless requested. A second 32-bit count per wide-crop pixel records the weakest sample support across the rotation kernel. Both arrays are released before RGB resampling. On the 4,126 × 3,408 Heart canvas these two arrays total about 84 MB while they coexist. This excludes the strip and the image buffers.
+
+The [Heart check](history.md#s50-colour-and-shallow-mosaic-edges) reduced denoise work from 208 to 140 tiles at stride 192. Single fields and explicit `mosaic_crop` modes `rotate`, `rect` and `none` keep their previous processing paths. An explicit `crop_coverage` still takes precedence and uses its own measured upright crop.

@@ -328,6 +328,7 @@ pub fn run_bge<F: FnMut(&str)>(
     dst: &Path,
     bg_dst: &Path,
     smoothing: f64,
+    residual_chroma: bool,
     cpu: bool,
     mut log: F,
 ) -> Result<()> {
@@ -401,7 +402,7 @@ pub fn run_bge<F: FnMut(&str)>(
             .copy_from_slice(&bg_small[src_off..src_off + BGE_INNER * 3]);
     }
     let unpadded = bge_gaussian_blur(&unpadded, BGE_INNER, BGE_INNER, 3.0);
-    let bg = bilinear_resize_hwc(&unpadded, BGE_INNER, BGE_INNER, 3, w, h);
+    let mut bg = bilinear_resize_hwc(&unpadded, BGE_INNER, BGE_INNER, 3, w, h);
 
     let mean: f64 = bg.par_iter().map(|&v| v as f64).sum::<f64>() / bg.len().max(1) as f64;
     let mean_f32 = mean as f32;
@@ -415,6 +416,12 @@ pub fn run_bge<F: FnMut(&str)>(
             *c = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
         });
 
+    if residual_chroma {
+        match crate::residual::correct(&mut corrected, &mut bg, w, h) {
+            Some(c) => log(&format!("bge: reduced coherent {} background cast", ["red","green","blue"][c])),
+            None => log("bge: no dominant colour gradient, leaving the model unchanged"),
+        }
+    }
     log(&format!(
         "bge done in {:.2}s (model {BGE_VERSION}, smoothing {smoothing})",
         t0.elapsed().as_secs_f64()
@@ -825,6 +832,7 @@ fn predict_denoise(
 
     let mut prev_out: Option<(usize, usize, Vec<f32>, Vec<f32>)> = None;
     let mut b = 0usize;
+    crate::pipeline::progress("tiles", 0, n);
     while b < n {
         let count = (n - b).min(dn_batch);
         let next_b = b + dn_batch;
@@ -864,6 +872,7 @@ fn predict_denoise(
             Ok(valid_tiles.to_vec())
         })?;
 
+        crate::pipeline::progress("tiles", b + count, n);
         if (b / dn_batch) % 50 == 0 {
             log(&format!(
                 "  {}/{n} tiles  {:.1}s",

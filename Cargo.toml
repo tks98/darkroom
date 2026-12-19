@@ -4,7 +4,7 @@ version = "2.0.0"
 edition = "2021"
 resolver = "3"
 rust-version = "1.86"
-description = "Pure-Rust cross-platform GPU astrophotography pipeline: stack, BGE, SPCC, denoise, deconv, stretch, star removal, finish"
+description = "GPU-accelerated Rust engine and CLI for deep-sky stacking, colour calibration, editing and agent workflows"
 license = "GPL-3.0-or-later"
 
 [[bin]]
@@ -37,6 +37,7 @@ chrono-tz = "0.10"
 base64 = "0.22"
 rand = "0.8"
 dirs = "6.0"
+image = { version = "=0.25.8", default-features = false, features = ["png", "jpeg", "tiff"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

@@ -6,6 +6,8 @@ I made these images with the Rust version in December 2026, with optional [highl
 
 I took M31, M42 and M81/M82 from the same suburban site, under a Bortle 6 sky. A light-pollution atlas puts its brightness at about 19.3 mag/arcsec². I did not measure it. The scope is a ZWO Seestar S30 Pro in equatorial mode: 160 mm focal length and a Sony IMX585 one-shot-colour sensor. Calibration used its own 5-frame master dark, with no flats or bias.
 
+The [Mac walkthrough](../macos/README.md#from-exposures-to-a-photograph) uses a shorter Orion Nebula stack with 31 frames and stars kept. The [M42 image below](#m42-the-orion-nebula) uses 703 frames.
+
 ## M31, the Andromeda Galaxy
 
 ![M31, the Andromeda Galaxy, running diagonally across a dense star field: a cream-gold core, a golden inner disk with brown dust lanes, and fainter lilac outer arms with the blue star cloud NGC 206, with M32 below the core and M110 at upper right.](images/m31_final_2026-12-12.jpg)
