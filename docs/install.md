@@ -2,11 +2,21 @@
 
 ## Darkroom for Mac
 
-**Beta 1 (Build 24)** requires Apple silicon and macOS Sonoma 14 or later. The stable v2.0.0 download contains the command-line tool. The Mac app is in private testing. [Build from source](../macos/README.md#build-from-source) with Xcode and Rust or see the [test DMG notes](releases/macos-0.1.0-beta.1-build.24.md) if you have a copy. The test build is ad hoc signed. Apple has not notarized it.
+**[Download Beta 1 (Build 24)](https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg.sha256) · [Release notes and source](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24)
 
-For an unidentified developer warning, macOS may offer **Open Anyway** in **System Settings → Privacy & Security**. This is a per-app trust decision. Read [Apple’s guidance](https://support.apple.com/en-us/102445) first. If you cannot verify the source, or macOS reports malware or damage, stop. Keep Gatekeeper enabled.
+You need an Apple silicon Mac with macOS Sonoma 14 or later. This public beta is ad hoc signed. It has no Apple Developer ID signature or notarization. The stable v2.0.0 download contains the command-line tool. You can also [build from source](../macos/README.md#build-from-source).
 
-Back up your projects and [edit history](../macos/README.md#edit-history-and-recovery-in-beta-1). From the test DMG, copy **Darkroom Beta** to Applications before opening it.
+1. Back up your projects and [edit history](../macos/README.md#edit-history-and-recovery-in-beta-1). Download the DMG and its SHA-256 file from the same GitHub release.
+2. In Terminal, run this command in the folder containing both files. Stop if verification fails.
+
+   ```sh
+   shasum -a 256 -c Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg.sha256
+   ```
+
+3. Open the DMG, drag **Darkroom Beta** to **Applications**, eject the disk image and open the installed app.
+4. If macOS cannot verify the developer or check the app for malicious software, dismiss the alert. Only if you trust the download, go to **System Settings → Privacy & Security**. Under Security, find **Darkroom Beta** and choose **Open Anyway** if offered. Confirm the prompt for this app only. See [Apple’s instructions](https://support.apple.com/en-us/102445).
+
+Leave Gatekeeper enabled. Stop if macOS reports malware or damage, if the source is uncertain or if the exception is unavailable. A checksum verifies file integrity. It does not establish publisher identity.
 
 ![First launch showing Metal support and the background correction, noise reduction and camera profile downloads](images/mac/setup_b22_2026-12-19.png)
 

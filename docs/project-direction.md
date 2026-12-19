@@ -104,7 +104,7 @@ Keep new editing surfaces, the personal atlas and additional stacking options on
 
 ### Beta and 1.0
 
-Beta 1 focuses on beginner usability, crash recovery, migration, accessible keyboard and small-screen workflows, private test distribution and external feedback. Beta 2 expands hardware, storage, operating system and compatibility testing. For public Mac distribution obtain Developer ID signing and notarization and verify a downloaded build on another Mac. Ship 1.0 when a new user can import, finish, resume, add observations and export reliably.
+Beta 1 focuses on beginner usability, crash recovery, migration, accessible keyboard and small-screen workflows, public beta testing and external feedback. Build 24 is ad hoc signed. Beta 2 expands hardware, storage, operating system and compatibility testing. Plan for Developer ID signing, notarization and a downloaded install on another Mac before the stable release. Ship 1.0 when a new user can import, finish, resume, add observations and export reliably.
 
 ## Evidence and safeguards
 
