@@ -1,8 +1,8 @@
-# Darkroom for Mac · Beta 1 (Build 23)
+# Darkroom for Mac · Beta 1 (Build 24)
 
 This walkthrough follows 36 exposures of the Orion Nebula from a Seestar S30 Pro. You can follow along with your own S30, S30 Pro or S50 folder. If you already have a stack or a finished picture, skip to [Import a photograph](#import-a-photograph).
 
-**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. Build 23 is a private test build. See [installation options](../docs/install.md#darkroom-for-mac) and the [release notes](../docs/releases/macos-0.1.0-beta.1-build.23.md). Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
+**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. Build 24 is a private test build. See [installation options](../docs/install.md#darkroom-for-mac) and the [release notes](../docs/releases/macos-0.1.0-beta.1-build.24.md). Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
 
 [Set up](#first-launch) · [Choose a folder](#from-exposures-to-a-photograph) · [Export](#export-a-photograph) · [Edit](#one-editing-session) · [Add a night](#living-projects) · [Resume](#recover-an-interrupted-import) · [Build from source](#build-from-source)
 
@@ -416,9 +416,11 @@ bash macos/package-alpha.sh
 (cd target/beta && shasum -a 256 -c *.dmg.sha256)
 ```
 
-The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
+Packaging uses Python 3.9 or later and dmgbuild. Neither is required to run Darkroom. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 23. The CLI has its own version. **About Darkroom** identifies the build.
+On the first build, the packager downloads [supplemental licence texts](../docs/releases/README.md#checking-licences-and-source) over HTTPS and verifies each SHA-256 digest. It reuses verified files in `target/notice-cache`. A different ONNX Runtime archive or a change to the reviewed notices stops packaging. Use a clean checkout for a source link to the exact commit.
+
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 24. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -457,7 +459,9 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 The screenshots show native views from Builds 22 and 23 with a real M42 project. The source contains no separate StarNet layer. The processing and recovery screens replay example states. Elapsed time in the walkthrough is illustrative. The [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22) and [Build 22 checks](../docs/beta-ui-review.md#build-22-release-checks) cover the packaged app.
 
 <details>
-<summary>Changes in Builds 16–23</summary>
+<summary>Changes in Builds 16–24</summary>
+
+**Build 24** includes source information and third-party notices in the app. See the [installer notes](../docs/releases/macos-0.1.0-beta.1-build.24.md).
 
 **Build 23** keeps the project status on one line at custom zoom levels. See the [zoom and export checks](../docs/beta-ui-review.md#build-23-zoom-and-export).
 

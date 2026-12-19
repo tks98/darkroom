@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
 name="Darkroom Beta"
 version=0.1.0
-build=23
+build=24
 label="Beta 1"
 identifier=com.github.tks98.darkroom.beta
 stem="Darkroom-$version-beta.1-build.$build-macOS-arm64-adhoc"
@@ -15,9 +15,18 @@ builder="${DMGBUILD:-$PWD/target/dmg-tools/bin/dmgbuild}"
 mkdir -p "$out"
 tmp=$(mktemp -d "$out/staging.XXXXXXXX")
 mount="$tmp/mounted"
+eject_image() {
+    # Finder or a just-exited smoke test can briefly hold the volume open.
+    local delay
+    for delay in 1 2 3; do
+        hdiutil detach "$mount" && return 0
+        sleep "$delay"
+    done
+    hdiutil detach "$mount"
+}
 cleanup() {
     if mount | grep -Fq " on $mount ("; then
-        hdiutil detach "$mount" >/dev/null || return 1
+        eject_image >/dev/null || return 1
     fi
     rm -rf "$tmp"
 }
@@ -33,15 +42,33 @@ mkdir -p "$bin" "$resources" "$tmp/Darkroom.iconset" "$mount"
 unset MACOSX_DEPLOYMENT_TARGET
 export CARGO_TARGET_DIR="$PWD/target/alpha-engine"
 export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$HOME=/build"
-cargo build --release --locked --example workspace --bin darkroom
+cargo build --release --locked --example workspace --bin darkroom \
+    --message-format=json-render-diagnostics >"$tmp/build.jsonl"
+python3 macos/release/notices.py "$tmp/build.jsonl" "$resources"
+notices="$PWD/macos/release/notices.sha256"
+(cd "$resources" && shasum -a 256 -c "$notices") || {
+    echo "Review the changed notices before updating macos/release/notices.sha256." >&2
+    exit 1
+}
 cp "$CARGO_TARGET_DIR/release/darkroom" "$bin/darkroom-cli"
 cp "$CARGO_TARGET_DIR/release/examples/workspace" "$bin/workspace"
 swiftc -O -swift-version 5 -target arm64-apple-macosx14.0 macos/*.swift -o "$bin/Darkroom"
 swift macos/release/icon.swift "$tmp/Darkroom.iconset"
 iconutil -c icns "$tmp/Darkroom.iconset" -o "$resources/Darkroom.icns"
 cp LICENSE "$resources/LICENSE.txt"
-cp "macos/release/Read Me.txt" "$stage/"
+install -m 644 "macos/release/Read Me.txt" "$stage/Read Me.txt"
 
+# Development builds may have uncommitted files. Only identify a source
+# revision when the tracked inputs match and no extra source files exist.
+repo=https://github.com/tks98/darkroom
+source_url="$repo (local build, exact source revision unavailable)"
+if revision=$(git rev-parse --verify HEAD 2>/dev/null) &&
+    changes=$(git status --porcelain --untracked-files=all -- Cargo.toml Cargo.lock rust-toolchain.toml \
+        LICENSE src examples macos presets shaders) && [[ -z "$changes" ]]; then
+    source_url="$repo/tree/$revision"
+fi
+printf '%s\n' "Darkroom for Mac · $label · Build $build" "$source_url" >"$resources/Source.txt"
+cat "$resources/Source.txt"
 
 cat >"$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -105,6 +132,11 @@ codesign --verify --strict "$mounted/Contents/MacOS/workspace"
 [[ $(plutil -extract CFBundleShortVersionString raw "$mounted/Contents/Info.plist") == "$version" ]]
 [[ $(plutil -extract CFBundleIdentifier raw "$mounted/Contents/Info.plist") == "$identifier" ]]
 grep -Fxq "Darkroom for Mac · $label · Build $build" "$mount/Read Me.txt"
+cmp "macos/release/Read Me.txt" "$mount/Read Me.txt"
+installed="$mounted/Contents/Resources"
+cmp LICENSE "$installed/LICENSE.txt"
+cmp "$resources/Source.txt" "$installed/Source.txt"
+(cd "$installed" && shasum -a 256 -c "$notices")
 if [[ -n $(find "$mounted" -type f \( -iname '*.onnx' -o -iname '*.pt' -o -iname '*.pth' \) -print -quit) ]]; then
     echo "Unexpected model weights in the application bundle." >&2
     exit 1
@@ -136,7 +168,7 @@ for i in "${!files[@]}"; do
     check_setup "files.$i.id" "${files[$i]}"
     check_setup "files.$i.state" missing
 done
-hdiutil detach "$mount"
+eject_image
 mv "$tmp/$stem.dmg" "$out/"
 (cd "$out" && shasum -a 256 "$stem.dmg" >"$stem.dmg.sha256" && shasum -a 256 -c "$stem.dmg.sha256")
 echo "Ad hoc signed, not notarized: $out/$stem.dmg"

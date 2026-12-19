@@ -1,4 +1,4 @@
-Darkroom for Mac · Beta 1 · Build 23
+Darkroom for Mac · Beta 1 · Build 24
 Apple silicon · macOS Sonoma 14 or later
 
 This beta is ad hoc signed. It has no Apple Developer ID signature or
@@ -37,8 +37,10 @@ If something goes wrong, note your Mac model, macOS version, stage and
 the exact message. Keep FITS, TIFF, project settings and logs private.
 Check screenshots for local paths or observing details before sharing.
 
-This build is based on darkroom, licensed under GPL-3.0-or-later.
-The licence is in the application bundle under Contents/Resources.
+Darkroom uses GPL-3.0-or-later. In Finder, Control-click Darkroom Beta,
+choose Show Package Contents and open Contents → Resources. Source.txt
+identifies the source. LICENSE.txt, Third-Party Notices.txt and
+Rust Library Notices.html contain the licences and acknowledgements.
 
 Choose View → Explore the Sky (Shift-Command-X) on a solved image.
 Download the optional D3-Celestial catalogue when prompted. Toggle stars
