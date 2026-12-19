@@ -1,8 +1,8 @@
-# Darkroom for Mac · Beta 1 (Build 22)
+# Darkroom for Mac · Beta 1 (Build 23)
 
 This walkthrough follows 36 exposures of the Orion Nebula from a Seestar S30 Pro. You can follow along with your own S30, S30 Pro or S50 folder. If you already have a stack or a finished picture, skip to [Import a photograph](#import-a-photograph).
 
-**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. Build 22 is a private test build. See [installation options](../docs/install.md#darkroom-for-mac) and the [release notes](../docs/releases/macos-0.1.0-beta.1-build.22.md). Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
+**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. Build 23 is a private test build. See [installation options](../docs/install.md#darkroom-for-mac) and the [release notes](../docs/releases/macos-0.1.0-beta.1-build.23.md). Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
 
 [Set up](#first-launch) · [Choose a folder](#from-exposures-to-a-photograph) · [Export](#export-a-photograph) · [Edit](#one-editing-session) · [Add a night](#living-projects) · [Resume](#recover-an-interrupted-import) · [Build from source](#build-from-source)
 
@@ -129,6 +129,10 @@ Open a [finished project](#project-library) and choose **Edit**. For a command-l
 1. Start at **Fit** to see the whole frame. **Fill** uses the canvas. Double-click to switch between Fit and 100%. Pinch, turn the mouse wheel or hold Option while scrolling to zoom around the pointer. Drag or scroll with two fingers to pan. Use ⌘= and ⌘− to zoom from the centre, ⌘0 to fit and ⌃⌘F for full screen.
 2. Try the Dramatic look or move **Brightness** to the right. Check the nebula’s bright centre and the sky between stars. After a 180 ms pause Darkroom renders the full-resolution finish. **Cancel** stops a preview and keeps your settings. **Resume preview** (⌘Return) retries it.
 3. After the render finishes, choose **Compare** (B). Drag the divider. Both sides use the same crop, zoom and position. Before shows the original processed TIFF. After shows your edit. Press B again to exit.
+
+When the zoom buttons need more space, click the percentage beside **Versions** to choose a preset. Widening the window brings the buttons back. Hold the pointer over a shortened project name to read it in full.
+
+![Orion Nebula at 103% with the zoom menu beside Versions and the Looks panel open](../docs/images/mac/custom_zoom_b23_2026-12-19.png)
 
 ![Orion at matching zoom on either side of the Before and After divider, with brightness and saturation increased on the right](../docs/images/mac/compare_b22_2026-12-19.png)
 
@@ -414,7 +418,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 22. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 23. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
@@ -450,10 +454,12 @@ Run `bash macos/test.sh` for offline Swift and helper integration checks with a 
 
 ## Build history and checks
 
-The screenshots show the native Build 22 views with a real M42 project. The source contains no separate StarNet layer. The processing and recovery screens replay example states. Elapsed time in the walkthrough is illustrative. The [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22) and [Build 22 checks](../docs/beta-ui-review.md#build-22-release-checks) cover the packaged app.
+The screenshots show native views from Builds 22 and 23 with a real M42 project. The source contains no separate StarNet layer. The processing and recovery screens replay example states. Elapsed time in the walkthrough is illustrative. The [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22) and [Build 22 checks](../docs/beta-ui-review.md#build-22-release-checks) cover the packaged app.
 
 <details>
-<summary>Changes in Builds 16–22</summary>
+<summary>Changes in Builds 16–23</summary>
+
+**Build 23** keeps the project status on one line at custom zoom levels. See the [zoom and export checks](../docs/beta-ui-review.md#build-23-zoom-and-export).
 
 **Build 22** fixes a vertical flip in early Seestar previews. It also cleans up partial model downloads if the helper exits unexpectedly during setup, shows activity during the first denoising batch and gives a clearer explanation for duplicate nights. See the [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22).
 

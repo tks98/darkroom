@@ -242,10 +242,15 @@ struct Workspace: View {
                             GeometryReader { bounds in
                                 let compact = bounds.size.width < 740
                                 HStack(spacing:8) {
-                                    if bounds.size.width >= 510 { Text(item.title).font(.headline).lineLimit(1).truncationMode(.middle) }
+                                    if bounds.size.width >= 510 {
+                                        Text(item.title).font(.headline).lineLimit(1).truncationMode(.middle)
+                                            .frame(minWidth:compact ? 80 : 108,alignment:.leading)
+                                            .help(item.title)
+                                    }
                                     let draft = library.draft != nil
                                     Text(draft ? "Live draft" : library.before != nil ? "Before / After" : item.preview == nil ? "Processed" : "Edited")
                                         .font(.caption.weight(.medium)).foregroundStyle(draft ? Color.orange : accent)
+                                        .fixedSize()
                                         .padding(.horizontal,8).padding(.vertical,3)
                                         .background((draft ? Color.orange : accent).opacity(0.13), in:Capsule())
                                         .help(draft ? "Approximate Metal preview. Wait for the full render to judge fine detail." : "Full-resolution image")
@@ -276,10 +281,11 @@ struct Workspace: View {
                                             Text(String(format:"%.0f%%",position.zoom*100)).tag(position.zoom)
                                         }
                                     }.labelsHidden()
-                                    if compact {
+                                    // A custom zoom adds a fifth segment. Measure it with
+                                    // the current title, status and optional Nights menu.
+                                    ViewThatFits(in:.horizontal) {
+                                        if !compact { zoom.pickerStyle(.segmented).fixedSize() }
                                         zoom.pickerStyle(.menu).frame(width:94)
-                                    } else {
-                                        zoom.pickerStyle(.segmented).fixedSize()
                                     }
                                 }.padding(.horizontal,12).frame(width:bounds.size.width,height:46)
                             }.frame(height:46)

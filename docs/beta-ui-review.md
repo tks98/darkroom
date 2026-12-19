@@ -1,10 +1,10 @@
 # Beta 1 macOS interface review
 
-December 2026 · Builds 17–22
+December 2026 · Builds 17–23
 
 **Recommendation.** Stay in Beta 1. A beginner should be able to open the folder they have, understand the current step, recover a session and export a photograph. The next release decision needs observations of first-time users.
 
-The [illustrated walkthrough](../macos/README.md#from-exposures-to-a-photograph) follows a two-night M42 sample. See [Build 22 release checks](#build-22-release-checks) for the packaged app results.
+The [illustrated walkthrough](../macos/README.md#from-exposures-to-a-photograph) follows a two-night M42 sample. See the [Build 22 pipeline checks](#build-22-release-checks) and [Build 23 zoom and export checks](#build-23-zoom-and-export).
 
 ## What changed in build 18
 
@@ -118,4 +118,14 @@ Record each task as independent, prompted or blocked. Note the first wrong turn 
 
 ## Build 22 documentation check
 
-With Looks open at a content size of 1,120 × 712 points, zooming the Orion Nebula to 103% added a fifth segment to the zoom control. The target name shortened and the Processed badge wrapped onto two lines. This was visible in the native SwiftUI view during screenshot capture. **Fit** removed the extra segment. Check the header with custom zoom, longer target names and a narrow inspector before the next build.
+With Looks open at a content size of 1,120 × 712 points, zooming the Orion Nebula to 103% added a fifth segment to the zoom control. The target name shortened and the Processed badge wrapped onto two lines. This was visible in the native SwiftUI view during screenshot capture. **Fit** removed the extra segment.
+
+## Build 23 zoom and export
+
+The [new header](images/mac/custom_zoom_b23_2026-12-19.png) keeps the status on one line. At 1,120 × 712 points on the test Mac, the 103% menu left room for Orion Nebula and Processed. Sonoma could fit all five zoom segments at the same width. Both layouts retain the selected percentage.
+
+- **Regression test.** Six window configurations from 980 to 1,360 points cover three fixtures, including a long name and a native Orion project with the Nights control. The test sets 103%, checks header space and control bounds, then resets to Fit. With the Build 22 header, the long-name case at 1,085 points left only 296 points before Versions and failed the 340-point check. All 18 combinations passed with the fix.
+- **Packaging.** The locked Rust suite passed 128 tests. The separate deconvolution model parity test, release build, Mac tests and packaging checks passed locally. The disk image and ad hoc signatures verified on the host and the Sonoma 14.6.1 VM. An empty cache reported the three expected downloads.
+- **Sonoma.** The layout test also passed in the guest. The two-night project's original TIFF checksum stayed unchanged during the test. In the installed app, the 18-frame M42 project reopened, the look changed and Compare showed both versions at 115%. Fit restored the full view. Finder showed the newly exported JPEG.
+
+This pass covered the editor and packaging. Full import, image comparisons and interrupted downloads were last checked on [Build 22](#build-22-release-checks). The [remaining release checks](#remaining-release-checks) still need a first-time user and physical hardware.

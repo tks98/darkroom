@@ -37,9 +37,16 @@ checkKeyboardToggle()
 checkWorkspaceLayout(session)
 let longName = root.appendingPathComponent(String(repeating:"Andromeda Galaxy · ",count:9),isDirectory:true)
 try FileManager.default.copyItem(at:work,to:longName)
+// A native import adds the Nights menu, absent on CLI-only projects.
+try #"{"import":{}}"#.write(to:longName.appendingPathComponent(".darkroom-import.json"),atomically:true,encoding:.utf8)
 let longProject = try Session(longName)
 precondition(longProject.title.count > 100)
 checkWorkspaceLayout(longProject)
+try "[target]\nname = \"M 42\"\n[finish]\nstars = \"keep\"\n".write(
+    to:longName.appendingPathComponent("darkroom.toml"),atomically:true,encoding:.utf8)
+let orion = try Session(longName)
+precondition(orion.info.nativeProject == true && orion.title == "Orion Nebula")
+checkWorkspaceLayout(orion)
 let labels = (1...5).map { n in
     StackComparison.choiceLabel(root.appendingPathComponent(longProject.title + "-night-\(n)"),details:"15m 30s")
 }

@@ -399,3 +399,7 @@ Both sessions are [Markus Pössel’s Seestar observations](https://zenodo.org/r
 Fixed a vertical flip in early processing previews for images without a row-order tag. During setup, Darkroom now cleans up an interrupted helper’s partial model file. The interface explains the first denoising batch and tells users what to do when a night has no new frames.
 
 The [Sonoma walkthrough](beta-ui-review.md#sonoma-1461-builds-21-and-22) used two nights of M42 exposures. On the first-night repeat, the four checked linear FITS files, finished TIFF and exported JPEG matched Build 21 byte for byte. See the [Build 22 test guide](releases/macos-0.1.0-beta.1-build.22.md).
+
+## Mac Beta 1, Build 23
+
+At custom zoom levels the editor now switches to a percentage menu when the full control would crowd the project name or status. Wide windows keep the zoom shortcuts. The [Sonoma checks](beta-ui-review.md#build-23-zoom-and-export) cover switching looks, comparing versions and exporting M42. Image processing is unchanged.

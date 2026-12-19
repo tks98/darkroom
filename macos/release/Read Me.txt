@@ -1,4 +1,4 @@
-Darkroom for Mac · Beta 1 · Build 22
+Darkroom for Mac · Beta 1 · Build 23
 Apple silicon · macOS Sonoma 14 or later
 
 This beta is ad hoc signed. It has no Apple Developer ID signature or
@@ -27,6 +27,8 @@ frame count, processing preset and calibration. Choose Process. Check elapsed
 time and the frame, row and tile counts. Try a look, crop the image, press
 B to compare and choose Edit. Use the minus and plus buttons to fine-tune
 a value. Reset keeps your crop. Pinch to zoom and drag to pan.
+If the zoom buttons need more space, choose the current percentage to open
+the zoom menu. Command-0 always returns to Fit.
 Save a named version with Command-S. Try a different look with Command-K,
 then restore your saved edit from Versions. Press Command-E to export to
 Pictures → Darkroom Exports. Reopen Darkroom to check that your work resumes.

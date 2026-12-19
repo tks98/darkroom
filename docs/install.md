@@ -2,7 +2,7 @@
 
 ## Darkroom for Mac
 
-**Beta 1 (Build 22)** requires Apple silicon and macOS Sonoma 14 or later. The stable v2.0.0 download contains the command-line tool. The Mac app is in private testing. [Build from source](../macos/README.md#build-from-source) with Xcode and Rust or see the [test DMG notes](releases/macos-0.1.0-beta.1-build.22.md) if you have a copy. The test build is ad hoc signed. Apple has not notarized it.
+**Beta 1 (Build 23)** requires Apple silicon and macOS Sonoma 14 or later. The stable v2.0.0 download contains the command-line tool. The Mac app is in private testing. [Build from source](../macos/README.md#build-from-source) with Xcode and Rust or see the [test DMG notes](releases/macos-0.1.0-beta.1-build.23.md) if you have a copy. The test build is ad hoc signed. Apple has not notarized it.
 
 For an unidentified developer warning, macOS may offer **Open Anyway** in **System Settings → Privacy & Security**. This is a per-app trust decision. Read [Apple’s guidance](https://support.apple.com/en-us/102445) first. If you cannot verify the source, or macOS reports malware or damage, stop. Keep Gatekeeper enabled.
 
