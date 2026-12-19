@@ -428,6 +428,8 @@ Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applica
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
+The mounted app must match the expected version, build and bundle identifier. The script runs its setup helper with an empty home and cache. It checks for a working runtime and exactly three missing downloads in order — background correction, denoising and colour profiles. This check downloads nothing.
+
 **Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 See the [Mac release checklist](../docs/releases/README.md) for distribution.

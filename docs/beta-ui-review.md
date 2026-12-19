@@ -77,10 +77,27 @@ The packaged Build 22 reopened the two-night project. Its frame-review sheet sho
 
 The Mac suite also checked compact, transition and wide layouts, interrupted jobs, disk-full cleanup, conflicting exports, damaged edit history and stale edits. VoiceOver checks used the guest’s captions and activation commands. The walkthrough was automated and did not measure independent beginner comprehension or spoken audio.
 
+## Build 22 release checks
+
+On 19 December 2026, the checksum-verified local DMG passed ad hoc signature verification. On an M1 Max, the packaged helper found the runtime with an isolated home and reported three missing downloads. With the existing cache it found all three ready. The locked Rust tests passed (128 standard tests), as did the release build and Mac integration suite.
+
+**Full-resolution imports.** The packaged Mac helper processed two sets of [Markus Pössel’s Seestar observations](https://zenodo.org/records/17843622) with the recommended Nebula preset, no dark and no star separation. Both sets used ten-second LP exposures. These checks exercised the app’s import, processing and JPEG helpers directly. The [earlier M42 walkthrough](#sonoma-1461-builds-21-and-22) covered the interface.
+
+| Field | Accepted exposures | Calibration stars | Export |
+|---|---:|---:|---:|
+| Eagle Nebula, S50 | 86 of 100 | 730 | 929 × 1,806 |
+| Heart Nebula mosaic, S30 | 165 of 200 | 1,252 | 2,607 × 1,866 |
+
+The Eagle import selected the S50 sensor and LP curve. Repeating colour calibration with a copy of the older configuration retained its IMX585 and UV/IR Block settings. The configuration checksum stayed unchanged.
+
+Heart kept the 4,126 × 3,408 canvas in `stack_full.fit`. Automatic framing kept 71% of the rotated rectangle with at least nine samples per colour before rejection. At full resolution, the corners still showed more colour noise than the centre. The median corner variation was 0.06383, matching the [earlier measurement](history.md#s50-colour-and-shallow-mosaic-edges). All 300 input checksums matched after processing. Neither JPEG contained EXIF, XMP or ICC data.
+
+**Network loss on Sonoma 14.6.1.** In a fresh cache, the installed Build 22 setup helper reached 10% of the denoiser download before the guest’s Ethernet service was disabled. The transfer timed out after 56 seconds. There was no partial or installed model. After reconnecting, retry downloaded and verified 477,703,971 bytes, reported Ready and left no temporary files. This was a separate test from terminating the helper in the UI.
+
 ## Remaining release checks
 
 1. Run the first-time user session below and record observed problems.
-2. Repeat with a physical external drive and interrupt the network connection during setup. The guest tests exercised a disk image and a terminated download helper.
+2. Repeat recovery with a physical external drive. The guest used a disk image.
 3. Check the full keyboard path, VoiceOver, increased contrast and scaled displays on real hardware.
 
 Keep screenshot review for visual changes. Add a focused automated assertion when a workflow breaks. Avoid pixel-perfect golden images across macOS releases.

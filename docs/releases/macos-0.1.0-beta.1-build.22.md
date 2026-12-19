@@ -11,6 +11,13 @@
 
 The [Build 21 camera and mosaic changes](macos-0.1.0-beta.1-build.21.md#what-changed) are included. Older S50 projects keep their previous settings.
 
+## What to watch for
+
+- On mosaics, check the corners at 100% before exporting. Shallow borders can still show colour noise after automatic framing. You can crop further in the editor. Darkroom retains the full canvas in `stack_full.fit` when it crops a mosaic.
+- If a download stalls, wait for Setup to report the failure. Reconnect and choose **Retry download**. An interrupted file starts again from the beginning.
+
+See the [Build 22 checks](../beta-ui-review.md#build-22-release-checks) for the tested cameras, output sizes and network recovery results.
+
 ## Test the installer
 
 Close other copies of Darkroom. Back up your originals and projects. Older builds may be unable to open updated edit histories. Use the disk image and checksum from the same trusted source. In the folder containing both files, run

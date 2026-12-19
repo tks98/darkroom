@@ -4,9 +4,10 @@
 
 ## Candidate checks
 
-- Use the Build 22 source and confirm that the S50 camera preset and mosaic crop tests pass. Check the installed helper with an empty cache and a populated cache. The required setup files are background correction, noise reduction and camera colour profiles. No separate GraXpert app or StarNet installation is required.
-- In a fresh account, finish an exposure folder, reopen the project and export a version. Exercise a separate S50 import and a mosaic with sparse edges. Confirm that existing S50 projects retain their settings and that a cropped mosaic keeps the full stack.
-- Recheck first launch, interrupted downloads, VoiceOver and external-drive recovery using the [remaining UI checks](../beta-ui-review.md#remaining-release-checks). Record the OS and build tested.
+The [Build 22 checks](../beta-ui-review.md#build-22-release-checks) cover empty and populated caches, recovery after network loss, S50 profile selection, legacy settings, shallow mosaic edges and full-resolution JPEG export. The [Sonoma walkthrough](../beta-ui-review.md#sonoma-1461-builds-21-and-22) covers two nights of M42, interrupted processing and VoiceOver navigation.
+
+- Ask a first-time user to complete the [five tasks](../beta-ui-review.md#first-time-user-session) in a fresh account. Record which steps needed help.
+- Check recovery on a physical external drive, keyboard navigation, spoken VoiceOver feedback, increased contrast and scaled displays on real hardware. Record the OS and build.
 
 ## Distribution
 

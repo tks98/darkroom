@@ -102,6 +102,8 @@ test -f "$mount/Read Me.txt"
 codesign --verify --deep --strict --verbose=2 "$mounted"
 codesign --verify --strict "$mounted/Contents/MacOS/workspace"
 [[ $(plutil -extract CFBundleVersion raw "$mounted/Contents/Info.plist") == "$build" ]]
+[[ $(plutil -extract CFBundleShortVersionString raw "$mounted/Contents/Info.plist") == "$version" ]]
+[[ $(plutil -extract CFBundleIdentifier raw "$mounted/Contents/Info.plist") == "$identifier" ]]
 grep -Fxq "Darkroom for Mac · $label · Build $build" "$mount/Read Me.txt"
 if [[ -n $(find "$mounted" -type f \( -iname '*.onnx' -o -iname '*.pt' -o -iname '*.pth' \) -print -quit) ]]; then
     echo "Unexpected model weights in the application bundle." >&2
@@ -117,8 +119,23 @@ done
 "$mounted/Contents/MacOS/darkroom-cli" mcp --help >"$tmp/mcp-help"
 mkdir "$tmp/home"
 env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$tmp/home" DARKROOM_CACHE="$tmp/home/cache" \
-    "$mounted/Contents/MacOS/workspace" --setup check >"$tmp/check"
-grep -q '"runtime":true' "$tmp/check"
+    "$mounted/Contents/MacOS/workspace" --setup check | sed -n 's/^@scan //p' >"$tmp/check.json"
+check_setup() {
+    local value
+    value=$(plutil -extract "$1" raw "$tmp/check.json")
+    if [[ "$value" != "$2" ]]; then
+        echo "First launch expected $1 to be $2, got $value" >&2
+        exit 1
+    fi
+}
+check_setup runtime true
+# A clean install should offer exactly these downloads, in setup order.
+files=(bge denoise color)
+check_setup files "${#files[@]}"
+for i in "${!files[@]}"; do
+    check_setup "files.$i.id" "${files[$i]}"
+    check_setup "files.$i.state" missing
+done
 hdiutil detach "$mount"
 mv "$tmp/$stem.dmg" "$out/"
 (cd "$out" && shasum -a 256 "$stem.dmg" >"$stem.dmg.sha256" && shasum -a 256 -c "$stem.dmg.sha256")
