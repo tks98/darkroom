@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 [[ $(uname -sm) == "Darwin arm64" ]] || { echo "Build on an Apple silicon Mac." >&2; exit 1; }
 name="Darkroom Beta"
 version=0.1.0
-build=20
+build=21
 label="Beta 1"
 identifier=com.github.tks98.darkroom.beta
 stem="Darkroom-$version-beta.1-build.$build-macOS-arm64-adhoc"
@@ -101,6 +101,19 @@ test -f "$mount/Read Me.txt"
 [[ $(readlink "$mount/Applications") == /Applications ]]
 codesign --verify --deep --strict --verbose=2 "$mounted"
 codesign --verify --strict "$mounted/Contents/MacOS/workspace"
+[[ $(plutil -extract CFBundleVersion raw "$mounted/Contents/Info.plist") == "$build" ]]
+grep -Fxq "Darkroom for Mac · $label · Build $build" "$mount/Read Me.txt"
+if [[ -n $(find "$mounted" -type f \( -iname '*.onnx' -o -iname '*.pt' -o -iname '*.pth' \) -print -quit) ]]; then
+    echo "Unexpected model weights in the application bundle." >&2
+    exit 1
+fi
+for command in denoise run; do
+    "$mounted/Contents/MacOS/darkroom-cli" "$command" --help >"$tmp/$command-help"
+    if grep -Fq -- '--denoise-model' "$tmp/$command-help"; then
+        echo "The beta should use the standard GraXpert denoiser." >&2
+        exit 1
+    fi
+done
 "$mounted/Contents/MacOS/darkroom-cli" mcp --help >"$tmp/mcp-help"
 mkdir "$tmp/home"
 env -i PATH=/usr/bin:/bin:/usr/sbin:/sbin HOME="$tmp/home" DARKROOM_CACHE="$tmp/home/cache" \

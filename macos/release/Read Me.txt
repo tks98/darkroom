@@ -1,18 +1,19 @@
-Darkroom for Mac · Beta 1 · Build 20
+Darkroom for Mac · Beta 1 · Build 21
 Apple silicon · macOS Sonoma 14 or later
 
 This beta is ad hoc signed. It has no Apple Developer ID signature or
 notarization. macOS may block a downloaded copy. Leave security settings
-in place. For the source build and setup guide, see
-https://github.com/tks98/darkroom/tree/macos-0.1.0-beta.1-build.20/macos
+in place. For the project and setup guide, see
+https://github.com/tks98/darkroom
 
 Copy Darkroom Beta to Applications before opening it. Keep your originals
 and your existing projects backed up. Use a fresh test project.
 
 On the welcome screen, let Darkroom check your Mac. Choose Download files
 for the missing models and camera profiles. Allow about 700 MB plus space
-for your project. The first colour calibration for a target also needs an
-internet connection. StarNet is optional and is not included.
+for your project. Darkroom runs GraXpert noise reduction on your Mac.
+You do not need the GraXpert app. The first colour calibration for a
+target also needs internet access. StarNet is optional and is not included.
 
 Use File → Import (Command-I) to open an RGB FITS or TIFF. Choose Process
 for a linear stack, Stretch only for cleaned linear data, or Edit for a

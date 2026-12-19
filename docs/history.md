@@ -373,6 +373,8 @@ M81 still shows some mottling. M110’s broad colour spread rose slightly despit
 
 ## S50 colour and shallow mosaic edges
 
+[Mac Beta 1, Build 21](releases/macos-0.1.0-beta.1-build.21.md) includes both changes below and keeps GraXpert 3.0.2 for noise reduction.
+
 The S50 preset selects the ZWO Seestar S50 sensor and maps the LP and IRCUT filters. Older versions could read 250 mm from the header but silently use the default IMX585 sensor and UV/IR Block filter for an LP capture. Existing project settings are preserved. See [updating an S50 project](tuning.md#cameras).
 
 On 100 ten-second Eagle lights, 86 frames survived selection. Automatic and explicitly configured S50 processing produced byte-identical colour-calibrated FITS files on the same background-corrected input. Both used 730 SPCC stars. Relative to the previous fallback, pooled R/G increased 0.42% and B/G fell 1.57% for 504 isolated bright peaks measured in radius-five apertures with a local background from radii 8–10. This compares configurations on one field. It does not establish absolute colour accuracy.

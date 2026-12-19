@@ -1,6 +1,6 @@
 # Beta 1 macOS interface review
 
-December 2026 · Builds 17–20
+December 2026 · Builds 17–21
 
 **Recommendation.** Stay in Beta 1. A beginner should be able to open the folder they have, understand the current step, recover a session and export a photograph. The next release decision needs observations of first-time users.
 
@@ -46,6 +46,12 @@ A reviewer with no project context described actions from screenshots. A separat
 **VoiceOver.** Used the guest’s actual VoiceOver Item Chooser, activation commands and caption panel. Before the fix an active step exposed only its title, and the cursor could fall back to Close after processing. Confirmed the updated exposure total, Complete, In progress, Waiting, the descriptive Resume button and focus on the result heading. This was a targeted screen-reader test without an audio assessment.
 
 **Volume recovery.** Used an HFS+ disk image mounted as a separate volume in the guest. Verified all 22 light checksums and the saved stack’s checksum, inode, modification time and size. Both recovered TIFFs matched the uninterrupted first-night TIFF byte for byte, including after quitting and reopening the final build before resuming. The source must return to the same path. Rebinding a moved source requires separate validation of its identity.
+
+## Build 21 local checks
+
+On 19 December 2026, the Apple silicon build passed the automated Mac suite on macOS 27.0.1. Checks covered first launch, editor layouts, Metal previews, recovery, version history and exports. The 128 standard Rust tests passed, including S50 header selection and mosaic cropping. The separate CPU deconvolution parity test also passed.
+
+The [Build 21 installer](releases/macos-0.1.0-beta.1-build.21.md) passed its checksum and ad hoc signature checks. From the read-only disk image, the processing helper found its runtime with both an empty and a populated cache. The empty cache needed background correction, noise reduction and colour profiles. All three were ready in the populated cache. No model transfer or interactive Sonoma session was part of this run.
 
 ## Remaining release checks
 

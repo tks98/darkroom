@@ -1,12 +1,12 @@
-# Darkroom for Mac · Beta 1 (Build 20)
+# Darkroom for Mac · Beta 1 (Build 21)
 
-For Apple silicon running macOS Sonoma 14 or later. Read [installation options](../docs/install.md#darkroom-for-mac) and [release notes](../docs/releases/macos-0.1.0-beta.1-build.20.md) before opening existing projects. Older builds may be unable to read updated histories. Back up your projects first.
+For Apple silicon running macOS Sonoma 14 or later. Read [installation options](../docs/install.md#darkroom-for-mac) and [release notes](../docs/releases/macos-0.1.0-beta.1-build.21.md) before opening existing projects. Older builds may be unable to read updated histories. Back up your projects first.
 
 [First launch](#first-launch) · [Stack a folder](#from-exposures-to-a-photograph) · [Import a photograph](#import-a-photograph) · [Add another night](#living-projects) · [Build from source](#build-from-source)
 
 The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
 
-**After Build 20.** The [source build](#build-from-source) recognises S50 light folders and linear RGB FITS with the matching camera, filter and pointing headers. For older projects see [S50 settings](../docs/tuning.md#cameras). New mosaic stacks automatically trim shallow edges. The wider canvas is saved as `stack_full.fit` when cropped.
+**Build 21** recognises S50 light folders and linear RGB FITS with the matching camera, filter and pointing headers. For older projects see [S50 settings](../docs/tuning.md#cameras). New mosaic stacks automatically trim shallow edges. The wider canvas is saved as `stack_full.fit` when cropped.
 
 Build 20 labels exposure time separately from processing time. Choose a **Processing preset** before stacking and a finishing **look** afterwards. Adding a night keeps the existing project and its edits. VoiceOver reports whether each processing step is complete, in progress or waiting.
 
@@ -30,7 +30,7 @@ The editor keeps one finished image and its automatic masks available for quick 
 
 ## First launch
 
-Darkroom checks the processing engine, Metal support, the two required GraXpert models, camera colour profiles and optional StarNet installation. The checks run locally. A Mac without an available GPU can still stack on the CPU.
+Darkroom checks the processing engine, Metal support, camera colour profiles and optional StarNet installation. For automatic processing it uses GraXpert 1.0.1 for background correction and GraXpert 3.0.2 for noise reduction. Both models run locally. A Mac without an available GPU can still stack on the CPU.
 
 1. Choose **Download files** to get missing models and profiles. A fresh installation needs about 696 MB for the two models plus the Siril profile database. Darkroom can reuse files already installed by GraXpert and Siril. You do not need either application.
 2. Wait for the checks to finish. Downloaded models are checked by size and SHA-256. The downloaded Siril database is checked against a pinned digest. Setup also reads the Seestar sensor, filter and white-reference curves from the selected database. See [models and data](../docs/install.md) for licensing and cache locations.
@@ -422,7 +422,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 20. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 21. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 

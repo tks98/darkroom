@@ -346,7 +346,8 @@ defer { prefs.removePersistentDomain(forName:suite) }
 welcome.start([],discoverIn:nil,preferences:prefs)
 wait { !welcome.busy }
 let missingFiles = welcome.setup!.report!
-precondition(missingFiles.missing.count == 3 && missingFiles.star == "missing" && !missingFiles.ready)
+precondition(missingFiles.missing.map(\.id) == ["bge", "denoise", "color"])
+precondition(missingFiles.star == "missing" && !missingFiles.ready)
 precondition(missingFiles.downloadLabel.contains("696"))
 precondition(!welcome.drop([work]))
 welcome.leaveSetup()

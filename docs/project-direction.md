@@ -1,12 +1,18 @@
 # Darkroom project direction
 
-**Baseline** · Mac Beta 1 (Build 20), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Beta 1 (Build 21), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
 A smart telescope owner drops in last night’s observations, gets a photograph worth sharing, learns what they captured and adds another night next month without losing their favourite edit. An experienced photographer can inspect, reproduce and refine each decision. An agent can do the same work without operating a window.
 
 Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the library and reversible editing of Lightroom, the processing depth of PixInsight where it matters, and the sense of discovery of Stellarium. Start with native macOS. Keep the Rust engine usable from the CLI on macOS, Windows and Linux and leave room for other native applications.
+
+## First Mac release
+
+Ship one automatic processing path. Use the verified GraXpert 3.0.2 denoiser for Beta 1. Keep strength controls and existing project settings. Setup downloads missing model files, and processing runs locally. Leave StarNet optional.
+
+Keep experimental denoisers out of the beta. Reconsider a second choice after testing on independent observations, including stars on bright nebulosity, diffuse detail and dim backgrounds. Compare finished photographs blind and check time, memory and project replay on supported Macs before changing the default.
 
 ## Platform commitments
 

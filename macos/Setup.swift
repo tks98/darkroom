@@ -166,7 +166,7 @@ struct SetupView: View {
                             }.help(file.path).accessibilityElement(children:.contain).accessibilityLabel(file.title)
                         }
                         Divider()
-                        Text("GraXpert models and Siril profiles are checked before use. Darkroom fetches Gaia star data for each new field as needed.").foregroundStyle(.secondary)
+                        Text("Darkroom downloads and checks the GraXpert models and Siril colour profiles. You don’t need to install either app. The first colour calibration for each patch of sky also needs internet access for Gaia star data.").foregroundStyle(.secondary)
                         if !report.runtime {
                             Text("Reinstall Darkroom to restore the built-in processing engine.").foregroundStyle(.orange)
                         }
