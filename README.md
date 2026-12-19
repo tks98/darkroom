@@ -1,58 +1,64 @@
-# Darkroom
+# Darkroom for Mac
 
-Turn Seestar exposures into a finished deep-sky photograph. Darkroom aligns and stacks the frames, corrects the background, calibrates colour against Gaia stars and reduces noise. You can add another night later and compare the results while keeping your earlier edits.
+Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your Mac.
 
-[Illustrated Mac guide](macos/README.md) · [CLI quick start](#quick-start) · [Gallery](docs/gallery.md) · [Agent workflow](docs/agent-workflow.md)
+<p align="center">
+  <a href="https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a><br>
+  <strong>Beta 1 · Build 24</strong> · Apple silicon · macOS Sonoma 14 or later<br>
+  <a href="docs/install.md#darkroom-for-mac">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24">Checksum and release notes</a> · <a href="macos/README.md">Mac guide</a> · <a href="docs/gallery.md">Gallery</a>
+</p>
 
-![Darkroom for Mac displaying the Orion Nebula at Fill with Balanced selected, 31 frames used and the JPEG and TIFF export controls](docs/images/mac/hero_b22_2026-12-19.png)
+This beta is ad hoc signed and Apple hasn’t notarized it. If macOS blocks the first launch, read the [instructions for opening Darkroom](docs/install.md#darkroom-for-mac). Back up existing projects before testing.
 
-## Darkroom for Mac
+![Orion Nebula in Darkroom with the Balanced look selected and JPEG and TIFF export controls](docs/images/mac/hero_b22_2026-12-19.png)
 
-**[Download Darkroom for Mac · Beta 1 (Build 24)](https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg)** · [Checksum and release notes](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24)
+## Your first photograph
 
-Requires Apple silicon and macOS Sonoma 14 or later. This beta is ad hoc signed and has no Apple notarization. Read the [installation and first-launch instructions](docs/install.md#darkroom-for-mac) before opening it. Back up your projects and edit history before testing.
+1. **Set up once.** Drag Darkroom Beta into Applications. Open it and choose **Download files**. Allow about 700 MB for processing models and camera profiles. You can leave StarNet out. [First-launch guide](macos/README.md#first-launch)
+2. **Drop in a folder.** Choose the folder containing the original `Light_*.fit` or `Light_*.fits` files from your Seestar S30, S30 Pro or S50. It often ends in `_sub`. You can also [open an existing stack or photograph](macos/README.md#import-a-photograph).
+3. **Choose Process.** Start with **Recommended** and the starred preset. Darkroom checks the frames and updates the preview as it works. You can [stop and resume](macos/README.md#recover-an-interrupted-import) from the Library.
 
-1. [Set up Darkroom](macos/README.md#first-launch). Allow about 700 MB for GraXpert models and Siril colour profiles. Your photos are processed locally. StarNet is optional.
-2. [Drop in a Seestar folder](macos/README.md#from-exposures-to-a-photograph) from an S30, S30 Pro or S50. Check the frames and choose **Process**. Already have a stack or photo? [Import one file](macos/README.md#import-a-photograph).
-3. Click a look and press **B** to compare. Try [Guide](macos/README.md#guided-finishing), [selective edits](macos/README.md#selective-edits) or [RGB curves](macos/README.md#curves-and-levels). Save a version with **⌘S** and [export a JPEG](macos/README.md#export-a-photograph) with **⌘E**.
+[![Review two nights of Orion exposures and select the Nebula preset](docs/images/mac/review_b22_2026-12-19.png)](docs/images/mac/review_b22_2026-12-19.png)
 
-The same Rust engine powers the [command-line tool](#quick-start) on macOS, Windows and Linux. The current source also includes an opt-in [local MCP server](docs/agent-workflow.md) for processing approved inputs, comparing previews and proposing edits.
+Here Darkroom found 36 exposures across two nights. After alignment and quality checks, 31 frames contributed **15 minutes 30 seconds** of light to the Orion photograph above. [Follow the full Orion walkthrough](macos/README.md#from-exposures-to-a-photograph).
+
+## Compare, edit and export
+
+Click a look to apply it. Press **B** and drag the divider to compare your edit with the original at the same zoom. Save a version with **⌘S** and export a JPEG with **⌘E**. Choose [16-bit TIFF](macos/README.md#export-a-photograph) to continue editing elsewhere.
+
+![Before and after view of the Orion Nebula with the comparison divider and brightness and saturation controls](docs/images/mac/compare_b22_2026-12-19.png)
+
+- **Want a starting point?** [Guide](macos/README.md#guided-finishing) lets you compare suggested edits before applying one.
+- **Want more control?** Adjust [RGB curves and black and white points](macos/README.md#curves-and-levels) or [edit the sky, stars and subject separately](macos/README.md#selective-edits).
+- **Captured another night?** Choose **File → Add Observations** to [combine nights](macos/README.md#living-projects). Compare the new stack with the earlier one and keep both versions.
 
 ## Example photographs
 
 ![Two images side by side. Left: M31, the Andromeda Galaxy, with satellite galaxies M32 (below the core) and M110 (upper right), running diagonally with a cream-gold core, a golden inner disk with brown dust lanes and fainter lilac outer arms. Right: M42, the Orion Nebula, a pink-magenta cloud with folds of bright gas at its centre, blue-white outer wings and dark dust, with the blue Running Man Nebula above it.](docs/images/m31_m42_2026-12-12.jpg)
 
-I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag/arcsec²). Left, M31: three nights, 9 h 49 min of 30 s subs. Right, M42: two nights, 5 h 52 min. Both were processed with the Rust version. The [gallery](docs/gallery.md) also includes M81/M82, M110 and M13. See the 1:1 crops for examples of [highlight protection and colour noise reduction](docs/tuning.md#highlight-protection-and-colour-noise-reduction).
+I photographed Andromeda (left) and Orion (right) with a Seestar S30 Pro under a Bortle 6 suburban sky. Andromeda combines three nights and 9 h 49 min of exposure. This deeper Orion image combines two nights and 5 h 52 min. Explore the [gallery](docs/gallery.md) or inspect [full-resolution crops](docs/tuning.md#highlight-protection-and-colour-noise-reduction).
 
-The Mac screenshots follow a shorter M42 stack of 31 exposures with stars kept. The [walkthrough](macos/README.md#check-the-selection) shows how 36 selected frames became 15 minutes 30 seconds of integration.
+<details>
+<summary>Compare Darkroom with the Seestar’s own stacks</summary>
 
-## Compared with the Seestar's own stack
 
 ![Side-by-side comparison of the same field of M31. Left, labelled "Seestar in-app stack (402 frames, 1 night)": a grey-beige galaxy with a bright core, faint low-contrast dust lanes and a brown-grey sky. Right, labelled "darkroom (1178 frames, 3 nights)": the same galaxy with a cream-gold core, a golden inner disk, lilac outer arms, clearer brown dust lanes and a darker, more neutral background.](docs/images/m31_seestar_vs_darkroom_2026-12-12.jpg)
 
 ![Side-by-side comparison of the same field of M42. Left, labelled "Seestar in-app stack (946 frames, 2 nights)": a small nebula with a white, blown-out centre, faint dull red gas and a barely visible Running Man. Right, labelled "darkroom (703 frames, 2 nights)": a pink nebula with folds of gas in its bright centre, much more of the outer gas and dark dust, and the blue Running Man Nebula.](docs/images/m42_seestar_vs_darkroom_2026-12-12.jpg)
 
-The M31 comparison sets the app's stack of one night against darkroom's three. The M42 one uses two nights on both sides, because the app's Deep Sky Stack can restack saved subs from several sessions. Most of the difference came from three steps: Gaia colour calibration, denoising before the stretch, and a separate star layer. M31's colour is the calibrated colour with more saturation. Only the cream core and the stronger yellow and blue contrast inside the galaxy are cosmetic. [Tuning](docs/tuning.md#colour-and-sharpening) explains it.
+The Andromeda comparison uses one night in Seestar and three in Darkroom. Both Orion stacks use two nights, with different frame counts. The examples show what I got from each workflow. The exposure times and processing settings differ. [Tuning](docs/tuning.md#colour-and-sharpening) covers the colour and sharpening choices.
 
-## How it works
+</details>
 
-darkroom runs seven stages. Each stage reads the previous stage's output from a work directory:
+## Command line and automation
 
-1. `stack`: Native Rust + `wgpu` GPU stacker (Metal / DX12 / Vulkan, or Rayon CPU fallback) calibrates, RCD-debayers, aligns and Winsorized-sigma stacks the subs (plus native multi-pointing mosaic stacking).
-2. `bge`: Direct ONNX inference with GraXpert's background-extraction model removes the sky gradient.
-3. `color`: Native local TAN-WCS plate solver + spectrophotometric colour calibration (SPCC) against ESA Gaia DR3 XP star spectra that darkroom fetches once for each part of the sky and keeps (`darkroom catalog`), with Siril's SPCC database of sensor and filter curves.
-4. `denoise`: Direct ONNX inference with GraXpert's denoise model (CoreML on macOS, DirectML on Windows, optional CUDA on NVIDIA, or CPU).
-5. `stretch`: Native `asinh` or Generalized Hyperbolic Stretch (`ghs`) + linked autostretch and HSL saturation, with optional highlight protection.
-6. `starnet`: Optional external [StarNet](https://www.starnetastro.com) CLI separates the stars from the target.
-7. `finish`: Native Rust star reduction, core and HDR compression of bright regions, sharpening, a soft black point, sky neutralisation, green removal, cropping, Oklab colour grading and optional colour noise reduction.
+The same Rust engine powers the Mac app and the cross-platform CLI. You can [run individual processing stages](docs/usage.md), [automate a workflow with an agent](docs/agent-workflow.md) or [build the Mac app from source](macos/README.md#build-from-source).
 
-An optional `deconv` stage sharpens the linear image with GraXpert's deconvolution ONNX model. darkroom skips a stage when its output is up to date. A change to a finishing setting therefore reruns only the last stage or two. [How it works](docs/pipeline.md) has the details.
+### Quick start
 
-## Quick start
+The [stable v2.0.0 archives](https://github.com/tks98/darkroom/releases/tag/v2.0.0) contain the CLI for macOS, Windows and Linux. Build from this source for the latest features, including `sky` and `mcp`. Neither workflow requires Python, Siril or the GraXpert application. StarNet is optional.
 
-**Command line.** The stable v2.0.0 archives contain the CLI. Build from this source for the latest features, including `sky` and `mcp`. Neither workflow requires Python, Siril or the GraXpert application. StarNet is optional.
-
-The [releases page](https://github.com/tks98/darkroom/releases) has ready-built programs for macOS on Apple Silicon, Windows and Linux (see [install](docs/install.md#download-a-release)). To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
+To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
 
 ```sh
 git clone https://github.com/tks98/darkroom.git
@@ -75,11 +81,17 @@ On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill
 
 Keep the work directory outside the folders that hold your raw images and calibration frames. `init` reads the FITS headers, picks a master dark and writes a `darkroom.toml` you can edit. The first time, go one stage at a time with `--to STAGE` and look at each result.
 
-**Upgrading an existing work directory?** This source version uses stack algorithm 4. Reconnect your input drives before the first `darkroom run` so it can rebuild an older stack once. See [re-running a project](docs/usage.md#re-running) for offline use and skip rules.
-
-## Documentation
+**Upgrading an existing work directory?** Reconnect your input drives before the first `darkroom run` in case Darkroom needs to rebuild your stack. See [re-running a project](docs/usage.md#re-running) for offline use and skip rules.
 
 To identify objects in a solved project, run `darkroom sky --work WORK --download` once to install the optional catalogue. Omit `--download` for offline use. The command returns JSON with pixel positions. The [Mac sky viewer](macos/README.md#explore-the-sky) can export a labelled JPEG.
+
+## How it works
+
+Darkroom saves intermediate files as it stacks, removes background gradients, calibrates colour, reduces noise, stretches the image and applies finishing adjustments. You can also sharpen linear data with deconvolution or separate stars with [StarNet](docs/install.md#starnet). Changing a finishing adjustment reuses earlier results.
+
+The [pipeline guide](docs/pipeline.md) covers each stage, GPU and CPU processing, GraXpert inference and Gaia colour calibration.
+
+## Documentation
 
 See the [project direction](docs/project-direction.md) for the native app, agent integration, release priorities and comparison plan.
 
