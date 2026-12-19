@@ -1,6 +1,6 @@
 # Darkroom for Mac · Beta 1 (Build 24)
 
-**Local test build for Apple silicon, macOS Sonoma 14 or later.** This installer is ad hoc signed and has no Apple notarization. Keep macOS security protections enabled. See [installation options](../install.md#darkroom-for-mac).
+**[Public beta for Apple silicon, macOS Sonoma 14 or later](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24).** This installer is ad hoc signed and has no Apple notarization. Keep macOS security protections enabled. See [installation options](../install.md#darkroom-for-mac).
 
 [Illustrated first photograph](../../macos/README.md#from-exposures-to-a-photograph) · [Installation and setup](#test-the-installer) · [Troubleshooting](../troubleshooting.md#darkroom-for-mac)
 

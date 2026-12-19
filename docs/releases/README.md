@@ -1,12 +1,12 @@
 # Mac release checklist
 
-[Beta 1, Build 24](macos-0.1.0-beta.1-build.24.md) is the local test candidate. Keep the ad hoc DMG private.
+[Beta 1, Build 24](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24) is a public prerelease for Apple silicon. See the [installer notes](macos-0.1.0-beta.1-build.24.md).
 
 ## Build 24 release review
 
 **Source.** [PR #58](https://github.com/tks98/darkroom/pull/58) merged Build 23 into main. Its [zoom and export tests](../beta-ui-review.md#build-23-zoom-and-export) cover the editor. Build 24 makes packaging and documentation changes only. The stable CLI and Mac prerelease are separate.
 
-**Public installer.** Hold the release. The test Mac has no Developer ID signing identity. Complete the user and physical hardware checks below. Review the included notices and corresponding source against the final build, then verify the signed, notarized download on another Mac. Keep previous ad hoc assets private.
+**Public installer.** Build 24 is an ad hoc signed beta with no Apple notarization. [Installation instructions](../install.md#darkroom-for-mac) explain the per-app exception. The Sonoma VM check used a local copy. First-time user testing, physical drive recovery, accessibility and a browser-downloaded installation still need independent confirmation. Keep earlier private assets out of the release.
 
 ## Checking licences and source
 
@@ -35,6 +35,7 @@ The [Build 22 checks](../beta-ui-review.md#build-22-release-checks) cover empty 
 
 1. Check the build number, About panel, tester guide and [Mac build instructions](../../macos/README.md#build-from-source). Run the locked Rust tests and release build, then the Mac tests and packaging checks. Review the [UI test record](../beta-ui-review.md).
 2. Use a separate Mac tag such as `macos-0.1.0-beta.1-build.24`. The [CLI workflow](../../.github/workflows/release.yml) owns `v*` tags. Keep the Mac draft marked as a prerelease and leave Latest on the stable CLI.
-3. Before public distribution, replace ad hoc signing in the packaging process. Sign the nested executables, app and DMG with Developer ID Application, using hardened runtime for the code and secure timestamps. Submit the DMG to [Apple for notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), staple the accepted ticket and validate it. Keep credentials out of Git.
-4. Regenerate the checksum after stapling. Update the filename, signing status and instructions throughout the bundle, docs and release. Replace draft assets, verify the downloaded checksum and test Gatekeeper, setup, import, resume and export on a separate Mac with normal security settings.
-5. Confirm the release points to the reviewed main commit and the corresponding source builds the shipped code. Rebuild and repeat validation if the shipped contents change. Check source links, privacy and the release preview before publishing.
+3. For an ad hoc prerelease, disclose the signing status and link to Apple’s guidance. Verify the published DMG, source archive, checksums and tag. Leave the stable CLI as Latest.
+4. For a future notarized release, replace ad hoc signing in the packaging process. Sign the nested executables, app and DMG with Developer ID Application, using hardened runtime for the code and secure timestamps. Submit the DMG to [Apple for notarization](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution), staple the accepted ticket and validate it. Keep credentials out of Git.
+5. Regenerate the checksum after stapling. Update the filename, signing status and instructions throughout the bundle, docs and release. Replace draft assets, verify the downloaded checksum and test Gatekeeper, setup, import, resume and export on a separate Mac with normal security settings.
+6. Confirm the release points to the reviewed main commit and the corresponding source builds the shipped code. Rebuild and repeat validation if the shipped contents change. Check source links, privacy and the release preview before publishing.

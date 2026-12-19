@@ -8,7 +8,9 @@ Turn Seestar exposures into a finished deep-sky photograph. Darkroom aligns and 
 
 ## Darkroom for Mac
 
-**Beta 1 · Build 24** is a private test build for Apple silicon and macOS Sonoma 14 or later. See [installation options](docs/install.md#darkroom-for-mac) and the [Build 24 notes](docs/releases/macos-0.1.0-beta.1-build.24.md). The test DMG is ad hoc signed and macOS may block it. Back up projects and edit history before testing.
+**[Download Darkroom for Mac · Beta 1 (Build 24)](https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg)** · [Checksum and release notes](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24)
+
+Requires Apple silicon and macOS Sonoma 14 or later. This beta is ad hoc signed and has no Apple notarization. Read the [installation and first-launch instructions](docs/install.md#darkroom-for-mac) before opening it. Back up your projects and edit history before testing.
 
 1. [Set up Darkroom](macos/README.md#first-launch). Allow about 700 MB for GraXpert models and Siril colour profiles. Your photos are processed locally. StarNet is optional.
 2. [Drop in a Seestar folder](macos/README.md#from-exposures-to-a-photograph) from an S30, S30 Pro or S50. Check the frames and choose **Process**. Already have a stack or photo? [Import one file](macos/README.md#import-a-photograph).

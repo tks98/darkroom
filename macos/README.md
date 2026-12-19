@@ -2,7 +2,7 @@
 
 This walkthrough follows 36 exposures of the Orion Nebula from a Seestar S30 Pro. You can follow along with your own S30, S30 Pro or S50 folder. If you already have a stack or a finished picture, skip to [Import a photograph](#import-a-photograph).
 
-**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. Build 24 is a private test build. See [installation options](../docs/install.md#darkroom-for-mac) and the [release notes](../docs/releases/macos-0.1.0-beta.1-build.24.md). Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
+**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. [Download the public beta](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24) and follow the [installation instructions](../docs/install.md#darkroom-for-mac). The beta is ad hoc signed and has no Apple notarization. Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
 
 [Set up](#first-launch) · [Choose a folder](#from-exposures-to-a-photograph) · [Export](#export-a-photograph) · [Edit](#one-editing-session) · [Add a night](#living-projects) · [Resume](#recover-an-interrupted-import) · [Build from source](#build-from-source)
 
@@ -426,7 +426,7 @@ The script uses a fresh staging directory. It compiles the Swift app and Rust he
 
 The mounted app must match the expected version, build and bundle identifier. The script runs its setup helper with an empty home and cache. It checks for a working runtime and exactly three missing downloads in order — background correction, denoising and colour profiles. This check downloads nothing.
 
-**Local testing only.** The ad hoc signature is not an Apple Developer ID signature. Gatekeeper may block this build when transferred. Leave macOS security settings unchanged. For an external release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+**Signing.** Build 24 uses ad hoc signing. macOS may block the first launch. See [installation instructions](../docs/install.md#darkroom-for-mac). For a future notarized release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 See the [Mac release checklist](../docs/releases/README.md) for distribution.
 
