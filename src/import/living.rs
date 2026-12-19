@@ -126,7 +126,7 @@ impl Prior {
         merged.extend(candidates);
         let mut unique = darks::unique_lights(merged);
         if unique.len() <= n {
-            return Err("No new exposures. These lights are already in the project or were previously excluded.".into());
+            return Err("No new exposures. These lights are already in the project or were previously excluded. Choose a folder from another night.".into());
         }
         Ok(unique.split_off(n))
     }

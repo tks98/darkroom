@@ -393,3 +393,9 @@ For each 160 × 160 corner, take the median absolute deviation of the horizontal
 The Mac import worker processed both sessions with its recommended Nebula recipe, including GHS and 0.6 chroma smoothing. The final Heart TIFF's median corner variation fell from 0.08975 to 0.06383 on a 0–1 scale (29%). In a separate trial, [sky strength](tuning.md#a-cleaner-sky-with-the-target-unchanged-sky_strength) of 0.9 brought it to 0.04094. This also affects faint detail away from the edges, so the default denoise settings stay unchanged.
 
 Both sessions are [Markus Pössel’s Seestar observations](https://zenodo.org/records/17843622), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). Darkroom stacked, cropped, background-corrected and colour-calibrated the exposures, then denoised, stretched and finished the comparison images.
+
+## Mac Beta 1, Build 22
+
+Fixed a vertical flip in early processing previews for images without a row-order tag. During setup, Darkroom now cleans up an interrupted helper’s partial model file. The interface explains the first denoising batch and tells users what to do when a night has no new frames.
+
+The [Sonoma walkthrough](beta-ui-review.md#sonoma-1461-builds-21-and-22) used two nights of M42 exposures. On the first-night repeat, the four checked linear FITS files, finished TIFF and exported JPEG matched Build 21 byte for byte. See the [Build 22 test guide](releases/macos-0.1.0-beta.1-build.22.md).

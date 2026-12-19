@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Beta 1 (Build 21), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Beta 1 (Build 22), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 

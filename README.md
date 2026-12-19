@@ -12,7 +12,7 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 
 ## Darkroom for Mac
 
-**Beta 1 · Build 21** runs on Apple silicon with macOS Sonoma 14 or later. See the [installation options](docs/install.md#darkroom-for-mac) and [Build 21 notes](docs/releases/macos-0.1.0-beta.1-build.21.md). The test DMG is ad hoc signed and macOS may block it. Back up projects before opening them in the beta.
+**Beta 1 · Build 22** runs on Apple silicon with macOS Sonoma 14 or later. See the [installation options](docs/install.md#darkroom-for-mac) and [Build 22 notes](docs/releases/macos-0.1.0-beta.1-build.22.md). The test DMG is ad hoc signed and macOS may block it. Back up projects before opening them in the beta.
 
 ![Darkroom showing the Orion Nebula after stacking 31 exposures, with the Balanced look selected and JPEG and TIFF export options](docs/images/mac_workspace_beta1_20_2026-12-13.png)
 
@@ -20,7 +20,7 @@ I took both with a Seestar S30 Pro under a Bortle 6 suburban sky (about 19.3 mag
 2. Click a look, compare with **B**, and save versions with **⌘S**. Use Guide, curves or selective edits to refine the result.
 3. Export with **⌘E**. To combine sessions, [add observations](macos/README.md#living-projects) and compare nights.
 
-First launch checks for GraXpert models and Siril colour profiles. Allow about 700 MB for a fresh setup. Darkroom processes your images locally without either application. StarNet is optional. Build 21 also [trims noisy mosaic edges](docs/usage.md#mosaics) and saves the wider stack.
+First launch checks for GraXpert models and Siril colour profiles. Allow about 700 MB for a fresh setup. Darkroom processes your images locally without either application. StarNet is optional. Darkroom also [trims noisy mosaic edges](docs/usage.md#mosaics) and saves the wider stack.
 
 ## Compared with the Seestar's own stack
 

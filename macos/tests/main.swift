@@ -357,6 +357,26 @@ wait { !welcome.busy }
 let home = root.appendingPathComponent("home")
 let bge = home.appendingPathComponent("background/model.onnx")
 precondition(missingFiles.files.first?.path == bge.path)
+// Only a newly created partial belonging to the exited downloader is disposable.
+let setupFile = missingFiles.files[0]
+let parentDir = bge.deletingLastPathComponent()
+try FileManager.default.createDirectory(at:parentDir,withIntermediateDirectories:true)
+let prior = parentDir.appendingPathComponent(".model.onnx.123.aaaaaaaa.tmp")
+try Data([1]).write(to:prior)
+let parts = setupFile.modelPartials
+let partial = parentDir.appendingPathComponent(".model.onnx.123.31f05acb.tmp")
+let concurrent = parentDir.appendingPathComponent(".model.onnx.1234.31f05acb.tmp")
+let unrelated = parentDir.appendingPathComponent(".model.onnx.123.original.tmp")
+let setupLink = parentDir.appendingPathComponent(".model.onnx.123.00000001.tmp")
+let directory = parentDir.appendingPathComponent(".model.onnx.123.00000002.tmp")
+for url in [partial, concurrent, unrelated] { try Data([2]).write(to:url) }
+try FileManager.default.createSymbolicLink(at:setupLink,withDestinationURL:prior)
+try FileManager.default.createDirectory(at:directory,withIntermediateDirectories:false)
+setupFile.discardPartial(from:123,preserving:parts)
+precondition(!FileManager.default.fileExists(atPath:partial.path))
+for url in [prior, concurrent, unrelated, setupLink, directory] {
+    precondition(FileManager.default.fileExists(atPath:url.path))
+}
 // Create a conflict after inspection. The downloader must fail before opening a connection.
 try FileManager.default.createDirectory(at:bge,withIntermediateDirectories:true)
 welcome.downloadSetup()
@@ -408,8 +428,11 @@ precondition(processing.progress?.fraction == 0.25)
 processing.stage = "denoise"
 processing.update(WorkProgress("tiles 8 200")!)
 precondition(processing.progress?.fraction == 0.04)
+precondition(processing.progress?.detail == "8 of 200 tiles  ·  4%")
 processing.update(WorkProgress("tiles 0 144")!)
-precondition(processing.progress?.done == 0)
+precondition(processing.progress?.startingDenoise == true)
+precondition(processing.progress?.detail == "Processing the first tiles…")
+precondition(WorkProgress("frames 0 20")?.startingDenoise == false)
 print("Processing progress checks passed")
 
 // The Open panel must inspect exposure folders before trying to load final.tif.
@@ -420,6 +443,7 @@ opener.openSelection([inputs])
 precondition(opener.job?.request.subs == inputs.path && !opener.opening)
 wait { !opener.busy }
 precondition(opener.error?.contains("Light") == true)
+precondition(opener.error?.hasPrefix("Error:") == false)
 opener.openSelection([work, inputs])
 precondition(!opener.busy && opener.error?.contains("one exposure folder") == true)
 opener.error = nil
@@ -450,6 +474,27 @@ let picture = try Engine.stagePreview(inputs,"stretch",OperationHandle())
 let pixels = NSBitmapImageRep(data:picture)!
 precondition(pixels.pixelsWide == 257 && pixels.pixelsHigh == 32)
 precondition(pixels.colorAt(x:30,y:4)!.redComponent > 0.8 && pixels.colorAt(x:30,y:27)!.redComponent < 0.2)
+// Unlabelled data takes SPCC's visual orientation only when calibration is
+// planned. An explicit row order always wins, including for linear imports.
+for stage in ["stack", "bge"] {
+    let path = inputs.appendingPathComponent(stage == "stack" ? "stack.fit" : "bge.fits")
+    for (order, beforeColor, brightTop) in [(nil as String?,true,false), (nil,false,true),
+                                             ("BOTTOM-UP",true,true), ("TOP-DOWN",false,false)] {
+        var fixture = source
+        if let order {
+            let tag = "ROWORDER= '\(order)'".padding(toLength:80,withPad:" ",startingAt:0)
+            let end = (cards.count - 1) * 80
+            fixture.replaceSubrange(end..<end+80,with:tag.utf8)
+            fixture.replaceSubrange(end+80..<end+83,with:"END".utf8)
+        }
+        try fixture.write(to:path)
+        let jpeg = try Engine.stagePreview(inputs,stage,OperationHandle(),beforeColor:beforeColor)
+        let preview = NSBitmapImageRep(data:jpeg)!
+        let top = preview.colorAt(x:30,y:4)!.redComponent
+        let bottom = preview.colorAt(x:30,y:27)!.redComponent
+        precondition(brightTop ? top > bottom : bottom > top)
+    }
+}
 let monitor = Library(), owner = OperationHandle()
 monitor.job = processing
 monitor.job?.stage = nil

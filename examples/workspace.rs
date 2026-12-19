@@ -11,13 +11,26 @@ use std::{collections::HashMap, path::PathBuf};
 
 const KEYS: &[&str] = &["mid", "black", "hdr", "sat", "chroma", "green", "sharpen", "gamma", "yb", "sharpen_radius", "core_white"];
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> std::process::ExitCode {
+    match workspace() {
+        Ok(()) => std::process::ExitCode::SUCCESS,
+        Err(error) => {
+            // The app reads the last diagnostic line. Rust's default Result
+            // termination prints Debug syntax and quotes around user messages.
+            eprintln!("{}", error.to_string().replace(['\r', '\n'], " "));
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+fn workspace() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args_os().skip(1);
     let work = PathBuf::from(args.next().ok_or("missing work folder")?);
     if work == std::path::Path::new("--stage-preview") {
         let folder = PathBuf::from(args.next().ok_or("missing project")?);
         let stage = args.next().ok_or("missing stage")?;
-        std::io::stdout().write_all(&stage_preview::render(&folder, stage.to_str().unwrap_or(""))?)?;
+        let before_color = args.next().is_some_and(|flag| flag == "--before-color");
+        std::io::stdout().write_all(&stage_preview::render(&folder, stage.to_str().unwrap_or(""), before_color)?)?;
         return Ok(());
     }
     if work == std::path::Path::new("--controls") {

@@ -11,6 +11,32 @@ struct SetupFile: Decodable, Identifiable {
         }
     }
     var size: String { bytes == 0 ? "Siril database" : "\(Int(ceil(Double(bytes)/1e6))) MB" }
+
+    // An abruptly terminated downloader cannot run its Rust cleanup. Restrict
+    // recovery to a new, regular temp_beside file from this exact helper.
+    var modelPartials: Set<URL> {
+        guard id == "bge" || id == "denoise" else { return [] }
+        let model = URL(fileURLWithPath:path)
+        guard model.lastPathComponent == "model.onnx" else { return [] }
+        let folder = model.deletingLastPathComponent()
+        let files = (try? FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil)) ?? []
+        return Set(files.filter { $0.lastPathComponent.hasPrefix(".model.onnx.") && $0.pathExtension == "tmp" })
+    }
+
+    func discardPartial(from pid: pid_t, preserving previous: Set<URL>) {
+        guard pid > 1 else { return }
+        let prefix = ".model.onnx.\(pid)."
+        for file in modelPartials.subtracting(previous) {
+            let name = file.lastPathComponent
+            let nonce = name.dropFirst(prefix.count).dropLast(4)
+            guard name.hasPrefix(prefix), nonce.count == 8,
+                  nonce.allSatisfy({ "0123456789abcdef".contains($0) }),
+                  let attrs = try? FileManager.default.attributesOfItem(atPath:file.path),
+                  attrs[.type] as? FileAttributeType == .typeRegular else { continue }
+            // unlink cannot recursively delete a directory if the entry changes.
+            _ = unlink(file.path)
+        }
+    }
 }
 
 struct SetupReport: Decodable {
@@ -85,12 +111,17 @@ extension Library {
         setup?.downloading = file.id
         setup?.progress = 0
         DispatchQueue.global(qos:.userInitiated).async {
+            let previous = file.modelPartials
+            let handle = OperationHandle()
             let result = Result {
-                _ = try Engine.stream(["--setup",file.id],handle:OperationHandle()) { value in
+                _ = try Engine.stream(["--setup",file.id],handle:handle) { value in
                     if let pct = Int(value) {
                         DispatchQueue.main.async { self.setup?.progress = pct }
                     }
                 }
+            }
+            if case .failure = result, let pid = handle.exitedPID {
+                file.discardPartial(from:pid, preserving:previous)
             }
             let destinationExists = FileManager.default.fileExists(atPath:file.path)
             DispatchQueue.main.async {
@@ -175,7 +206,7 @@ struct SetupView: View {
                         }
                     }.padding(18).background(.white.opacity(0.065),in:RoundedRectangle(cornerRadius:14))
                     if library.afterSetup == nil { starNet(report.star) }
-                    if !report.missing.isEmpty {
+                    if !library.busy && report.runtime && !report.missing.isEmpty {
                         Text("Choose Later to browse now. Processing will download any files it needs.").font(.callout).foregroundStyle(.secondary)
                     }
                 } else if library.busy {

@@ -1,4 +1,4 @@
-Darkroom for Mac · Beta 1 · Build 21
+Darkroom for Mac · Beta 1 · Build 22
 Apple silicon · macOS Sonoma 14 or later
 
 This beta is ad hoc signed. It has no Apple Developer ID signature or

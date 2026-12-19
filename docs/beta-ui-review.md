@@ -1,6 +1,6 @@
 # Beta 1 macOS interface review
 
-December 2026 · Builds 17–21
+December 2026 · Builds 17–22
 
 **Recommendation.** Stay in Beta 1. A beginner should be able to open the folder they have, understand the current step, recover a session and export a photograph. The next release decision needs observations of first-time users.
 
@@ -53,10 +53,34 @@ On 19 December 2026, the Apple silicon build passed the automated Mac suite on m
 
 The [Build 21 installer](releases/macos-0.1.0-beta.1-build.21.md) passed its checksum and ad hoc signature checks. From the read-only disk image, the processing helper found its runtime with both an empty and a populated cache. The empty cache needed background correction, noise reduction and colour profiles. All three were ready in the populated cache. No model transfer or interactive Sonoma session was part of this run.
 
+## Sonoma 14.6.1, Builds 21 and 22
+
+On 19 December 2026, a keyboard-driven walkthrough used the packaged apps in a Parallels guest at 1,020 × 640 points. Build 21 started with fresh preferences, an empty library and an empty model cache in the existing test account. The test used mounted, checksum-verified local disk images. It did not exercise Gatekeeper on an internet download. The two nights used the real M42 cutouts described above. These timings and image dimensions apply only to the test fixtures.
+
+| Task | Observation |
+|---|---|
+| First launch | Downloaded both GraXpert models and the Siril profiles. Terminated the downloader during noise reduction. Retry kept the completed background model and finished setup. StarNet was absent. |
+| Process and export | The recommended Nebula preset registered 11 of 11 exposures and kept 9, giving 4m 30s. Gaia calibration used 64 stars. Opened the 587 × 717 JPEG in Finder Quick Look. |
+| Try an edit | Saved a named version, applied a different look, compared before and after and restored the saved version. Checked the crop boundary, guided finishing, curves, selective editing and a downloaded sky catalogue. |
+| Add a night | Adding the same exposures was refused. Adding the second folder showed 11 previous and 11 new exposures. After recovery, revision 2 used 18 frames for 9m, calibrated on 117 stars and opened beside revision 1. |
+| Interrupt and recover | Stopped during noise reduction, quit and detached the sample volume. Used VoiceOver’s Item Chooser to find Resume by source and frame count. The missing-drive alert retained the job. After remounting, the stack and calibrated FITS retained their hashes, inodes, timestamps and lengths. All 22 source hashes and the first revision’s stack, TIFF and JPEG were unchanged. |
+| Export the revision | The second JPEG received a distinct name. Neither JPEG contained EXIF, XMP or ICC data. The exported 1,089 × 701 TIFF was 16-bit and byte-identical to the project’s finished TIFF. |
+
+### Defects and repeat checks
+
+- Build 21 left a 359,490,387-byte temporary model after the helper stopped. Build 22 removed the new partial when the same test interrupted a transfer at 65,166,002 bytes. Retry completed. Tests protect existing files, concurrent transfers, directories and symlinks. Cleanup applies when the app observes a failed setup helper. A power failure or termination of the whole app can still leave a partial file.
+- Setup suggested **Later** while the button was unavailable. Build 22 hides the hint during downloads. The duplicate-night alert now explains what to choose next without Rust debug formatting.
+- Denoising showed 0% until a whole batch completed. Build 22 showed an animated indicator and a first-batch message, then 8 of 16 tiles.
+- The early previews flipped vertically when colour calibration began. Unlabelled rows were displayed bottom-up before calibration set their orientation to top-down. The preview helper now anticipates that choice only for jobs that run colour calibration. Tests cover explicit row orders and uncalibrated imports.
+
+The packaged Build 22 reopened the two-night project. Its frame-review sheet showed all 11 first-night exposures selected for a fresh import. Reprocessing that night produced byte-identical stack, background-corrected, calibrated and denoised FITS files, finished TIFF and exported JPEG relative to Build 21. The stack and background previews now agreed with the orientation of the calibrated preview. No original or earlier export changed.
+
+The Mac suite also checked compact, transition and wide layouts, interrupted jobs, disk-full cleanup, conflicting exports, damaged edit history and stale edits. VoiceOver checks used the guest’s captions and activation commands. The walkthrough was automated and did not measure independent beginner comprehension or spoken audio.
+
 ## Remaining release checks
 
 1. Run the first-time user session below and record observed problems.
-2. Repeat with a physical external drive and interrupt a real model transfer. The guest volume tests do not exercise USB hardware or cable faults.
+2. Repeat with a physical external drive and interrupt the network connection during setup. The guest tests exercised a disk image and a terminated download helper.
 3. Check the full keyboard path, VoiceOver, increased contrast and scaled displays on real hardware.
 
 Keep screenshot review for visual changes. Add a focused automated assertion when a workflow breaks. Avoid pixel-perfect golden images across macOS releases.

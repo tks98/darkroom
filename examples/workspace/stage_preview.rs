@@ -3,7 +3,7 @@ use darkroom::{fits, pipeline, stretch};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
-pub fn render(work: &Path, stage: &str) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+pub fn render(work: &Path, stage: &str, before_color: bool) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let file = match stage {
         "stack" => pipeline::STACK_FILE,
         "bge" => pipeline::BGE_FILE,
@@ -23,6 +23,10 @@ pub fn render(work: &Path, stage: &str) -> Result<Vec<u8>, Box<dyn std::error::E
         return Err("incomplete preview source".into());
     }
     let step = w.max(h).div_ceil(512);
+    // SPCC marks unlabelled rows TOP-DOWN without moving pixels. Anticipate
+    // that convention only for previews on a path that will actually run it.
+    let top_down = header.is_top_down()
+        || (before_color && matches!(stage, "stack" | "bge") && header.get_str("ROWORDER").is_none());
     let (nx, ny) = (w.div_ceil(step), h.div_ceil(step));
     let mut planes: [Vec<f32>; 3] = std::array::from_fn(|_| Vec::with_capacity(nx * ny));
     let mut raw = vec![0; w * 4];
@@ -30,7 +34,7 @@ pub fn render(work: &Path, stage: &str) -> Result<Vec<u8>, Box<dyn std::error::E
     for (c, plane) in planes.iter_mut().enumerate() {
         for j in 0..ny {
             let y = (j * step + step / 2).min(h - 1);
-            let y = if header.is_top_down() { y } else { h - 1 - y };
+            let y = if top_down { y } else { h - 1 - y };
             input.seek(SeekFrom::Start(header.data_offset + (4 * w * (c * h + y)) as u64))?;
             input.read_exact(&mut raw)?;
             fits::decode_pixels(&raw, -32, header.bscale, header.bzero, &mut row, &path)?;

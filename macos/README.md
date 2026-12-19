@@ -1,10 +1,12 @@
-# Darkroom for Mac · Beta 1 (Build 21)
+# Darkroom for Mac · Beta 1 (Build 22)
 
-For Apple silicon running macOS Sonoma 14 or later. Read [installation options](../docs/install.md#darkroom-for-mac) and [release notes](../docs/releases/macos-0.1.0-beta.1-build.21.md) before opening existing projects. Older builds may be unable to read updated histories. Back up your projects first.
+For Apple silicon running macOS Sonoma 14 or later. Read [installation options](../docs/install.md#darkroom-for-mac) and [release notes](../docs/releases/macos-0.1.0-beta.1-build.22.md) before opening existing projects. Older builds may be unable to read updated histories. Back up your projects first.
 
 [First launch](#first-launch) · [Stack a folder](#from-exposures-to-a-photograph) · [Import a photograph](#import-a-photograph) · [Add another night](#living-projects) · [Build from source](#build-from-source)
 
 The beta has separate app preferences. It shares the local project library, history and model cache with the development build. Close other instances before testing and use fresh projects.
+
+**Build 22** fixes a vertical flip in early Seestar previews. It also cleans up partial model downloads if the helper exits unexpectedly during setup, shows activity during the first denoising batch and gives a clearer explanation for duplicate nights. See the [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22).
 
 **Build 21** recognises S50 light folders and linear RGB FITS with the matching camera, filter and pointing headers. For older projects see [S50 settings](../docs/tuning.md#cameras). New mosaic stacks automatically trim shallow edges. The wider canvas is saved as `stack_full.fit` when cropped.
 
@@ -422,7 +424,7 @@ bash macos/package-alpha.sh
 
 The packaging step uses dmgbuild to position the icons and background. Python and dmgbuild are only needed to create the disk image. You can also set `DMGBUILD` to the absolute path of an existing dmgbuild executable.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 21. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 22. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 

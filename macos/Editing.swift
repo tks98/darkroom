@@ -8,6 +8,12 @@ final class OperationHandle {
     private var helper: Process?
     private var stopped = false
     var cancelled: Bool { lock.withLock { stopped } }
+    var exitedPID: pid_t? {
+        lock.withLock {
+            guard let helper, !helper.isRunning else { return nil }
+            return helper.processIdentifier
+        }
+    }
 
     func attach(_ process: Process) {
         lock.withLock {

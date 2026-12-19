@@ -25,10 +25,10 @@ struct Engine {
         return data
     }
 
-    static func stagePreview(_ folder: URL, _ stage: String, _ handle: OperationHandle) throws -> Data {
+    static func stagePreview(_ folder: URL, _ stage: String, _ handle: OperationHandle, beforeColor: Bool = false) throws -> Data {
         let process = Process(), pipe = Pipe()
         process.executableURL = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("workspace")
-        process.arguments = ["--stage-preview", folder.path, stage]
+        process.arguments = ["--stage-preview", folder.path, stage] + (beforeColor ? ["--before-color"] : [])
         process.qualityOfService = .utility
         process.environment = ProcessInfo.processInfo.environment.merging(["RAYON_NUM_THREADS":"1"]) { _, new in new }
         process.standardOutput = pipe

@@ -72,6 +72,11 @@ struct WorkProgress {
     let unit: String
     let done, total: Int
     var fraction: Double { Double(done) / Double(total) }
+    var startingDenoise: Bool { unit == "tiles" && done == 0 }
+    var detail: String {
+        if startingDenoise { return "Processing the first tiles…" }
+        return "\(done) of \(total) \(unit)  ·  \(Int(fraction * 100))%"
+    }
     var title: String {
         switch unit {
         case "frames": return "Checking exposures"
@@ -278,11 +283,13 @@ extension Library {
         default: return
         }
         if job?.stageCaption == input.1 { return }
+        let beforeColor = (input.0 == "stack" || input.0 == "bge") &&
+            job?.stages.contains(where: { $0.0 == "color" }) == true
         stagePreviewHandle?.cancel()
         let handle = OperationHandle()
         stagePreviewHandle = handle
         DispatchQueue.global(qos:.utility).async {
-            guard !handle.cancelled, let data = try? Engine.stagePreview(folder, input.0, handle) else { return }
+            guard !handle.cancelled, let data = try? Engine.stagePreview(folder, input.0, handle, beforeColor:beforeColor) else { return }
             DispatchQueue.main.async {
                 guard self.importing === owner, !owner.cancelled, self.stagePreviewHandle === handle,
                       let image = NSImage(data:data) else { return }
@@ -563,13 +570,13 @@ struct ImportView: View {
                     Text(index < 0 ? "Preparing project" : "Step \(index + 1) of \(job.stages.count)").foregroundStyle(.secondary)
                     Spacer()
                     if let p = job.progress {
-                        Text("\(p.done) of \(p.total) \(p.unit)  ·  \(Int(p.fraction * 100))%").monospacedDigit()
+                        Text(p.detail).monospacedDigit()
                     }
                 }
-                if let p = job.progress {
+                if let p = job.progress, !p.startingDenoise {
                     ProgressView(value:p.fraction).accessibilityLabel(p.title)
                 } else {
-                    ProgressView().progressViewStyle(.linear)
+                    ProgressView().progressViewStyle(.linear).accessibilityLabel(job.progress?.detail ?? "Processing")
                 }
             }
             HStack(spacing:20) {
