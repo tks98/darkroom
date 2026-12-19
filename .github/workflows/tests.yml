@@ -63,8 +63,10 @@ jobs:
           persist-credentials: false
       - name: bash -n
         run: |
-          for f in setup.sh docker/darkroom-docker; do bash -n "$f"; done
+          for f in setup.sh docker/darkroom-docker macos/*.sh; do bash -n "$f"; done
           sh -n docker/entrypoint
+      - name: Mac installer notice checks (offline)
+        run: python3 -B macos/release/test_notices.py
       - name: shellcheck
         run: |
           shellcheck --version

@@ -403,3 +403,7 @@ The [Sonoma walkthrough](beta-ui-review.md#sonoma-1461-builds-21-and-22) used tw
 ## Mac Beta 1, Build 23
 
 At custom zoom levels the editor now switches to a percentage menu when the full control would crowd the project name or status. Wide windows keep the zoom shortcuts. The [Sonoma checks](beta-ui-review.md#build-23-zoom-and-export) cover switching looks, comparing versions and exporting M42. Image processing is unchanged.
+
+## Mac Beta 1, Build 24
+
+[Build 23](https://github.com/tks98/darkroom/pull/58) brought the Mac app to main. Build 24 changes packaging only. The app now carries the Rust and ONNX Runtime notices and a source reference. The packager compares the notices with reviewed checksums before signing and after mounting the DMG. See the [Build 24 notes](releases/macos-0.1.0-beta.1-build.24.md).
