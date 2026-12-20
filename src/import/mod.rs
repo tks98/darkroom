@@ -160,6 +160,16 @@ fn lock_project(work: &Path) -> Result<fs::File> {
     Ok(dir)
 }
 
+#[cfg(windows)]
+fn lock_project(work: &Path) -> Result<fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    // The handle, not the presence of this file, owns the lock. Windows
+    // releases it even when cancellation terminates the workspace process.
+    Ok(fs::OpenOptions::new().write(true).create(true).truncate(false)
+        .share_mode(0).open(work.join(".darkroom-lock"))
+        .map_err(|e| format!("Cannot lock this project. Check permissions or close the other processing session. {e}"))?)
+}
+
 // A source grant covers the selected tree only. The native app may also
 // open projects containing links to previously approved exposures.
 fn reject_links(root: &Path) -> Result<()> {
@@ -303,7 +313,7 @@ pub fn execute() -> Result<()> {
         } else {
             fresh_work(&work, &subs, library.as_deref())?
         };
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", windows))]
         let _lock = lock_project(&work)?;
         let mut identity = json!({"id":q.recovery_id,"digest":digest,"look":look,"separate":separate});
         let subset = if resume {

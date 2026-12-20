@@ -407,3 +407,9 @@ At custom zoom levels the editor now switches to a percentage menu when the full
 ## Mac Beta 1, Build 24
 
 [Build 23](https://github.com/tks98/darkroom/pull/58) brought the Mac app to main. Build 24 changes packaging only. The app now carries the Rust and ONNX Runtime notices and a source reference. The packager compares the notices with reviewed checksums before signing and after mounting the DMG. See the [Build 24 notes](releases/macos-0.1.0-beta.1-build.24.md).
+
+## Windows preview 0.1.8
+
+The Windows library can reopen completed photographs and resume interrupted imports after validating the saved configuration and exposure selection. An exclusive file handle prevents two workspace processes from writing the same project.
+
+Windows CPU denoising now processes one tile per batch to reduce memory use. On a 12-frame M42 test the largest change was 2.99 × 10⁻⁸ or less in the linear FITS files and 2 levels in the finished 16-bit TIFF. Windows denoise records move from version 3 to 4. The GPU batch size and Mac processing are unchanged. See [performance](performance.md#windows-cpu-denoising-on-low-memory-systems).

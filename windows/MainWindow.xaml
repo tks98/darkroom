@@ -5,10 +5,11 @@
        DragOver="Over" Drop="Dropped" Loaded="Loaded">
   <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
   <Grid Padding="20,12" ColumnSpacing="12">
-   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
    <TextBlock Text="Darkroom" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
-   <Button x:Name="Import" Grid.Column="1" Click="Choose" Content="Open folder"/>
-   <Button x:Name="Reopen" Grid.Column="2" Click="OpenProject" Content="Open project"/>
+   <Button x:Name="Library" Grid.Column="1" Click="ShowLibrary" Content="Library"/>
+   <Button x:Name="Import" Grid.Column="2" Click="Choose" Content="Open folder"/>
+   <Button x:Name="Reopen" Grid.Column="3" Click="OpenProject" Content="Open project"/>
   </Grid>
   <Grid Grid.Row="1" x:Name="Body" SizeChanged="Resize">
    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition x:Name="PanelWidth" Width="315"/></Grid.ColumnDefinitions>
@@ -33,6 +34,7 @@
       <TextBlock x:Name="Advice" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
       <Button x:Name="ProcessButton" Click="ProcessPhoto" Content="Process photograph" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
      </StackPanel>
+     <Button x:Name="Resume" Click="ResumeProject" Content="Resume processing" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"/>
      <StackPanel x:Name="Exports" Visibility="Collapsed" Spacing="10">
       <Button Click="Export" Tag="jpg" Content="Export JPEG" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
       <Button Click="Export" Tag="tif" Content="Export 16-bit TIFF"/>

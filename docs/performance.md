@@ -348,3 +348,14 @@ On an M1 Max with the 1,499 × 3,492 M42 sample, standalone helper invocations t
 Only automatic mosaics need the extra depth pass for framing. Integration reuses the diagnostic strip to accumulate one 32-bit count per canvas pixel. No diagnostic FITS files are written unless requested. A second 32-bit count per wide-crop pixel records the weakest sample support across the rotation kernel. Both arrays are released before RGB resampling. On the 4,126 × 3,408 Heart canvas these two arrays total about 84 MB while they coexist. This excludes the strip and the image buffers.
 
 The [Heart check](history.md#s50-colour-and-shallow-mosaic-edges) reduced denoise work from 208 to 140 tiles at stride 192. Single fields and explicit `mosaic_crop` modes `rotate`, `rect` and `none` keep their previous processing paths. An explicit `crop_coverage` still takes precedence and uses its own measured upright crop.
+
+## Windows CPU denoising on low-memory systems
+
+The Windows CPU path and CPU fallback now run one GraXpert 3.0.2 tile per inference. DirectML and CUDA still use eight. On the i7-10700K, the same 12-frame M42 SPCC input (180 tiles, stride 192, forced CPU) gave these process peaks, sampled every 250 ms.
+
+| Tiles per batch | Peak working set | Peak private bytes |
+|---|---:|---:|
+| 8 | 8.87 GB | 10.41 GB |
+| 1 | 1.43 GB | 1.50 GB |
+
+These are single runs. Compilation overlapped both runs, so the timings do not establish a speedup. Both denoised FITS images differed by at most 2.99 × 10⁻⁸ in linear sample value. After stretching and finishing, the maximum absolute change was 2 out of 65,535 and the mean was 0.0064 or less. Windows denoise records use version 4 to account for the rounding change.

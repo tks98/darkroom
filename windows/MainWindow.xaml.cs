@@ -15,6 +15,7 @@ public sealed partial class MainWindow : Window
     private bool closed;
     private string? source, project;
     private JsonElement scan;
+    private Project? pending;
     private string[] missing = [];
     private readonly List<string> groupIds = [];
     private readonly Stopwatch elapsed = new();
@@ -87,7 +88,7 @@ public sealed partial class MainWindow : Window
     {
         if (active != null || closed) return;
         using var cts = active = new();
-        Import.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
+        Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
             Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = false;
         Cancel.Visibility = cancel ? Visibility.Visible : Visibility.Collapsed;
         Progress.Visibility = Visibility.Visible;
@@ -110,9 +111,9 @@ public sealed partial class MainWindow : Window
             timer.Stop();
             active = null;
             Progress.Visibility = Cancel.Visibility = Visibility.Collapsed;
-            Import.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
+            Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
                 Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = true;
-            ProcessButton.IsEnabled = missing.Length == 0 && ready;
+            Resume.IsEnabled = ProcessButton.IsEnabled = missing.Length == 0 && ready;
         }
     }
 
@@ -198,6 +199,8 @@ public sealed partial class MainWindow : Window
     private async Task Inspect(string path, string? group, CancellationToken ct)
     {
         ResetProviders();
+        pending = null;
+        Resume.Visibility = Visibility.Collapsed;
         phase = "Inspecting exposures";
         UpdateStatus();
         if (group == null)
@@ -245,30 +248,125 @@ public sealed partial class MainWindow : Window
     }
 
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>
-        await Job("Preparing project", async ct =>
+        await Job("Preparing project", ct => Process(Project.New(source!, scan, Looks[Look.SelectedIndex]), false, ct));
+
+    private async void ResumeProject(object sender, RoutedEventArgs e)
+    {
+        if (pending is Project item)
+            await Job("Checking saved progress", ct => Process(item, true, ct));
+    }
+
+    private async Task Process(Project item, bool resume, CancellationToken ct)
+    {
+        if (resume)
         {
-            ResetProviders();
-            var root = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-            if (string.IsNullOrWhiteSpace(root)) throw new IOException("Your Pictures folder is unavailable.");
-            string work = Path.Combine(root, "Darkroom", $"Session-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
-            await Engine.Run(["--session"], new {
-                subs = source, work, group = scan.GetProperty("group"), digest = scan.GetProperty("digest"),
-                look = Looks[Look.SelectedIndex], separate = false
-            }, Report, ct);
-            Display(work);
+            if (Project.Find(item.Work) != item || !item.HasCheckpoint)
+                throw new IOException("This project has changed. Open it again from the library.");
+            if (!Directory.Exists(item.Source))
+                throw new IOException("Reconnect the original exposure folder and try again. " + item.Source);
+        }
+        else item.Save();
+        ResetProviders();
+        if (resume)
+        {
+            Resume.Visibility = Visibility.Collapsed;
+            Details.Text = $"Continuing with the saved {item.Look} look. Completed stages will be reused when valid.";
+        }
+        try
+        {
+            await Engine.Run(["--session"], item.Request(resume), Report, ct);
+            if (!item.HasFinals) throw new IOException("Processing stopped before both final files were saved.");
+            OpenItem(item with { Finished = true });
             Activity.Text = $"Finished in {elapsed.Elapsed:mm\\:ss}";
-        });
+        }
+        catch (Exception ex)
+        {
+            if (!closed && item.HasCheckpoint) ShowPending(item);
+            else if (!resume && !item.HasCheckpoint) item.ForgetUnstarted();
+            if (ex.Message.Contains("could not fetch Gaia XP range", StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Colour calibration needs more Gaia star data for this field. Check your internet connection, then choose Resume processing.", ex);
+            throw;
+        }
+    }
+
+    private void ShowPending(Project item)
+    {
+        pending = item;
+        project = null;
+        Photo.Source = null;
+        Welcome.Visibility = Options.Visibility = Groups.Visibility = Exports.Visibility = Visibility.Collapsed;
+        Resume.Visibility = Visibility.Visible;
+        Heading.Text = item.Title;
+        Details.Text = $"Processing interrupted · {item.Look}\nResume to check your originals and reuse completed stages.\n{item.Source}";
+    }
+
+    private void OpenItem(Project item)
+    {
+        if (!item.Finished)
+        {
+            if (!item.HasCheckpoint)
+                throw new IOException("No saved checkpoint. Reconnect the project drive or open the original folder to start again.");
+            ShowPending(item);
+            return;
+        }
+        Display(item.Work);
+        pending = null;
+        Resume.Visibility = Visibility.Collapsed;
+        Heading.Text = item.Title;
+        Details.Text = Path.GetFileName(item.Work);
+        item.Save();
+    }
 
     private async void OpenProject(object sender, RoutedEventArgs e) =>
         await Job("Choose a project", async _ =>
         {
             if (await Folder() is string path)
             {
-                Display(path);
+                OpenItem(Project.Find(path) ?? new Project(path, Path.GetFileName(path)));
                 ResetProviders();
-                Heading.Text = "Saved photograph";
-                Details.Text = Path.GetFileName(path);
             }
+        }, false);
+
+    private async void ShowLibrary(object sender, RoutedEventArgs e) =>
+        await Job("Loading projects", async _ =>
+        {
+            var entries = await Task.Run(Project.List);
+            if (closed) return;
+            if (entries.Count == 0)
+            {
+                Activity.Text = "No projects yet. Open a folder of exposures or choose Open project.";
+                return;
+            }
+            timer.Stop();
+            Progress.Visibility = Visibility.Collapsed;
+            Activity.Text = "";
+            var list = new ListView { MaxHeight = 440, IsItemClickEnabled = true,
+                SelectionMode = ListViewSelectionMode.None };
+            var dialog = new ContentDialog { XamlRoot = Body.XamlRoot, Title = "Project library",
+                Content = list, CloseButtonText = "Close" };
+            Project? chosen = null;
+            foreach (var item in entries)
+            {
+                var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12,
+                    Padding = new Thickness(0, 6, 0, 6), Tag = item };
+                var thumbnail = new Image { Width = 68, Height = 68 };
+                if (item.Finished)
+                    thumbnail.Source = new BitmapImage { DecodePixelWidth = 136,
+                        UriSource = new Uri(Path.Combine(item.Work, "final.jpg")) };
+                row.Children.Add(thumbnail);
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 275 };
+                info.Children.Add(new TextBlock { Text = item.Title, FontSize = 17, TextTrimming = TextTrimming.CharacterEllipsis });
+                info.Children.Add(new TextBlock { Text = item.Finished ? "Finished" : "Interrupted" });
+                info.Children.Add(new TextBlock { Text = Path.GetFileName(item.Work), FontSize = 12,
+                    TextTrimming = TextTrimming.CharacterEllipsis });
+                row.Children.Add(info);
+                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row,
+                    item.Title + (item.Finished ? ", finished" : ", interrupted"));
+                list.Items.Add(row);
+            }
+            list.ItemClick += (_, args) => { chosen = (Project)((StackPanel)args.ClickedItem).Tag; dialog.Hide(); };
+            await dialog.ShowAsync();
+            if (chosen != null) { OpenItem(chosen); ResetProviders(); }
         }, false);
 
     private void Display(string path)

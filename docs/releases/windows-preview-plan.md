@@ -1,6 +1,6 @@
 # Windows preview test plan
 
-The [first engine comparison](windows-gpu-benchmark.md) is complete on the development PC. The [native preview](../../windows/README.md) passed the first desktop workflow and CUDA fallback check. Clean x64 installation and the wider reliability matrix remain open.
+The [first engine comparison](windows-gpu-benchmark.md) is complete on the development PC. The [native preview](../../windows/README.md) passed a clean Windows 11 x64 installation through export on a CPU-only VM. The NVIDIA desktop workflow and CUDA fallback were tested separately on a development PC. A clean install with NVIDIA drivers, online setup and the wider reliability matrix remain open.
 
 Proposed for Windows 11 x64 and the RTX 3080 Ti. The first milestone is a finished M42 image exported by the packaged Rust engine on a standard Windows account. The second is the same result from a native desktop app.
 

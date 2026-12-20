@@ -59,7 +59,10 @@ fn build_session(
     cpu_only: bool,
     skip_coreml: bool,
     dim_override: Option<(&str, i64)>,
+    cpu_batch: Option<usize>,
 ) -> Result<(Session, &'static str)> {
+    let cpu_dim = cpu_batch.map(|n| ("batch_size", n as i64)).or(dim_override);
+    let dim_override = if cpu_only { cpu_dim } else { dim_override };
     let mut builder = Session::builder()
         .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
         .with_optimization_level(GraphOptimizationLevel::Level3)
@@ -131,7 +134,7 @@ fn build_session(
             .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| StageError::new(format!("ort opt level: {e}")))?;
-        if let Some((name, val)) = dim_override {
+        if let Some((name, val)) = cpu_dim {
             builder = builder
                 .with_dimension_override(name, val)
                 .map_err(|e| StageError::new(format!("ort dim override: {e}")))?;
@@ -365,7 +368,7 @@ pub fn run_bge<F: FnMut(&str)>(
 
     // Single-pass 256x256: skip CoreML on macOS (avoids ~1.8s compile for 0.1s inference)
     let t_load = Instant::now();
-    let (mut sess, backend) = build_session(&model, cpu, true, None)?;
+    let (mut sess, backend) = build_session(&model, cpu, true, None, None)?;
     log(&format!(
         "bge backend: {backend}{}  (load {:.2}s)",
         if cpu { " (--cpu)" } else { "" },
@@ -488,6 +491,9 @@ pub fn run_bge<F: FnMut(&str)>(
 // ---------------------------------------------------------------- DENOISE
 
 const DN_BATCH: usize = 8;
+// An eight-tile ONNX CPU session can commit 10 GB and page heavily on
+// Windows. A fallback must use the same batch size as its input tensors.
+const DN_CPU_BATCH: usize = if cfg!(windows) { 1 } else { DN_BATCH };
 const DN_WIN: usize = 256;
 const DN_STRIDE: usize = 128;
 const DN_THR: f32 = 10.0;
@@ -506,7 +512,7 @@ fn denoise_prediction_key(img: &[f32], w: usize, h: usize, stride: usize, cpu: b
     hash.update(std::env::consts::OS);
     hash.update(std::env::consts::ARCH);
     hash.update([cpu as u8, cfg!(feature = "cuda") as u8, cfg!(target_endian = "little") as u8]);
-    for value in [w, h, stride, DN_BATCH] {
+    for value in [w, h, stride, if cpu { DN_CPU_BATCH } else { DN_BATCH }] {
         hash.update((value as u64).to_le_bytes());
     }
     hash.update(bytemuck::cast_slice::<f32, u8>(img));
@@ -707,10 +713,12 @@ fn predict_denoise(
     mut log: impl FnMut(&str),
 ) -> Result<(Vec<f32>, &'static str)> {
     let t_load = Instant::now();
-    let dn_batch = DN_BATCH;
-    let (mut sess, backend) = build_session(model, cpu, false, Some(("batch_size", dn_batch as i64)))?;
+    let (mut sess, backend) = build_session(
+        model, cpu, false, Some(("batch_size", DN_BATCH as i64)), Some(DN_CPU_BATCH),
+    )?;
+    let dn_batch = if backend == "CPU" { DN_CPU_BATCH } else { DN_BATCH };
     log(&format!(
-        "denoise backend: {backend}{}  (load {:.1}s, stride {dn_stride})",
+        "denoise backend: {backend}{}  (load {:.1}s, stride {dn_stride}, batch {dn_batch})",
         if cpu { " (--cpu)" } else { "" },
         t_load.elapsed().as_secs_f64()
     ));
@@ -1723,7 +1731,7 @@ pub fn run_deconv<F: FnMut(&str)>(
         let t_load = Instant::now();
         // Each 512×512 tile is a batch of three channels. The fixed dimension
         // keeps the full graph eligible for CoreML acceleration.
-        let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", 3)))?;
+        let (mut sess, backend) = build_session(&model, cpu, false, Some(("batch_size", 3)), None)?;
         log(&format!(
             "deconvolution backend: {backend}{}  (load {:.1}s)",
             if cpu { " (--cpu)" } else { "" },
