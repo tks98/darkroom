@@ -1,0 +1,27 @@
+# Darkroom documentation
+
+## Start here
+
+- [First photograph](../tutorials/) covers the Mac and Windows betas with illustrated Orion walkthroughs.
+- [Installation](install.md) covers requirements, checksums, downloads, the CLI and optional components.
+- [Troubleshooting](troubleshooting.md) covers installation, missing inputs, interrupted processing and GPU fallback.
+- [Gallery](gallery.md) and [glossary](glossary.md) explain the results and terminology.
+
+## Choose a workflow
+
+| Goal | Guide |
+| --- | --- |
+| Review frames, edit, compare versions or add a night | [Mac app](../macos/README.md) |
+| Process a Light folder, resume or export on Windows | [Windows app](../windows/README.md) |
+| Make a first stack from the terminal | [Command-line walkthrough](getting-started.md#first-stack-from-the-command-line) |
+| Configure a run or reuse a work directory | [CLI usage](usage.md) · [Settings reference](configuration.md) · [Docker](docker.md) |
+| Connect an agent | [CLI skills](agents.md) · [MCP and project sharing](agent-workflow.md) |
+| Plan a night | [Seestar plans](planning.md) |
+| Improve an image | [Pipeline stages](pipeline.md) · [Tuning](tuning.md) · [Editing skills](../skills/) |
+
+## Develop and verify
+
+- [Contributor instructions](../AGENTS.md) and [project direction](project-direction.md)
+- [Desktop releases](releases/) and [Mac UI review](beta-ui-review.md)
+- [Windows GPU comparison through export](releases/windows-gpu-benchmark.md), [earlier benchmarks](benchmarks.md) and [performance notes](performance.md)
+- [History](history.md) and [design notes](design-notes.md) include the retired Python implementation. Use the installation and CLI guides above for current commands.

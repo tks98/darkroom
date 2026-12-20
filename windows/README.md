@@ -4,13 +4,11 @@ This first Windows desktop build uses WinUI 3 and the same Rust workspace helper
 
 ## First photograph
 
-1. [Install the unsigned MSI](../docs/install.md#darkroom-for-windows) for your account and open **Darkroom Beta** from Start. [Release and checksum](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9)
-2. Use **Download missing files** for the GraXpert models and Siril camera profiles. The two models total about 696 MB. The first colour calibration of a new sky region also needs internet access for Gaia spectra.
-3. Choose **Open folder** or drop a Seestar folder of original Light FITS exposures. Choose a compatible exposure group if prompted. Review the proposed look and dark calibration, then choose **Process photograph**. StarNet is off.
-4. Choose **Export JPEG** or **Export 16-bit TIFF**, then choose a destination folder. The app creates a timestamped file without replacing an existing file. **Show project folder** reveals the project in Pictures/Darkroom.
-5. **Library** shows recent sessions, including interrupted projects and thumbnails of finished photographs. Select a finished photograph to preview or export it again. **Open project** also adds a finished project from another folder.
+[Install the MSI](../docs/install.md#darkroom-for-windows) · [Illustrated walkthrough](../tutorials/windows.md) · [Release and checksum](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9)
 
-Before processing, the footer lists the hardware available on this PC. As each model loads, it shows the provider the engine selected for that stage. Background correction can run on DirectML while denoising falls back to the CPU. This can take several minutes.
+Use a single compatible group of original Seestar Light exposures. **Open project** adds a finished project from another folder to your Library. **Show project folder** reveals the current session in Pictures/Darkroom. Export creates a timestamped copy without replacing an existing file.
+
+The footer lists available hardware before processing and reports the selected provider as each model loads. Background correction can run on DirectML while denoising falls back to the CPU. This can take several minutes.
 
 ## Continue an interrupted session
 
@@ -20,7 +18,7 @@ The engine checks the source selection, calibration, project location and recipe
 
 The library keeps paths and processing requests under `%LOCALAPPDATA%\darkroom\library`. Keep these records private. Finished projects in Pictures/Darkroom also appear automatically. Recovery depends on the original account's record and the project's `.darkroom-import.json`. Keep both.
 
-Editing and versions remain Mac features. For a group that requires exposure links, Windows may disallow creating symbolic links. Start with a single compatible folder on a local SSD.
+Editing and versions remain Mac features. See [Windows troubleshooting](../docs/troubleshooting.md#darkroom-for-windows) for mixed folders and missing files.
 
 ## Build the installer
 

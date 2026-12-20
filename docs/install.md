@@ -43,7 +43,7 @@ The CLI is a native Rust program. You can download a release or build it from so
 | Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | through export on M31, M42 and M81 with StarNet off |
 | Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | builds and passes the tests in CI; the pipeline has not been run |
 
-[Benchmarks](benchmarks.md) has the times for each.
+See [Mac and Windows timings through export](releases/windows-gpu-benchmark.md) and the [earlier benchmarks](benchmarks.md).
 
 ## Download a release
 
@@ -186,7 +186,7 @@ These environment variables point darkroom to files and folders. Each has a defa
 
 | Variable | Points to |
 |---|---|
-| `DARKROOM_CACHE` | darkroom's cache: models, the SPCC database, the Gaia XP store and StarNet. Default: `~/Library/Caches/darkroom` on a Mac, `$XDG_CACHE_HOME/darkroom` or `~/.cache/darkroom` on Linux, the local cache folder on Windows |
+| `DARKROOM_CACHE` | darkroom's cache: models, the SPCC database, the Gaia XP store and StarNet. Default: `~/Library/Caches/darkroom` on a Mac, `$XDG_CACHE_HOME/darkroom` or `~/.cache/darkroom` on Linux, `%LOCALAPPDATA%\darkroom` on Windows |
 | `DARKROOM_BGE_MODEL` | the GraXpert background model file, if it is not in the cache or in GraXpert's own folder |
 | `DARKROOM_GRAXPERT_MODEL` | the GraXpert denoise model file, if it is not in the cache or in GraXpert's own folder |
 | `DARKROOM_DECONV_MODEL` | GraXpert's object deconvolution model (1.0.1), for the optional `deconv` stage |
@@ -195,6 +195,8 @@ These environment variables point darkroom to files and folders. Each has a defa
 | `DARKROOM_STACK_RAM_GB` | frame cache budget in decimal GB. The default is one quarter of physical memory, capped at 16 GB. Zero selects streaming |
 | `DARKROOM_STACK_OVERFLOW` | what `stack` does with frames over that: `subs` reads the subs again while stacking, `tempfile` writes them to a temporary file next to the output. Default: `subs` |
 | `DARKROOM_SITE` | `LAT,LON` of your site, for `darkroom plan check` |
+
+The Windows app also keeps recovery records under `%LOCALAPPDATA%\darkroom\library`. Keep that directory when clearing downloaded assets. [Project recovery](../windows/README.md#continue-an-interrupted-session)
 
 ## Running the tests
 

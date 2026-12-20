@@ -1,6 +1,6 @@
 # Using darkroom with an AI agent
 
-For a client that supports MCP, start with the [local agent workflow](agent-workflow.md). The shell skill below is another way to drive the CLI.
+For current CLI and desktop capabilities, see the [documentation index](README.md). The Windows beta does not install a general-purpose CLI. For a client that supports MCP, start with the [local agent workflow](agent-workflow.md). The shell skill below is another way to drive the CLI.
 
 `skill/SKILL.md` teaches an AI agent to run darkroom the way darkroom was developed. The agent runs one stage at a time on a new target and looks at the result of each stage before it continues. The skill follows the [Agent Skills](https://agentskills.io) format: a folder with a `SKILL.md` that has a `name` and a `description`. Any agent that loads skills from a folder can therefore use it.
 

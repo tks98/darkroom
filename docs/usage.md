@@ -1,6 +1,6 @@
 # Using darkroom
 
-This page covers the CLI. For the Mac app, see the illustrated guides to [choosing an input](../macos/README.md#choose-what-to-open), [editing](../macos/README.md#one-editing-session), [adding nights](../macos/README.md#living-projects) and [export](../macos/README.md#export-a-photograph).
+This page covers the CLI. For Windows desktop processing, see the [Windows walkthrough](../tutorials/windows.md). For the Mac app, see the illustrated guides to [choosing an input](../macos/README.md#choose-what-to-open), [editing](../macos/README.md#one-editing-session), [adding nights](../macos/README.md#living-projects) and [export](../macos/README.md#export-a-photograph).
 
 ## A new target
 
@@ -193,11 +193,11 @@ FITS and TIFF headers from the Seestar contain the observing site's latitude and
 
 ## What has not been tested
 
-I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. On Windows 11 with an RTX 3080 Ti I have run `stack` to `stretch` on the same three, with CUDA and DirectML, and on M81 with the CPU alone (see [benchmarks](benchmarks.md)). The Windows results match the Mac's to within 0.0013 on a 0 to 1 scale. On Linux darkroom builds and passes the tests in CI, but I have not run the pipeline.
+I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. The [Windows 11 GPU comparison](releases/windows-gpu-benchmark.md) ran M31, M42 and M81 through export with CUDA and DirectML on an RTX 3080 Ti. The [earlier tests](benchmarks.md) stopped at stretch. On Linux darkroom builds and passes the tests in CI, but I have not run the pipeline.
 
 Not run with the Rust version yet:
 
-- StarNet and `finish` on Windows, and anything on Linux.
+- StarNet on Windows and a full Linux pipeline.
 - M13 from raw subs (the subs are gone; the gallery image starts from the Python version's background-extracted stack).
 - The two original S30 mosaics from the Python runs and two ZWO ASI294MC Pro targets with raw darks, bias frames and flats.
 - Frame-selection percentages other than 90.

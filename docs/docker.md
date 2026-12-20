@@ -52,7 +52,7 @@ docker run --rm -it --platform linux/amd64 `
 
 In this command there is no `--user`, so the container runs as the user of the image, uid 1000. That is fine with Docker Desktop, which maps the ownership of mounted folders itself. On Linux, pass `--user "$(id -u):$(id -g)"` as the wrapper does. If you do not, the container may not be allowed to write to your work folder.
 
-Windows support has not been tested yet.
+This Docker workflow has not been tested on Windows. The [native Windows app](../windows/README.md) runs without Docker.
 
 ## StarNet
 

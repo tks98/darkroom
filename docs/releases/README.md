@@ -2,6 +2,12 @@
 
 [Windows Beta 1, Build 9](windows-0.1.0-beta.1-build.9.md) · [Windows build and test instructions](../../windows/README.md)
 
+## Windows release checklist
+
+1. Follow the [packaging guide](../../windows/README.md#build-the-installer). Check that the MSI version upgrades the previous per-user install, the source tag matches `SOURCE.txt` and the installed notice hashes match the reviewed inputs.
+2. Test the [Windows walkthrough](../../tutorials/windows.md) from a clean x64 installation. Test the runtime prerequisite, model downloads, Gaia access, cancellation, restart, recovery, export and uninstall. Compare exported bytes with the final files and verify original hashes. Record CPU and hardware GPU tests separately in the [test plan](windows-preview-plan.md).
+3. Use a separate `windows-*` tag and publish the MSI with its SHA-256 file. Document signing status and known limitations. Download the public assets again, verify the hash and check both README buttons. Preserve the stable CLI release.
+
 ## Mac release checklist
 
 [Beta 1, Build 24](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24) is a public prerelease for Apple silicon. See the [installer notes](macos-0.1.0-beta.1-build.24.md).
@@ -31,7 +37,7 @@ python3 macos/release/notices.py target/notice-review/build.jsonl target/notice-
 
 The [Build 22 checks](../beta-ui-review.md#build-22-release-checks) cover empty and populated caches, recovery after network loss, S50 profile selection, legacy settings, shallow mosaic edges and full-resolution JPEG export. The [Sonoma walkthrough](../beta-ui-review.md#sonoma-1461-builds-21-and-22) covers two nights of M42, interrupted processing and VoiceOver navigation.
 
-- Check the [illustrated guide](../../macos/README.md) and [README](../../README.md#darkroom-for-mac) against the candidate. For changed screens, capture the native views with a project that keeps stars. Inspect every image for paths, identifiers and location details. Rebuild PNGs from pixels, verify that metadata is absent and use new filenames. Update links in the docs and draft release.
+- Check the [illustrated guide](../../macos/README.md) and [README](../../README.md#darkroom-for-mac-and-windows) against the candidate. For changed screens, capture the native views with a project that keeps stars. Inspect every image for paths, identifiers and location details. Rebuild PNGs from pixels, verify that metadata is absent and use new filenames. Update links in the docs and draft release.
 - Ask a first-time user to complete the [five tasks](../beta-ui-review.md#first-time-user-session) in a fresh account. Record which steps needed help.
 - Check recovery on a physical external drive, keyboard navigation, spoken VoiceOver feedback, increased contrast and scaled displays on real hardware. Record the OS and build.
 

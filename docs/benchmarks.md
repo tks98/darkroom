@@ -1,5 +1,7 @@
 # Benchmarks
 
+For the December 19 comparison through JPEG and TIFF export, see [Windows and Apple silicon](releases/windows-gpu-benchmark.md). The original timings below retain their stage boundaries.
+
 The [stack measurements](#stack-time-and-memory-on-the-mac) compare two frame cache budgets on the same Mac. The [full pipeline measurements](#full-pipeline-on-the-mac) cover three real sessions. The later sections compare the Mac and a Windows PC and the Rust and Python versions. Those earlier comparisons used `main` after tks98/darkroom#35 and StarNet2 2.6.2 on 9 and 10 December 2026.
 
 ## The data

@@ -1,6 +1,6 @@
 ---
 name: darkroom
-description: Process deep-sky astrophotography sub-frames into a finished image with the darkroom CLI (a single Rust program, plus StarNet). Use when the user asks to stack, process, edit or finish astro subs or lights (for example from a ZWO Seestar), to reprocess or tune an image made with darkroom, or to debug a darkroom stage. Not for planetary, lunar or solar video stacking.
+description: Process deep-sky astrophotography sub-frames into a finished image with the darkroom CLI (a Rust program with optional StarNet). Use when the user asks to stack, process, edit or finish astro subs or lights (for example from a ZWO Seestar), to reprocess or tune an image made with darkroom, or to debug a darkroom stage. Not for planetary, lunar or solar video stacking.
 ---
 
 # darkroom: sub-frames to finished deep-sky image
@@ -9,7 +9,9 @@ For an MCP source grant, follow the [processing workflow](../docs/agent-workflow
 
 For a Mac shared project or agent snapshot, use the [agent workflow](../docs/agent-workflow.md) instead of running the pipeline. For library access, list approved projects first and pass the chosen project ID. Check the revision and permissions, compare matched inspection sheets with `inspect: true`, and inspect highlights and star halos at native scale. Only propose a version when requested. Respect measurements-only sessions and keep the uncropped base private.
 
-darkroom is a command-line pipeline. Each stage reads the file of the previous
+Use the [current source CLI](../docs/install.md#install-from-source) for recent features. The Windows desktop helper is private to the app. Never run a CLI job in a desktop project while the app is writing it. Use a fresh work directory for tests.
+
+The CLI runs a sequence of stages. Each stage reads the file of the previous
 stage from a work directory and writes its own file:
 
 | Stage | What runs | Output |
@@ -36,7 +38,7 @@ that you can look at images. If you cannot look at images, do these steps:
 
 ## Before you start
 
-0. darkroom is one Rust program. It needs no Python, Siril or GraXpert. If
+0. darkroom is one Rust program. It needs neither Python nor the Siril or GraXpert applications. If
    it is not built yet, run `cargo build --release` in the repo, or
    `bash <repo>/setup.sh`. Then run `darkroom fetch-models` for the AI models
    and the SPCC database. On Linux or Windows without a GPU, the Docker image
@@ -64,6 +66,8 @@ that you can look at images. If you cannot look at images, do these steps:
    mode needs space next to the output.
 
 ## Running it
+
+Choose one calibration example. If no matching dark exists, explain the trade-off before using `--no-dark`. For a run without StarNet, set `stars = "keep"` in the existing `[finish]` section or pass `--stars keep` on every run. Do not accept a StarNet licence on anyone’s behalf or use its output in validation tests.
 
 ```sh
 darkroom init --work WORK --subs SUBS --dark-library DARKLIB   # or --dark FILE, or --no-dark

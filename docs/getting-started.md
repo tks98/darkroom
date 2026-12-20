@@ -1,22 +1,10 @@
 # Getting started
 
-[Mac app](#first-photograph-on-mac) · [Command line](#first-stack-from-the-command-line) · [Glossary](glossary.md)
-
-## First photograph on Mac
-
-[Check the Mac beta requirements](install.md#darkroom-for-mac). On first launch, choose **Download files** and then **Continue**. You can leave StarNet out.
-
-![Darkroom’s empty workspace with the drop area, Import and Open existing projects](images/mac/start_b22_2026-12-19.png)
-
-1. Drop in the folder with your Seestar `Light_*.fit` files. A parent folder with several nights also works. If you have one finished image or stack, [choose that file](../macos/README.md#import-a-photograph). To resume editing an existing project, choose **Open existing projects**.
-2. Check the target, camera and selected frames. Leave **Recommended** and the starred preset selected for a first run. Choose **Process** and keep the source drive connected.
-3. Try **Balanced**, then click another look and wait for it to render. Press **B** to compare. Save a version with **⌘S**. Choose **Export JPEG** (⌘E) for a copy in **Pictures → Darkroom Exports**.
-
-[Follow the illustrated Orion walkthrough](../macos/README.md#from-exposures-to-a-photograph) for frame review, progress, cropping and export. If you stopped partway through, [resume in Library](../macos/README.md#recover-an-interrupted-import).
+For a desktop app, follow the [illustrated tutorials](../tutorials/). This guide walks through a first stack from the terminal. [Glossary](glossary.md)
 
 ## First stack from the command line
 
-The command-line example uses one night of M31 subs in a work directory called `m31`. Each section links to the page with the details. The [glossary](glossary.md) explains the terms.
+The command-line example uses one night of M31 subs in a work directory called `m31`. Keep this work directory separate from your original images.
 
 ![Three panels of the same M31 field. Left, "one 30 s sub": a grey frame where only the bright core and a few stars are visible. Middle, "stacked, quick stretch": the full galaxy and its satellites appear, mostly neutral in colour. Right, "finished": the final processed image.](images/m31_progression.jpg)
 
@@ -24,26 +12,12 @@ The command-line example uses one night of M31 subs in a work directory called `
 
 - A Mac, Windows or Linux machine, with a [release](install.md#download-a-release) of darkroom or rustup to build it (the repository picks Rust 1.86). darkroom has been run on Apple Silicon and on Windows with an NVIDIA GPU; see the [install guide](install.md) for each system. On Linux or Windows without a GPU, the [Docker image](docker.md) is an option, but it runs on the CPU.
 - A folder of subs of one target, as FITS files. Use the same exposure, gain and filter for all of them.
-- A master dark that matches the exposure and gain of the subs. The Seestar keeps its own master darks. A cooled camera usually has folders of raw darks, bias frames and flats instead (see [calibration frames](usage.md#calibration-frames)).
+- A matching master dark if available. Otherwise use `--no-dark`. The Seestar keeps its own master darks. A cooled camera usually has folders of raw darks, bias frames and flats instead (see [calibration frames](usage.md#calibration-frames)).
 - RAM for the stack. darkroom budgets a quarter of physical memory for calibrated frames, capped at 16 GB. Beyond that it reads the subs a second time while it stacks, and writes no temporary file.
 
 ## Install
 
-```sh
-git clone https://github.com/tks98/darkroom.git
-cd darkroom
-cargo build --release
-./target/release/darkroom fetch-models
-```
-
-1. Clone the repository.
-2. Change to the `darkroom` folder.
-3. Build the program. It is `target/release/darkroom`. Put it on your `PATH` with `cargo install --path .`, or run it by its path.
-4. Download the AI models and the SPCC database.
-
-`bash setup.sh` does the build, links the agent skill, downloads the models and runs `darkroom doctor`. [Installing](install.md) describes each step.
-
-StarNet is the one program that darkroom does not include. `darkroom get-starnet` prints StarNet2's licence in full. The decision to accept the licence is yours, and darkroom never accepts it for you. It installs StarNet2 only after you type `accept`. You can skip StarNet and use the `cluster` look or `darkroom star-reduce` instead.
+[Install the CLI](install.md#command-line) and make sure `darkroom` is on your path. Run `darkroom fetch-models` to download the processing models and the SPCC database. [StarNet](install.md#starnet) is optional and requires a separate licence decision.
 
 ## Check the installation
 
@@ -78,7 +52,7 @@ The default look is `galaxy`. Use `--look cluster` for a star cluster and `--loo
 Before the first run, check two settings:
 
 1. Set `[finish] crop` if you want a crop, for example `"2:3"` (see [cropping](tuning.md#cropping)).
-2. Set `[starnet] dir` only if `darkroom get-starnet` did not install your StarNet.
+2. To work without StarNet, set `stars = "keep"` in the existing `[finish]` section and skip the `--to starnet` command below. If you installed StarNet manually, set `dir` in `[starnet]`.
 
 ## Run one stage at a time
 

@@ -145,7 +145,7 @@ I have not repeated these checks with the native SPCC of the Rust version.
 
 `color` solves against darkroom's local copy of the Gaia DR3 XP spectra and runs SPCC on the same stars. It fetches the part of the sky it needs the first time, with retries, over HTTPS from Zenodo or Hugging Face. New cache records include a SHA-256 checksum of the local chunk to detect later damage. Older caches keep their size and index checks until rewritten. A Seestar field takes about 15 MB. Later runs, and other targets in the same part of the sky, use what is there.
 
-The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `~/.cache/darkroom` on Linux, `$DARKROOM_CACHE` when that is set). `darkroom catalog status` shows how much of the sky it holds. You can safely delete it (`darkroom catalog clear`), because darkroom fetches it again when needed.
+The copy is in `<cache>/gaia-xpsampled` (`~/Library/Caches/darkroom` on a Mac, `~/.cache/darkroom` on Linux, `%LOCALAPPDATA%\darkroom` on Windows, `$DARKROOM_CACHE` when that is set). `darkroom catalog status` shows how much of the sky it holds. You can safely delete it (`darkroom catalog clear`), because darkroom fetches it again when needed.
 
 ## [denoise]
 

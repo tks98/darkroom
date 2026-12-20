@@ -1,8 +1,8 @@
-# Windows preview test plan
+# Windows desktop test plan
 
 The [first engine comparison](windows-gpu-benchmark.md) is complete on the development PC. The [native preview](../../windows/README.md) passed a clean Windows 11 x64 installation through export on a CPU-only VM. The NVIDIA desktop workflow and CUDA fallback were tested separately on a development PC. A clean install with NVIDIA drivers, online setup and the wider reliability matrix remain open.
 
-Proposed for Windows 11 x64 and the RTX 3080 Ti. The first milestone is a finished M42 image exported by the packaged Rust engine on a standard Windows account. The second is the same result from a native desktop app.
+The packaged helper and native desktop app both completed M42. Use this procedure to test subsequent builds. Keep the [Beta 1 release record](windows-0.1.0-beta.1-build.9.md) separate from newer tests.
 
 The [earlier PC benchmarks](../benchmarks.md#pc-cuda-directml-and-cpu) stopped at stretch. DirectML denoised M42 in 11.0 seconds and CUDA in 12.2 seconds. Repeat with current code before adding a CUDA installation requirement. Stacking uses wgpu independently of ONNX inference.
 
@@ -31,6 +31,6 @@ cargo build --locked --release --features cuda --bin darkroom --example workspac
 ## 3. Prove the native workflow
 
 - Round-trip the same recipe, edit and saved version through the Rust workspace adapter and CLI before building a second UI. Check Windows paths, process cancellation, structured progress and recovery. Keep image maths and history in Rust.
-- Prototype a C# WinUI 3 window with folder drop, setup, recommended processing, progress, preview and export. Compare exported pixels with the packaged engine. Close and reopen the project and confirm the saved edit survives.
+- Exercise the C# WinUI 3 window with folder drop, setup, recommended processing, progress, preview and export. Compare exported pixels with the packaged engine. Close and reopen the project and confirm the saved edit survives.
 - Test the installer as a standard user on a clean Windows installation with the NVIDIA driver and no development tools. A second account on the development PC alone cannot exclude system-wide DLLs. Record signing and SmartScreen prompts. Test display scaling, keyboard navigation, Unicode paths, disconnected drives, interrupted downloads, cancellation, low disk space, upgrade and uninstall. Preserve originals, projects and exports.
-- Publish only after a clean install through export succeeds, no silent fallback remains, and recovery tests pass. Keep raw files, local paths and logs private. Report the exact hardware tested and any untested configurations.
+- Promote to stable only after a clean install through export succeeds, no silent fallback remains, and recovery tests pass. Keep raw files, local paths and logs private. Report the exact hardware tested and any untested configurations.

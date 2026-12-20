@@ -42,38 +42,20 @@ The Andromeda comparison uses one night in Seestar and three in Darkroom. Both O
 
 ## Command line and automation
 
-The same Rust engine powers both desktop apps and the cross-platform CLI. You can [run individual processing stages](docs/usage.md), [automate a workflow with an agent](docs/agent-workflow.md) or [build the Mac app from source](macos/README.md#build-from-source).
+The [stable CLI](https://github.com/tks98/darkroom/releases/tag/v2.0.0) runs on macOS, Windows and Linux. Both desktop apps use the same Rust engine. For the latest commands, including `mcp` and `sky`, [build from source](docs/install.md#install-from-source).
 
 ### Quick start
 
-The [stable v2.0.0 archives](https://github.com/tks98/darkroom/releases/tag/v2.0.0) contain the CLI for macOS, Windows and Linux. Build from this source for the latest features, including `sky` and `mcp`. Neither workflow requires Python, Siril or the GraXpert application. StarNet is optional.
-
-To build from source, you need [rustup](https://rustup.rs) on macOS, Windows, or Linux. The repository pins Rust 1.86 in `rust-toolchain.toml`, and rustup installs it on the first build.
+From a terminal with the CLI on your path, use a new work folder outside your originals. Replace the example input path with your own. This example skips dark subtraction and keeps the stars. If you have matching calibration frames, use [a master dark or library](docs/getting-started.md#describe-the-target) instead of `--no-dark`.
 
 ```sh
-git clone https://github.com/tks98/darkroom.git
-cd darkroom
-cargo build --release
-# Optional: enable NVIDIA CUDA execution provider on Windows/Linux:
-# cargo build --release --features cuda
-
-# Download GraXpert ONNX models + SPCC database (SHA-256 verified):
-./target/release/darkroom fetch-models
-# Check GPU, ONNX backends, models, and optional StarNet:
-./target/release/darkroom doctor
-
-# Initialise a work directory and run the pipeline:
-./target/release/darkroom init --work m31 --subs path/to/lights --dark-library path/to/darklibrary
-./target/release/darkroom run  --work m31
+darkroom fetch-models
+darkroom doctor
+darkroom init --work m31 --subs path/to/lights --no-dark
+darkroom run --work m31 --stars keep
 ```
 
-On macOS/Linux, `bash setup.sh` builds the release binary, links the agent skill, downloads models, and runs `darkroom doctor`. To install `darkroom` onto your `PATH`, run `cargo install --path .`. On Linux or Windows you can also use the [Docker image](docs/docker.md).
-
-Keep the work directory outside the folders that hold your raw images and calibration frames. `init` reads the FITS headers, picks a master dark and writes a `darkroom.toml` you can edit. The first time, go one stage at a time with `--to STAGE` and look at each result.
-
-**Upgrading an existing work directory?** Reconnect your input drives before the first `darkroom run` in case Darkroom needs to rebuild your stack. See [re-running a project](docs/usage.md#re-running) for offline use and skip rules.
-
-To identify objects in a solved project, run `darkroom sky --work WORK --download` once to install the optional catalogue. Omit `--download` for offline use. The command returns JSON with pixel positions. The [Mac sky viewer](macos/README.md#explore-the-sky) can export a labelled JPEG.
+[Inspect each stage](docs/getting-started.md#first-stack-from-the-command-line) · [Use an AI agent](docs/agents.md) · [Run in Docker](docs/docker.md)
 
 ## How it works
 
@@ -83,25 +65,7 @@ The [pipeline guide](docs/pipeline.md) covers each stage, GPU and CPU processing
 
 ## Documentation
 
-See the [project direction](docs/project-direction.md) for the native app, agent integration, release priorities and comparison plan.
-
-- [Darkroom for Mac](macos/README.md) · [first photograph](macos/README.md#from-exposures-to-a-photograph), [recovery](macos/README.md#recover-an-interrupted-import) and [adding a night](macos/README.md#living-projects)
-- [Agent workflow](docs/agent-workflow.md) · process an approved source over MCP, compare edits and export, or work on shared Mac snapshots
-- [Getting started](docs/getting-started.md): from install to a first finished image
-- [Installing](docs/install.md)
-- [Running darkroom in Docker](docs/docker.md)
-- [Using darkroom](docs/usage.md): `init`, `run`, single stages, calibration frames, several nights
-- [Configuration](docs/configuration.md): every setting and its default
-- [Tuning the look](docs/tuning.md): framing, [crop by measured coverage](docs/tuning.md#crop-by-measured-coverage), [coverage and rejection maps](docs/tuning.md#coverage-and-rejection-maps), stars, colour, cropping, the looks, comparing variants
-- [How it works](docs/pipeline.md): each stage, and what to check after it
-- [Planning a night](docs/planning.md): Seestar plans as files, and the QR code the app imports
-- [Benchmarks](docs/benchmarks.md): times on a Mac and a Windows PC, against the Python version
-- [Performance](docs/performance.md): what makes it fast on a Mac and on a Windows PC, and how to profile it
-- [Troubleshooting](docs/troubleshooting.md)
-- [Glossary](docs/glossary.md)
-- [Gallery](docs/gallery.md): M31, M42, M81/M82 (in progress), M110 and M13
-- [Using darkroom with an AI agent](docs/agents.md)
-- [History](docs/history.md) and [design notes](docs/design-notes.md): how darkroom was built and checked
+[Documentation index](docs/) · [Troubleshooting](docs/troubleshooting.md) · [Gallery](docs/gallery.md) · [Project direction](docs/project-direction.md) · [Release notes](docs/releases/)
 
 ## Speed
 

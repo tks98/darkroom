@@ -17,6 +17,15 @@
 
 When reporting a problem, include your build, macOS version, Mac model, the step and a redacted error message. Check screenshots for paths, locations and device identifiers. Keep raw images, project files and logs private.
 
+## Darkroom for Windows
+
+| What you see | What to try |
+| --- | --- |
+| The MSI requests Visual C++ or Windows warns about the publisher | Follow [Windows installation](install.md#darkroom-for-windows). Verify the MSI and use Microsoft’s x64 runtime. |
+| The folder has several groups | Select one compatible group. If Windows blocks file links, start with a folder containing one target, filter and exposure length. |
+| Processing needs Gaia data or a disconnected drive | Restore internet access or reconnect the original drive at the same letter. [Resume the saved project](../windows/README.md#continue-an-interrupted-session). |
+| Denoising is slow | Check the provider below the preview. CPU fallback can take minutes even when background correction used DirectML. |
+
 ## Command-line diagnostics
 
 Start with `darkroom doctor`. It checks most of the problems below and prints a fix. When a stage fails, read its log in `<work>/logs/` before you change anything.
