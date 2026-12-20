@@ -2,7 +2,7 @@
 
 [Tutorials](README.md) · [Download Darkroom](../README.md) · [Installation help](../docs/install.md#darkroom-for-windows)
 
-Use Windows 11 x64. Install the Microsoft Visual C++ x64 runtime if prompted. Start with one local folder containing original Light FITS files. A typical Seestar folder name ends in `_sub`.
+Follow the [Windows 11 x64 installation steps](../docs/install.md#darkroom-for-windows) first. They cover the Microsoft runtime, Edge download warning and checksum. Start with one local folder containing original Light FITS files. A typical Seestar folder name ends in `_sub`.
 
 ## Review your exposures
 

@@ -58,6 +58,6 @@ cargo build --release --locked --features cuda --target-dir target\cuda
 
 ## Beta 1 verification
 
-Build 9 (MSI 0.1.9) upgraded the per-user preview on the RTX 3080 Ti PC. Both models used DirectML. The installed app processed 12 M42 frames in 15 seconds and exported a JPEG and a TIFF identical to the project files and the earlier desktop exports. The README shows native WinUI renders from a separate capture build using those frames and the saved project.
+Build 9 (MSI 0.1.9) upgraded the per-user preview on the RTX 3080 Ti PC. Both models used DirectML. The installed app processed 12 M42 frames in 15 seconds and exported a JPEG and a TIFF identical to the project files and the earlier desktop exports. The [Windows tutorial](../tutorials/windows.md) shows native WinUI renders from a separate capture build using those frames and the saved project.
 
-The clean VM tests above used earlier packages with a bundled VC runtime. Build 9 checks for the separately installed runtime. The unsigned browser download flow and the new prerequisite on a fresh Windows installation still need testing.
+On a fresh Windows 11 Enterprise LTSC x64 evaluation VM, Edge flagged the unsigned Build 9 MSI as an uncommon download. Its SHA-256 matched the release. Without the Visual C++ runtime, the installer stopped and displayed Microsoft's x64 download address. See the [installation steps](../docs/install.md#darkroom-for-windows).
