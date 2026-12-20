@@ -28,6 +28,31 @@ const MIN_MAD: f32 = 1e-6;
 
 // ---------------------------------------------------------------- session builder
 
+/// Check provider registration without loading weights. Individual models can
+/// still fall back when the graph is compiled, so report the stage separately.
+pub fn registered_provider() -> ort::Result<&'static str> {
+    #[cfg(feature = "cuda")]
+    if Session::builder()?.with_execution_providers([
+        ort::execution_providers::CUDAExecutionProvider::default().build().error_on_failure()
+    ]).is_ok() {
+        return Ok("CUDA");
+    }
+    #[cfg(target_os = "windows")]
+    if Session::builder()?.with_execution_providers([
+        ort::execution_providers::DirectMLExecutionProvider::default().build().error_on_failure()
+    ]).is_ok() {
+        return Ok("DirectML");
+    }
+    #[cfg(target_os = "macos")]
+    if Session::builder()?.with_execution_providers([
+        ort::execution_providers::coreml::CoreMLExecutionProvider::default().build().error_on_failure()
+    ]).is_ok() {
+        return Ok("CoreML");
+    }
+    Session::builder()?;
+    Ok("CPU")
+}
+
 #[allow(unused_variables)]
 fn build_session(
     model_path: &Path,
@@ -56,7 +81,7 @@ fn build_session(
     #[cfg(feature = "cuda")]
     {
         use ort::execution_providers::CUDAExecutionProvider;
-        let b2 = builder.with_execution_providers([CUDAExecutionProvider::default().build()]);
+        let b2 = builder.with_execution_providers([CUDAExecutionProvider::default().build().error_on_failure()]);
         if let Ok(b) = b2 {
             if let Ok(sess) = b.commit_from_file(model_path) {
                 return Ok((sess, "CUDA"));
@@ -77,7 +102,7 @@ fn build_session(
     #[cfg(target_os = "macos")]
     if !skip_coreml {
         let ep = coreml_provider(model_path, dim_override);
-        if let Ok(b) = builder.with_execution_providers([ep]) {
+        if let Ok(b) = builder.with_execution_providers([ep.error_on_failure()]) {
             if let Ok(sess) = b.commit_from_file(model_path) {
                 return Ok((sess, "CoreML"));
             }
@@ -97,7 +122,7 @@ fn build_session(
     {
         use ort::execution_providers::DirectMLExecutionProvider;
         let ep = DirectMLExecutionProvider::default().build();
-        if let Ok(b) = builder.with_execution_providers([ep]) {
+        if let Ok(b) = builder.with_execution_providers([ep.error_on_failure()]) {
             if let Ok(sess) = b.commit_from_file(model_path) {
                 return Ok((sess, "DirectML"));
             }

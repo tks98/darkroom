@@ -25,11 +25,11 @@ fn check() -> Result<()> {
         None => "missing",
     };
     let gpu = gpu::probe_gpu().map(|(name, backend)| format!("{name} · {backend}"));
-    let runtime = ort::session::Session::builder().is_ok();
+    let provider = darkroom::onnx::registered_provider().ok();
     let bge = paths::bge_model_path();
     let denoise = paths::denoise_model_path();
     println!("@scan {}", json!({
-        "gpu":gpu, "runtime":runtime, "star":star,
+        "gpu":gpu, "runtime":provider.is_some(), "provider":provider, "star":star,
         "files":[
             {"id":"bge", "state":model(&bge,&models::SPEC_BGE), "bytes":models::BGE_BYTES, "path":bge},
             {"id":"denoise", "state":model(&denoise,&models::SPEC_DENOISE), "bytes":models::DENOISE_BYTES, "path":denoise},

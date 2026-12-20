@@ -90,7 +90,7 @@ The other docs write `darkroom` for the program. Run it as `./target/release/dar
   $env:PATH = "C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v12.9\bin;C:\path\to\cudnn\bin\x64;$env:PATH"
   ```
 
-`darkroom doctor` shows `onnx runtime  CUDA + CPU (ort)` when CUDA loads. If it shows DirectML or CPU instead, a CUDA or cuDNN library was not found (see [troubleshooting](troubleshooting.md#cuda-is-not-used)). The stage logs also name the backend, for example `denoise backend: CUDA`.
+Current source builds use `darkroom doctor` to check provider registration. A CUDA build warns if registration falls back to DirectML or CPU. See [troubleshooting](troubleshooting.md#cuda-is-not-used). Model-specific fallback is still possible. Read the stage log, for example `denoise backend: CUDA`, to see the selected session provider.
 
 
 ### setup.sh (macOS and Linux)

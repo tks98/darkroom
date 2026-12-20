@@ -155,10 +155,18 @@ pub fn verify_model(path: &Path, spec: &ModelSpec) -> Result<PathBuf> {
     Ok(path.to_path_buf())
 }
 
-fn http_agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+pub(crate) fn http_agent(timeout: Duration) -> ureq::Agent {
+    let builder = ureq::AgentBuilder::new();
+    // Schannel can obtain missing trusted intermediates on a fresh Windows
+    // installation. Keep certificate validation and the pinned file checks.
+    #[cfg(windows)]
+    let builder = match ureq::native_tls::TlsConnector::new() {
+        Ok(tls) => builder.tls_connector(std::sync::Arc::new(tls)),
+        Err(_) => builder,
+    };
+    builder
         .timeout_connect(Duration::from_secs(30))
-        .timeout_read(Duration::from_secs(120))
+        .timeout_read(timeout)
         .user_agent("darkroom")
         .build()
 }
@@ -174,7 +182,7 @@ pub(crate) fn download_verified<F: FnMut(&str)>(
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
-    let agent = http_agent();
+    let agent = http_agent(Duration::from_secs(120));
     log(&format!(
         "downloading {url} ({:.1} MB)...",
         expected_bytes as f64 / 1e6
@@ -279,7 +287,7 @@ pub fn ensure_model_with_progress(
     // Also fetch the CC BY-NC-SA 4.0 license file alongside model.onnx (best-effort)
     if let Some(parent) = path.parent() {
         let lic_url = format!("{HF_BASE}/{}", spec.license_file);
-        if let Ok(resp) = http_agent().get(&lic_url).call() {
+        if let Ok(resp) = http_agent(Duration::from_secs(120)).get(&lic_url).call() {
             let mut bytes = Vec::new();
             if resp.into_reader().take(1_000_000).read_to_end(&mut bytes).is_ok() {
                 let _ = crate::paths::write_bytes_atomic(&parent.join("LICENSE.html"), &bytes);
@@ -354,7 +362,7 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
     log(&format!(
         "downloading SPCC sensor/filter database from {SPCC_DB_TARBALL_URL}..."
     ));
-    let resp = http_agent()
+    let resp = http_agent(Duration::from_secs(120))
         .get(SPCC_DB_TARBALL_URL)
         .call()
         .map_err(|e| StageError::new(format!("cannot download SPCC database: {e}")))?;

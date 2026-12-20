@@ -392,11 +392,7 @@ impl Store {
             by_chunk.entry(chunk_of(p)).or_default().push(p);
         }
 
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(30))
-            .timeout_read(Duration::from_secs(60))
-            .user_agent("darkroom")
-            .build();
+        let agent = crate::models::http_agent(Duration::from_secs(60));
 
         for (chunk, pix_list) in by_chunk {
             log(&format!(

@@ -1,0 +1,57 @@
+<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Preview"
+ xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+ xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+ <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" AllowDrop="True"
+       DragOver="Over" Drop="Dropped" Loaded="Loaded">
+  <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+  <Grid Padding="20,12" ColumnSpacing="12">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+   <TextBlock Text="Darkroom" Style="{StaticResource SubtitleTextBlockStyle}" VerticalAlignment="Center"/>
+   <Button x:Name="Import" Grid.Column="1" Click="Choose" Content="Open folder"/>
+   <Button x:Name="Reopen" Grid.Column="2" Click="OpenProject" Content="Open project"/>
+  </Grid>
+  <Grid Grid.Row="1" x:Name="Body" SizeChanged="Resize">
+   <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition x:Name="PanelWidth" Width="315"/></Grid.ColumnDefinitions>
+   <Grid.RowDefinitions><RowDefinition/><RowDefinition x:Name="PanelHeight" Height="0"/></Grid.RowDefinitions>
+   <Grid Background="#08090C">
+    <Image x:Name="Photo" Stretch="Uniform" AutomationProperties.Name="Finished photograph"/>
+    <StackPanel x:Name="Welcome" Spacing="12" VerticalAlignment="Center" Padding="24">
+     <FontIcon Glyph="&#xE8B9;" FontSize="42" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
+     <TextBlock Text="Drop a Seestar folder here" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Center"/>
+     <TextBlock Text="Choose the folder with your original Light FITS files." TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+    </StackPanel>
+   </Grid>
+   <ScrollViewer x:Name="Panel" Grid.Column="1">
+    <StackPanel Padding="20" Spacing="14">
+     <TextBlock x:Name="Heading" Text="Get started" TextWrapping="Wrap" Style="{StaticResource TitleTextBlockStyle}"/>
+     <TextBlock x:Name="Details" TextWrapping="Wrap" Text="Darkroom will check your exposures and recommend a look. Your originals stay untouched."/>
+     <ComboBox x:Name="Groups" Header="Exposure group" HorizontalAlignment="Stretch" Visibility="Collapsed" SelectionChanged="SelectGroup"/>
+     <StackPanel x:Name="Options" Spacing="10" Visibility="Collapsed">
+      <ComboBox x:Name="Look" Header="Look" HorizontalAlignment="Stretch">
+       <x:String>Galaxy</x:String><x:String>Nebula</x:String><x:String>Cluster</x:String>
+      </ComboBox>
+      <TextBlock x:Name="Advice" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <Button x:Name="ProcessButton" Click="ProcessPhoto" Content="Process photograph" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
+     </StackPanel>
+     <StackPanel x:Name="Exports" Visibility="Collapsed" Spacing="10">
+      <Button Click="Export" Tag="jpg" Content="Export JPEG" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
+      <Button Click="Export" Tag="tif" Content="Export 16-bit TIFF"/>
+      <Button Click="Reveal" Content="Show project folder"/>
+     </StackPanel>
+     <TextBlock x:Name="Activity" TextWrapping="Wrap" AutomationProperties.LiveSetting="Polite"/>
+     <ProgressBar x:Name="Progress" Visibility="Collapsed"/>
+     <Button x:Name="Cancel" Content="Cancel" Click="Stop" Visibility="Collapsed"/>
+     <Border BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}" Padding="0,12,0,0">
+      <StackPanel Spacing="8">
+       <TextBlock Text="Processing files" FontWeight="SemiBold"/>
+       <TextBlock x:Name="Setup" TextWrapping="Wrap"/>
+       <Button x:Name="Download" Content="Download missing files" Click="Fetch" Visibility="Collapsed"/>
+       <Button x:Name="Check" Content="Check again" Click="Loaded"/>
+      </StackPanel>
+     </Border>
+    </StackPanel>
+   </ScrollViewer>
+  </Grid>
+  <TextBlock x:Name="Hardware" Grid.Row="2" Padding="20,9" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+ </Grid>
+</Window>

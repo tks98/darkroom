@@ -51,21 +51,22 @@ pub fn run_doctor(starnet_dir: Option<&str>, json_out: bool) -> i32 {
     }
 
     // 3. ONNX Runtime EP
-    let ep_label = {
-        #[cfg(feature = "cuda")]
-        { "CUDA + CPU (ort)" }
-        #[cfg(all(not(feature = "cuda"), target_os = "macos"))]
-        { "CoreML + CPU (ort)" }
-        #[cfg(all(not(feature = "cuda"), target_os = "windows"))]
-        { "DirectML + CPU (ort)" }
-        #[cfg(all(not(feature = "cuda"), not(target_os = "macos"), not(target_os = "windows")))]
-        { "CPU (ort; rebuild with --features cuda for NVIDIA GPU)" }
+    let (status, detail, fix) = match crate::onnx::registered_provider() {
+        Ok(ep) => {
+            let fallback = (cfg!(feature = "cuda") && ep != "CUDA")
+                || (cfg!(any(target_os = "macos", target_os = "windows")) && ep == "CPU");
+            let fix = fallback.then(|| if cfg!(feature = "cuda") {
+                "Check CUDA 12, cuDNN 9 and the ONNX provider libraries.".into()
+            } else {
+                "Check the GPU driver and runtime libraries.".into()
+            });
+            (if fallback { "WARN" } else { "OK" },
+             format!("{ep} registered (ort; individual models may fall back)"), fix)
+        }
+        Err(e) => ("FAIL", e.to_string(), Some("Check ONNX Runtime installation.".into())),
     };
     results.push(CheckResult {
-        name: "onnx runtime".into(),
-        status: "OK".into(),
-        detail: ep_label.into(),
-        fix: None,
+        name: "onnx runtime".into(), status: status.into(), detail, fix,
     });
 
     // 4. AI models

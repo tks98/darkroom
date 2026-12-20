@@ -27,7 +27,7 @@ Start with `darkroom doctor`. It checks most of the problems below and prints a 
 
 ## CUDA is not used
 
-In a `--features cuda` build, darkroom tries CUDA first. If CUDA does not load, it uses DirectML on Windows or the CPU, without stopping. `doctor` and the stage logs (`bge backend: ...`, `denoise backend: ...`) say which one ran. CUDA needs CUDA 12 and cuDNN 9 for CUDA 12, with both `bin` folders on `PATH` (see [CUDA on an NVIDIA GPU](install.md#cuda-on-an-nvidia-gpu-windows-or-linux)). CUDA 13 alone is not enough: the ONNX Runtime that darkroom uses is built against CUDA 12. The two can be installed side by side.
+In a `--features cuda` build, darkroom tries CUDA first. If CUDA does not load, it uses DirectML on Windows or the CPU, without stopping. Current source builds check provider registration in `doctor`. The stage logs identify the provider selected for each model. Confirm performance with tile timings because individual operations can still run on CPU. CUDA needs CUDA 12 and cuDNN 9 for CUDA 12, with both `bin` folders on `PATH` (see [CUDA on an NVIDIA GPU](install.md#cuda-on-an-nvidia-gpu-windows-or-linux)). CUDA 13 alone is not enough: the ONNX Runtime that darkroom uses is built against CUDA 12. The two can be installed side by side.
 
 ## `denoise` or `deconv` is much slower than usual
 

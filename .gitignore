@@ -47,3 +47,7 @@ rust/*/target/
 
 # QR codes from `darkroom plan qr` (the plan file is the record)
 plans/*.png
+
+# WinUI build artifacts
+/windows/bin/
+/windows/obj/

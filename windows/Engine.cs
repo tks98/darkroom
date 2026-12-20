@@ -1,0 +1,45 @@
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace Darkroom;
+
+internal static class Engine
+{
+    // A single request owns its process. Arguments and JSON stay separate,
+    // including for paths containing whitespace and non-ASCII characters.
+    internal static async Task<JsonElement> Run(string[] args, object? request,
+        Action<string> report, CancellationToken token)
+    {
+        var path = Path.Combine(AppContext.BaseDirectory, "engine");
+        var start = new ProcessStartInfo(Path.Combine(path, "workspace.exe"))
+        {
+            WorkingDirectory = path, UseShellExecute = false, CreateNoWindow = true,
+            RedirectStandardInput = true, RedirectStandardOutput = true,
+            RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
+            StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
+        };
+        foreach (var arg in args) start.ArgumentList.Add(arg);
+        using var proc = Process.Start(start) ?? throw new IOException("Could not start the processing engine.");
+        using var cancel = token.Register(() =>
+        {
+            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+            catch (InvalidOperationException) { }
+        });
+        var errors = proc.StandardError.ReadToEndAsync();
+        JsonElement result = default;
+        if (request != null) await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(request));
+        proc.StandardInput.Close();
+        while (await proc.StandardOutput.ReadLineAsync() is string line)
+        {
+            if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line[6..]);
+            else if (line.StartsWith("@stage ") || line.StartsWith("@progress ")) report(line);
+        }
+        await proc.WaitForExitAsync();
+        var diagnostic = (await errors).Trim().Split('\n').Last();
+        token.ThrowIfCancellationRequested();
+        if (proc.ExitCode != 0)
+            throw new IOException(diagnostic.Length > 0 ? diagnostic : "Processing failed. Check your files and free disk space.");
+        return result;
+    }
+}
