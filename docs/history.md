@@ -413,3 +413,7 @@ At custom zoom levels the editor now switches to a percentage menu when the full
 The Windows library can reopen completed photographs and resume interrupted imports after validating the saved configuration and exposure selection. An exclusive file handle prevents two workspace processes from writing the same project.
 
 Windows CPU denoising now processes one tile per batch to reduce memory use. On a 12-frame M42 test the largest change was 2.99 × 10⁻⁸ or less in the linear FITS files and 2 levels in the finished 16-bit TIFF. Windows denoise records move from version 3 to 4. The GPU batch size and Mac processing are unchanged. See [performance](performance.md#windows-cpu-denoising-on-low-memory-systems).
+
+## Windows Beta 1 · Build 9
+
+[The first Windows beta](releases/windows-0.1.0-beta.1-build.9.md) uses a per-user MSI with third-party notices, a source reference and a check for the Microsoft Visual C++ x64 runtime. Both exports of the 12-frame M42 project matched the earlier DirectML preview byte for byte.

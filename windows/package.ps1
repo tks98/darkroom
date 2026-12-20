@@ -1,6 +1,7 @@
-# Build a private, per-user DirectML preview. Requires .NET 8 SDK, WiX 4
-# and Visual Studio 2022 Build Tools with the x64 VC runtime.
-param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.8")
+# Build a per-user DirectML MSI. Requires Python 3, .NET 8 SDK, WiX 4 plus UI
+# and Visual Studio 2022 Build Tools.
+param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.9",
+      [string]$Python = "python")
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $dist = Join-Path $PWD "target\windows-preview"
@@ -8,8 +9,9 @@ $stage = Join-Path $dist ([guid]::NewGuid().ToString('N'))
 $app = Join-Path $stage 'app'
 $engine = Join-Path $app 'engine'
 New-Item -Type Directory -Path $stage | Out-Null
-cargo build --release --locked --target-dir $RustTarget --bin darkroom --example workspace
-if ($LASTEXITCODE) { throw 'Rust build failed' }
+$messages = Join-Path $stage 'cargo.jsonl'
+$process = Start-Process cargo -ArgumentList "build --release --locked --target-dir `"$RustTarget`" --bin darkroom --example workspace --message-format=json-render-diagnostics" -RedirectStandardOutput $messages -NoNewWindow -Wait -PassThru
+if ($process.ExitCode) { throw 'Rust build failed' }
 dotnet publish windows\Darkroom.csproj -c Release -o $app
 if ($LASTEXITCODE) { throw 'WinUI build failed' }
 # Unpackaged publish can omit the local resource index and compiled XAML.
@@ -23,17 +25,20 @@ $bin = Join-Path $RustTarget 'release'
 Copy-Item "$bin\examples\workspace.exe" $engine
 # The ort build tree can contain symlinks. Package actual files.
 [IO.File]::Copy((Resolve-Path "$bin\DirectML.dll").Path, "$engine\DirectML.dll")
-$vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products '*' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
-$crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Sort-Object FullName -Descending | Select-Object -First 1
-if (!$crt) { throw "Install Visual C++ x64 Build Tools." }
-foreach ($dir in $app,$engine) { Copy-Item "$crt\*.dll" $dir -Force }
+& $Python windows/notices.py $messages $app
+if ($LASTEXITCODE) { throw 'Notice verification failed' }
+"Corresponding source and build instructions: https://github.com/tks98/darkroom/tree/windows-0.1.0-beta.1-build.$($Version.Split('.')[-1])" | Set-Content "$app\SOURCE.txt" -Encoding ascii
 Copy-Item LICENSE "$app\LICENSE.txt"
 $lines = [Collections.Generic.List[string]]::new()
 $lines.Add(@"
-<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
- <Package Name="Darkroom Preview" Manufacturer="Darkroom" Version="$Version" Language="1033"
+<Wix xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" xmlns="http://wixtoolset.org/schemas/v4/wxs">
+ <Package Name="Darkroom for Windows Beta 1" Manufacturer="Darkroom" Version="$Version" Language="1033"
           UpgradeCode="4D278116-9BBD-4EEE-A032-E7C84C039908" Scope="perUser">
  <MajorUpgrade DowngradeErrorMessage="A more recent preview is installed."/>
+ <Property Id="VCMINOR"><RegistrySearch Id="VC64" Root="HKLM" Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" Name="Minor" Type="raw" Bitness="always64"/></Property>
+ <Launch Condition='Installed OR (VCMINOR AND VCMINOR &gt;= "#44")' Message="Install or update Microsoft Visual C++ v14 Redistributable (x64) from https://aka.ms/vc14/vc_redist.x64.exe and run this installer again."/>
+ <ui:WixUI Id="WixUI_Minimal"/>
+ <WixVariable Id="WixUILicenseRtf" Value="Notices\Terms.rtf"/>
  <MediaTemplate EmbedCab="yes"/>
  <StandardDirectory Id="ProgramMenuFolder"/>
  <StandardDirectory Id="LocalAppDataFolder"><Directory Id="INSTALLDIR" Name="Darkroom Preview">
@@ -49,7 +54,7 @@ function Add-Payload([string]$dir) {
             $lines.Add("</Directory>")
         } elseif ($entry.Extension -ne '.pdb') {
             $shortcut = if ($entry.FullName -eq "$app\Darkroom.exe") {
-                "<Shortcut Id='Start' Directory='ProgramMenuFolder' Name='Darkroom Preview' WorkingDirectory='INSTALLDIR' Advertise='yes'/>"
+                "<Shortcut Id='Start' Directory='ProgramMenuFolder' Name='Darkroom Beta' WorkingDirectory='INSTALLDIR' Advertise='yes'/>"
             } else { "" }
             $lines.Add("<Component Id='$id' Guid='*'><File Source='$path' Id='F$id' KeyPath='yes'>$shortcut</File></Component>")
         }
@@ -63,6 +68,6 @@ foreach ($line in $lines.ToArray()) {
 $lines.Add('</ComponentGroup></Package></Wix>')
 $lines | Set-Content "$stage\preview.wxs" -Encoding UTF8
 $msi = Join-Path $dist "Darkroom-$Version-win-x64.msi"
-& $Wix build -arch x64 "$stage\preview.wxs" -o $msi
+& $Wix build -ext WixToolset.UI.wixext -arch x64 -bindpath $app "$stage\preview.wxs" -o $msi
 if ($LASTEXITCODE) { throw 'Installer build failed' }
 Get-FileHash $msi

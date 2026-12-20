@@ -1,4 +1,8 @@
-# Mac release checklist
+# Desktop releases
+
+[Windows Beta 1, Build 9](windows-0.1.0-beta.1-build.9.md) · [Windows build and test instructions](../../windows/README.md)
+
+## Mac release checklist
 
 [Beta 1, Build 24](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24) is a public prerelease for Apple silicon. See the [installer notes](macos-0.1.0-beta.1-build.24.md).
 

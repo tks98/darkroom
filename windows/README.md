@@ -1,10 +1,10 @@
-# Darkroom for Windows · private preview 0.1.8
+# Darkroom for Windows · Beta 1 · Build 9
 
 This first Windows desktop build uses WinUI 3 and the same Rust workspace helper as the Mac. It targets Windows 11 x64 and defaults to DirectML. The [engine benchmark](../docs/releases/windows-gpu-benchmark.md) compares it with CUDA and the Mac.
 
 ## First photograph
 
-1. Install the local MSI for your account and open **Darkroom Preview** from Start. This test package is unsigned and has not been published.
+1. [Install the unsigned MSI](../docs/install.md#darkroom-for-windows) for your account and open **Darkroom Beta** from Start. [Release and checksum](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9)
 2. Use **Download missing files** for the GraXpert models and Siril camera profiles. The two models total about 696 MB. The first colour calibration of a new sky region also needs internet access for Gaia spectra.
 3. Choose **Open folder** or drop a Seestar folder of original Light FITS exposures. Choose a compatible exposure group if prompted. Review the proposed look and dark calibration, then choose **Process photograph**. StarNet is off.
 4. Choose **Export JPEG** or **Export 16-bit TIFF**, then choose a destination folder. The app creates a timestamped file without replacing an existing file. **Show project folder** reveals the project in Pictures/Darkroom.
@@ -22,16 +22,17 @@ The library keeps paths and processing requests under `%LOCALAPPDATA%\darkroom\l
 
 Editing and versions remain Mac features. For a group that requires exposure links, Windows may disallow creating symbolic links. Start with a single compatible folder on a local SSD.
 
-## Build a private installer
+## Build the installer
 
-Use the repository's pinned Rust toolchain, .NET 8 SDK, Windows SDK, Visual Studio 2022 C++ x64 build tools and WiX 4. From the repository root in PowerShell run the following commands.
+Use the repository's pinned Rust toolchain, .NET SDK 8.0.428, Windows SDK, Visual Studio 2022 C++ x64 build tools, Python 3.12 for collecting notices and WiX 4. Ensure the x64 Visual C++ v14 runtime is installed. From the repository root in PowerShell run the following commands.
 
 ```powershell
 dotnet tool install wix --version 4.0.6 --tool-path target\wix-tools
+.\target\wix-tools\wix.exe extension add WixToolset.UI.wixext/4.0.6
 .\windows\package.ps1 -RustTarget target\dml -Wix .\target\wix-tools\wix.exe
 ```
 
-The output lives under `target\windows-preview`. Use a new MSI version for each upgrade. The app carries .NET, the Windows App SDK, VC runtime, DirectML and the Rust workspace helper. The icon uses the same vector artwork as the Mac, rendered by [icon.swift](../macos/release/icon.swift). Models download separately. Do not distribute the private installer before reviewing redistribution terms, notices and signing.
+The output lives under `target\windows-preview`. Use a new MSI version for each upgrade. The app carries .NET, the Windows App SDK, DirectML and the Rust workspace helper. The icon uses the same vector artwork as the Mac, rendered by [icon.swift](../macos/release/icon.swift). Models download separately. The build verifies the engine runtime and checks the collected notices against [reviewed hashes](notices.sha256). Review dependency changes before updating them. Keep the source tag in SOURCE.txt aligned with the release.
 
 Run `windows\test-recovery.ps1 -Subs $folder` with a small compatible light folder after installing the preview and its models. It creates a separate temporary project, checks rejection of a wrong recovery identifier and concurrent access, then regenerates a missing TIFF and compares the bytes and stack modification time.
 
@@ -54,4 +55,11 @@ cargo build --release --locked --features cuda --target-dir target\cuda
 - A standard account installed 0.1.6 on a clean Windows 11 Enterprise LTSC x64 evaluation VM with three virtual CPUs, 7 GiB RAM, no developer tools and no hardware GPU. The offline VM reported missing files on first launch. Test media supplied the models, profiles and Gaia cache. Nine 30-second S30 Pro M42 exposures ran on CPU. The test cancelled processing after stacking, restarted the app, checked recovery with the source folder unavailable, then restored the folder and resumed from the library. Both exports matched the project files byte for byte and all nine input hashes were unchanged.
 - Upgrading that VM to 0.1.8 preserved the library. Removing the Gaia cache triggered recovery guidance. After restarting and restoring the cache, the saved Nebula look resumed at colour calibration. Processing finished in 10 minutes 40 seconds from resume with 1.57 GB peak sampled helper private memory. The stack timestamp stayed unchanged, both exports matched their project files and all nine source hashes were unchanged. Compared with 0.1.6, the maximum absolute channel differences were 2 levels in the 16-bit TIFF and 5 in the decoded 8-bit JPEG. Both installations used silent MSI mode.
 - The 0.1.8 helper on the RTX 3080 Ti rejected a wrong recovery ID and a concurrent writer. It regenerated a missing TIFF without changing the stack timestamp or TIFF hash. The DirectML JPEG and TIFF matched the 0.1.5 results. See [CPU memory measurements](../docs/performance.md#windows-cpu-denoising-on-low-memory-systems) for the separate CPU rounding change.
-- Still open before public release are a clean NVIDIA system with online setup, SmartScreen prompts, accessibility, other GPUs and broader low-memory tests. Run the app in an interactive desktop session. A launch in SSH session zero failed.
+- Still open for wider testing are a clean NVIDIA system with online setup, SmartScreen prompts, accessibility, other GPUs and broader low-memory tests. Run the app in an interactive desktop session. A launch in SSH session zero failed.
+
+
+## Beta 1 verification
+
+Build 9 (MSI 0.1.9) upgraded the per-user preview on the RTX 3080 Ti PC. Both models used DirectML. The installed app processed 12 M42 frames in 15 seconds and exported a JPEG and a TIFF identical to the project files and the earlier desktop exports. The README shows native WinUI renders from a separate capture build using those frames and the saved project.
+
+The clean VM tests above used earlier packages with a bundled VC runtime. Build 9 checks for the separately installed runtime. The unsigned browser download flow and the new prerequisite on a fresh Windows installation still need testing.

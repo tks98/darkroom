@@ -22,6 +22,17 @@ Leave Gatekeeper enabled. Stop if macOS reports malware or damage, if the source
 
 Choose **Download files**. Allow about 700 MB plus separate room for projects. Choose **Continue** when all three files are ready. StarNet is optional. Keep an internet connection for the first colour calibration of a new field. See [setup and retry instructions](../macos/README.md#first-launch) or [choose your first folder](../macos/README.md#choose-what-to-open).
 
+## Darkroom for Windows
+
+[Download Beta 1 for Windows 11 x64](https://github.com/tks98/darkroom/releases/download/windows-0.1.0-beta.1-build.9/Darkroom-0.1.9-win-x64.msi) · [Checksums and notes](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9)
+
+1. Install or update the [Microsoft Visual C++ v14 Redistributable for x64](https://aka.ms/vc14/vc_redist.x64.exe) if needed. The MSI checks for version 14.44 or newer. The Windows desktop app uses DirectML or the CPU. No CUDA toolkit or separate .NET installation is required.
+2. Download the MSI and its `.sha256` file from the release. In PowerShell, run `Get-FileHash .\Darkroom-0.1.9-win-x64.msi -Algorithm SHA256` in the download folder. Compare the entire hash with the release. Stop if they differ.
+3. The MSI is unsigned. Windows may warn about an unknown publisher. Confirm that you downloaded the file from this repository and trust it before continuing. A matching hash checks integrity only. Leave security protections enabled and stop if Windows reports malware or your organization blocks the file.
+4. Open the MSI, review the component terms and install for your account. Launch **Darkroom Beta** from Start and choose **Download missing files**. Allow about 700 MB and keep internet access for first-time Gaia calibration.
+
+Use a local folder of original lights and back up your projects. [Walkthrough and recovery](../windows/README.md)
+
 ## Command line
 
 The CLI is a native Rust program. You can download a release or build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
@@ -29,7 +40,7 @@ The CLI is a native Rust program. You can download a release or build it from so
 | System | Stacking | AI models | Status |
 |---|---|---|---|
 | macOS, Apple Silicon | Metal | CoreML | full pipeline run on M31, M42 and M81 |
-| Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | `stack` to `stretch` run on M31, M42 and M81; StarNet and `finish` not run |
+| Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | through export on M31, M42 and M81 with StarNet off |
 | Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | builds and passes the tests in CI; the pipeline has not been run |
 
 [Benchmarks](benchmarks.md) has the times for each.

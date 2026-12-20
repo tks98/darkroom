@@ -70,12 +70,22 @@ def crate_texts(root):
             yield str(path.relative_to(root)), path.read_text(encoding="utf-8")
 
 
-def collect(compiled, packages, cache):
+def collect(compiled, packages, cache, platform="Mac"):
     extra = {}
     for line in (HERE / "notice-sources.txt").read_text().splitlines():
         if line and not line.startswith("#"):
             name, expected, url = line.split()
             extra.setdefault(name, []).append((url, expected))
+    if platform == "Windows":
+        # These registry archives omit licence files. Use their declared
+        # Apache-2.0 option (including dual-licensed packages).
+        for name in ("gl_generator-0.14.0", "khronos_api-3.1.0", "gpu-alloc-0.6.2",
+                     "gpu-alloc-types-0.3.1", "gpu-descriptor-0.3.2", "gpu-descriptor-types-0.2.0",
+                     "spirv-0.3.0+sdk-1.3.268.0"):
+            extra[name] = [("https://www.apache.org/licenses/LICENSE-2.0.txt",
+                            "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30")]
+        for mac_only in ("block-0.1.6", "malloc_buf-0.0.6"):
+            extra.pop(mac_only)
     result = []
     names = set()
     for key in sorted(compiled):
@@ -104,7 +114,7 @@ def collect(compiled, packages, cache):
     runtime = extra.pop(RUNTIME)
     if not names or extra:
         sys.exit(f"Review the build and unmatched notice sources {sorted(extra)}")
-    header = ("Darkroom for Mac — third-party notices\n\n"
+    header = (f"Darkroom for {platform} — third-party notices\n\n"
               f"{RUNTIME}\n"
               f"{len(names)} Rust packages compiled for this build, including build tools and macros.\n"
               "See Rust Library Notices.html for the standard library.\n")

@@ -1,18 +1,32 @@
-# Darkroom for Mac
+# Darkroom for Mac and Windows
 
-Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your Mac.
+Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your computer.
 
 <p align="center">
-  <a href="https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a><br>
-  <strong>Beta 1 · Build 24</strong> · Apple silicon · macOS Sonoma 14 or later<br>
-  <a href="docs/install.md#darkroom-for-mac">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24">Checksum and release notes</a> · <a href="macos/README.md">Mac guide</a> · <a href="docs/gallery.md">Gallery</a>
+  <a href="https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/windows-0.1.0-beta.1-build.9/Darkroom-0.1.9-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
 </p>
 
-This beta is ad hoc signed and Apple hasn’t notarized it. If macOS blocks the first launch, read the [instructions for opening Darkroom](docs/install.md#darkroom-for-mac). Back up existing projects before testing.
+| Beta 1 | Requirements | Installation | Checksum and release notes |
+|---|---|---|---|
+| [Mac](macos/README.md) | Apple silicon · macOS 14 or later | [Open the unnotarized app](docs/install.md#darkroom-for-mac) | [Build 24](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24) |
+| [Windows](windows/README.md) | Windows 11 x64 · Visual C++ v14 x64 runtime | [Install the unsigned MSI](docs/install.md#darkroom-for-windows) | [Build 9](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9) |
+
+Both apps can take a Seestar folder through processing and export. The Mac also includes interactive editing, versions and import of existing stacks and photographs. Back up your projects before trying either beta. [See the gallery](docs/gallery.md).
+
+## Your first photograph on Windows
+
+Open **Darkroom Beta** and choose **Download missing files**. Allow about 700 MB. Drop in a folder of original Seestar Light FITS exposures. Darkroom identifies the camera, counts the frames and recommends a look.
+
+[![Windows reviewing 12 Orion exposures from a Seestar S30 Pro and recommending Nebula](docs/images/review_windows_2026-12-19.png)](docs/images/review_windows_2026-12-19.png)
+
+Choose **Process photograph**, then **Export JPEG** for sharing or **Export 16-bit TIFF** for further editing. The **Library** lets you reopen a photograph or resume interrupted processing. [Windows guide](windows/README.md)
+
+[![The finished Orion Nebula in the Windows app with JPEG and 16-bit TIFF export controls](docs/images/photo_windows_2026-12-19.png)](docs/images/photo_windows_2026-12-19.png)
+
+## Your first photograph on Mac
 
 ![Orion Nebula in Darkroom with the Balanced look selected and JPEG and TIFF export controls](docs/images/mac/hero_b22_2026-12-19.png)
-
-## Your first photograph
 
 1. **Set up once.** Drag Darkroom Beta into Applications. Open it and choose **Download files**. Allow about 700 MB for processing models and camera profiles. You can leave StarNet out. [First-launch guide](macos/README.md#first-launch)
 2. **Drop in a folder.** Choose the folder containing the original `Light_*.fit` or `Light_*.fits` files from your Seestar S30, S30 Pro or S50. It often ends in `_sub`. You can also [open an existing stack or photograph](macos/README.md#import-a-photograph).
@@ -22,7 +36,7 @@ This beta is ad hoc signed and Apple hasn’t notarized it. If macOS blocks the 
 
 Here Darkroom found 36 exposures across two nights. After alignment and quality checks, 31 frames contributed **15 minutes 30 seconds** of light to the Orion photograph above. [Follow the full Orion walkthrough](macos/README.md#from-exposures-to-a-photograph).
 
-## Compare, edit and export
+## Compare, edit and export on Mac
 
 Click a look to apply it. Press **B** and drag the divider to compare your edit with the original at the same zoom. Save a version with **⌘S** and export a JPEG with **⌘E**. Choose [16-bit TIFF](macos/README.md#export-a-photograph) to continue editing elsewhere.
 
@@ -117,11 +131,11 @@ See the [project direction](docs/project-direction.md) for the native app, agent
 
 The stacker budgets a quarter of physical memory for calibrated frames, capped at 16 GB. In [two M1 Max comparisons](docs/performance.md#sizing-the-frame-cache-to-the-machine), peak process memory fell by 36% on M31 and 40% on M42. Both stacked FITS files matched the previous build byte for byte.
 
-On an M1 Max, the whole pipeline takes about 30 seconds for two sessions of M81/M82 (261 subs), StarNet2 included. Three nights of M31 (1,467 subs) take about 75 seconds. The earlier Python version, which stacked with Siril, took 3 to 9 minutes on the same data. I have also run it up to `stretch` on a Windows PC with an RTX 3080 Ti, with CUDA and DirectML. [Benchmarks](docs/benchmarks.md) has every stage on both machines.
+On an M1 Max, the whole pipeline takes about 30 seconds for two sessions of M81/M82 (261 subs), StarNet2 included. Three nights of M31 (1,467 subs) take about 75 seconds. The earlier Python version, which stacked with Siril, took 3 to 9 minutes on the same data. The [Windows GPU comparison](docs/releases/windows-gpu-benchmark.md) covers M31, M42 and M81 through export on an RTX 3080 Ti with DirectML and CUDA. [Benchmarks](docs/benchmarks.md) has every stage on both machines.
 
 ## Limitations
 
-I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and `stack` to `stretch` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML). StarNet and `finish` have not been run on Windows. Linux builds and passes the tests in CI, but I have not run the pipeline there. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
+I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and through `finish` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML) with StarNet off. Linux builds and passes the tests in CI, but I have not run the pipeline there. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
 
 ## Licence
 

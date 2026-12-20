@@ -1,4 +1,4 @@
-<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Preview"
+<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Beta 1"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" AllowDrop="True"

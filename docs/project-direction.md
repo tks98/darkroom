@@ -26,7 +26,7 @@ Polish the native Mac app first. Plan for a native Windows desktop client next, 
 
 ## Where we are
 
-A [private Windows preview](../windows/README.md) now exercises the shared Rust engine from import through export. Keep Mac polish first. Require a clean x64 installation test and recovery checks before a public Windows release.
+[Windows Beta 1](../windows/README.md) uses the shared Rust engine from import through export. Keep Mac polish first. Repeat clean x64 installation, online setup and recovery checks before promoting the beta to stable.
 
 The [Mac beta](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
 
