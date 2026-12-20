@@ -52,6 +52,6 @@
     </StackPanel>
    </ScrollViewer>
   </Grid>
-  <TextBlock x:Name="Hardware" Grid.Row="2" Padding="20,9" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+  <TextBlock x:Name="Hardware" Grid.Row="2" Padding="20,9" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
  </Grid>
 </Window>

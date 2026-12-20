@@ -33,7 +33,9 @@ internal static class Engine
         while (await proc.StandardOutput.ReadLineAsync() is string line)
         {
             if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line[6..]);
-            else if (line.StartsWith("@stage ") || line.StartsWith("@progress ")) report(line);
+            else if (line.StartsWith("@stage ") || line.StartsWith("@progress ") ||
+                     line.StartsWith("bge backend: ") || line.StartsWith("denoise backend: ") ||
+                     line.StartsWith("deconvolution backend: ")) report(line);
         }
         await proc.WaitForExitAsync();
         var diagnostic = (await errors).Trim().Split('\n').Last();

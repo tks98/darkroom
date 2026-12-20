@@ -20,6 +20,8 @@ public sealed partial class MainWindow : Window
     private readonly Stopwatch elapsed = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string phase = "";
+    private string availableHardware = "";
+    private readonly Dictionary<string, string> usedProviders = new();
     private static readonly string[] Looks = ["galaxy", "nebula", "cluster"];
 
     public MainWindow()
@@ -43,7 +45,17 @@ public sealed partial class MainWindow : Window
     private void Report(string line)
     {
         string[] words = line.Split(' ');
-        if (words[0] == "@stage")
+        if (words.Length >= 3 && words[1] == "backend:")
+        {
+            // A provider can register successfully and still reject a particular model.
+            string stage = words[0] switch
+            {
+                "bge" => "Background", "denoise" => "Denoising", _ => "Deconvolution"
+            };
+            usedProviders[stage] = words[2];
+            Hardware.Text = string.Join("   ·   ", usedProviders.Select(pair => $"{pair.Key} on {pair.Value}"));
+        }
+        else if (words[0] == "@stage")
         {
             if (int.TryParse(words[1], out int percent))
             {
@@ -116,8 +128,9 @@ public sealed partial class MainWindow : Window
         missing = files.Where(f => f.GetProperty("state").GetString() == "missing")
             .Select(f => f.GetProperty("id").GetString()!).ToArray();
         var invalid = files.FirstOrDefault(f => f.GetProperty("state").GetString() == "invalid");
-        Hardware.Text = (state.GetProperty("gpu").GetString() ?? "CPU stacking") + "   ·   "
-                      + (state.GetProperty("provider").GetString() ?? "Runtime unavailable");
+        availableHardware = "Available on this PC   ·   " + (state.GetProperty("gpu").GetString() ?? "CPU stacking")
+                          + "   ·   " + (state.GetProperty("provider").GetString() ?? "Runtime unavailable");
+        if (usedProviders.Count == 0) Hardware.Text = availableHardware;
         ready = state.GetProperty("runtime").GetBoolean() && invalid.ValueKind == JsonValueKind.Undefined;
         Download.Visibility = missing.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         long bytes = files.Where(f => f.GetProperty("state").GetString() == "missing")
@@ -184,6 +197,7 @@ public sealed partial class MainWindow : Window
 
     private async Task Inspect(string path, string? group, CancellationToken ct)
     {
+        ResetProviders();
         phase = "Inspecting exposures";
         UpdateStatus();
         if (group == null)
@@ -224,9 +238,16 @@ public sealed partial class MainWindow : Window
         Options.Visibility = Visibility.Visible;
     }
 
+    private void ResetProviders()
+    {
+        usedProviders.Clear();
+        Hardware.Text = availableHardware;
+    }
+
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>
         await Job("Preparing project", async ct =>
         {
+            ResetProviders();
             var root = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
             if (string.IsNullOrWhiteSpace(root)) throw new IOException("Your Pictures folder is unavailable.");
             string work = Path.Combine(root, "Darkroom", $"Session-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}");
@@ -244,6 +265,7 @@ public sealed partial class MainWindow : Window
             if (await Folder() is string path)
             {
                 Display(path);
+                ResetProviders();
                 Heading.Text = "Saved photograph";
                 Details.Text = Path.GetFileName(path);
             }

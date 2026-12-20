@@ -1,6 +1,6 @@
 # Build a private, per-user DirectML preview. Requires .NET 8 SDK, WiX 4
 # and Visual Studio 2022 Build Tools with the x64 VC runtime.
-param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.4")
+param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.5")
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
 $dist = Join-Path $PWD "target\windows-preview"
