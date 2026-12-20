@@ -49,7 +49,7 @@ See [Mac and Windows timings through export](releases/windows-gpu-benchmark.md) 
 
 ## Download a release
 
-The [stable CLI release](https://github.com/tks98/darkroom/releases/latest) has a program for each system:
+The [stable CLI release](https://github.com/tks98/darkroom/releases/tag/v2.0.0) has a program for each system:
 
 | File | System | GPU stacking | AI models |
 |---|---|---|---|

@@ -417,3 +417,7 @@ Windows CPU denoising now processes one tile per batch to reduce memory use. On 
 ## Windows Beta 1 · Build 9
 
 [The first Windows beta](releases/windows-0.1.0-beta.1-build.9.md) uses a per-user MSI with third-party notices, a source reference and a check for the Microsoft Visual C++ x64 runtime. Both exports of the 12-frame M42 project matched the earlier DirectML preview byte for byte.
+
+## Desktop Beta 1
+
+[Desktop Beta 1](releases/README.md#combined-release) brings the existing Mac Build 24 and Windows Build 9 installers together. Neither binary changed. The [tutorials](../tutorials/) show the first photograph on each platform.

@@ -3,13 +3,13 @@
 Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your computer.
 
 <p align="center">
-  <a href="https://github.com/tks98/darkroom/releases/download/macos-0.1.0-beta.1-build.24/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
-  <a href="https://github.com/tks98/darkroom/releases/download/windows-0.1.0-beta.1-build.9/Darkroom-0.1.9-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.9-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
 </p>
 
 <p align="center">
   Beta 1 · Apple silicon, macOS 14+ · Windows 11 x64<br>
-  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases">Release notes and checksums</a>
+  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/desktop-beta.1">Release notes and checksums</a>
 </p>
 
 ## Example photographs

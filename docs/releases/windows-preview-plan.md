@@ -1,6 +1,6 @@
 # Windows desktop test plan
 
-The [first engine comparison](windows-gpu-benchmark.md) is complete on the development PC. The [native preview](../../windows/README.md) passed a clean Windows 11 x64 installation through export on a CPU-only VM. The NVIDIA desktop workflow and CUDA fallback were tested separately on a development PC. A clean install with NVIDIA drivers, online setup and the wider reliability matrix remain open.
+The [first engine comparison](windows-gpu-benchmark.md) is complete on the development PC. The [native preview](../../windows/README.md) passed a clean Windows 11 x64 installation through export on a CPU-only VM. The NVIDIA desktop workflow and CUDA fallback were tested separately on a development PC. The [Build 9 test](../../windows/README.md#beta-1-verification) covered online setup on a CPU-only VM. A clean install with NVIDIA drivers and the wider reliability matrix remain open.
 
 The packaged helper and native desktop app both completed M42. Use this procedure to test subsequent builds. Keep the [Beta 1 release record](windows-0.1.0-beta.1-build.9.md) separate from newer tests.
 

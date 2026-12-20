@@ -61,3 +61,9 @@ cargo build --release --locked --features cuda --target-dir target\cuda
 Build 9 (MSI 0.1.9) upgraded the per-user preview on the RTX 3080 Ti PC. Both models used DirectML. The installed app processed 12 M42 frames in 15 seconds and exported a JPEG and a TIFF identical to the project files and the earlier desktop exports. The [Windows tutorial](../tutorials/windows.md) shows native WinUI renders from a separate capture build using those frames and the saved project.
 
 On a fresh Windows 11 Enterprise LTSC x64 evaluation VM, Edge flagged the unsigned Build 9 MSI as an uncommon download. Its SHA-256 matched the release. Without the Visual C++ runtime, the installer stopped and displayed Microsoft's x64 download address. See the [installation steps](../docs/install.md#darkroom-for-windows).
+
+With the Microsoft runtime installed by an administrator, the standard account installed Build 9, launched it from Start and downloaded the models and profiles in the app. The VM had three virtual CPUs, 7 GiB RAM and no hardware GPU or preloaded Gaia cache. Darkroom recognized nine 30-second Seestar S30 Pro Orion exposures and recommended Nebula. After cancellation during colour calibration and an app restart, the Library resumed at colour calibration. The CPU run finished 7 minutes 23 seconds **after resume**. This excludes setup and the first part of processing.
+
+The exported JPEG (3,627,897 bytes) and 16-bit TIFF (44,328,870 bytes) matched the project files byte for byte. All nine original hashes matched the read-only media. The finished project reopened from the Library. Uninstalling removed the executable and left both project outputs and both exports in place.
+
+In Build 9 the footer may still say **Denoising on CPU** when the image is ready. Look for **Finished** and the export buttons.

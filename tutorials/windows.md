@@ -6,7 +6,7 @@ Follow the [Windows 11 x64 installation steps](../docs/install.md#darkroom-for-w
 
 ## Review your exposures
 
-Open **Darkroom Beta** and choose **Download missing files**. Allow about 700 MB. Drop in a folder of original Seestar Light FITS exposures. Darkroom identifies the camera, counts the frames and recommends a look.
+Open **Darkroom Beta** and choose **Download missing files**. Allow about 700 MB. Drop in a folder of original Seestar Light FITS exposures or choose **Open folder**. The Windows folder picker hides individual files, so the folder may look empty. If you see **No items match your search**, choose **Select Folder** and check the frame count in Darkroom. Darkroom identifies the camera, counts the frames and recommends a look.
 
 [![Windows reviewing 12 Orion exposures from a Seestar S30 Pro and recommending Nebula](../docs/images/review_windows_2026-12-19.png)](../docs/images/review_windows_2026-12-19.png)
 

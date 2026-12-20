@@ -2,7 +2,7 @@
 
 Turn a Seestar folder into a finished photograph, refine a stack you already have, or add another night without losing your favourite edit.
 
-**Apple silicon · macOS Sonoma 14 or later.** This test build is ad hoc signed and has no Apple notarization. macOS may block a downloaded copy. Leave security protections enabled. You can [build locally from source](https://github.com/tks98/darkroom/tree/macos-0.1.0-beta.1-build.20/macos#build-from-source). The stable command-line downloads are [separate](https://github.com/tks98/darkroom/releases/latest).
+**Apple silicon · macOS Sonoma 14 or later.** This test build is ad hoc signed and has no Apple notarization. macOS may block a downloaded copy. Leave security protections enabled. You can [build locally from source](https://github.com/tks98/darkroom/tree/macos-0.1.0-beta.1-build.20/macos#build-from-source). The stable command-line downloads are [separate](https://github.com/tks98/darkroom/releases/tag/v2.0.0).
 
 For an unidentified developer warning, macOS may offer **Open Anyway** in **System Settings → Privacy & Security**. This is a per-app trust decision. Read [Apple’s guidance](https://support.apple.com/en-us/102445) first. If you cannot verify the source, or macOS reports malware or damage, stop. Keep Gatekeeper enabled.
 
