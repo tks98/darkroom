@@ -1,0 +1,15 @@
+# Darkroom tutorials
+
+Start with a folder of original Seestar exposures and follow Orion from import to export. [Download the beta](../README.md) or [check installation requirements](../docs/install.md).
+
+| [Mac walkthrough](mac.md) | [Windows walkthrough](windows.md) |
+|---|---|
+| [![Orion in the Mac editor](../docs/images/mac/hero_b22_2026-12-19.png)](mac.md) | [![Orion ready to export on Windows](../docs/images/photo_windows_2026-12-19.png)](windows.md) |
+| Review two nights, compare looks and save an edit. | Review the suggested look, process a folder and resume an interrupted session. |
+
+## Go further
+
+- [Compare your result with photographs from other Seestar sessions](../docs/gallery.md)
+- [Combine more nights in a Mac project](../macos/README.md#living-projects)
+- [Fine-tune curves, stars and background on Mac](../macos/README.md#selective-edits)
+- [Run individual processing stages with the CLI](../docs/usage.md)

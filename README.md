@@ -7,44 +7,10 @@ Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom
   <a href="https://github.com/tks98/darkroom/releases/download/windows-0.1.0-beta.1-build.9/Darkroom-0.1.9-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
 </p>
 
-| Beta 1 | Requirements | Installation | Checksum and release notes |
-|---|---|---|---|
-| [Mac](macos/README.md) | Apple silicon · macOS 14 or later | [Open the unnotarized app](docs/install.md#darkroom-for-mac) | [Build 24](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.1-build.24) |
-| [Windows](windows/README.md) | Windows 11 x64 · Visual C++ v14 x64 runtime | [Install the unsigned MSI](docs/install.md#darkroom-for-windows) | [Build 9](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9) |
-
-Both apps can take a Seestar folder through processing and export. The Mac also includes interactive editing, versions and import of existing stacks and photographs. Back up your projects before trying either beta. [See the gallery](docs/gallery.md).
-
-## Your first photograph on Windows
-
-Open **Darkroom Beta** and choose **Download missing files**. Allow about 700 MB. Drop in a folder of original Seestar Light FITS exposures. Darkroom identifies the camera, counts the frames and recommends a look.
-
-[![Windows reviewing 12 Orion exposures from a Seestar S30 Pro and recommending Nebula](docs/images/review_windows_2026-12-19.png)](docs/images/review_windows_2026-12-19.png)
-
-Choose **Process photograph**, then **Export JPEG** for sharing or **Export 16-bit TIFF** for further editing. The **Library** lets you reopen a photograph or resume interrupted processing. [Windows guide](windows/README.md)
-
-[![The finished Orion Nebula in the Windows app with JPEG and 16-bit TIFF export controls](docs/images/photo_windows_2026-12-19.png)](docs/images/photo_windows_2026-12-19.png)
-
-## Your first photograph on Mac
-
-![Orion Nebula in Darkroom with the Balanced look selected and JPEG and TIFF export controls](docs/images/mac/hero_b22_2026-12-19.png)
-
-1. **Set up once.** Drag Darkroom Beta into Applications. Open it and choose **Download files**. Allow about 700 MB for processing models and camera profiles. You can leave StarNet out. [First-launch guide](macos/README.md#first-launch)
-2. **Drop in a folder.** Choose the folder containing the original `Light_*.fit` or `Light_*.fits` files from your Seestar S30, S30 Pro or S50. It often ends in `_sub`. You can also [open an existing stack or photograph](macos/README.md#import-a-photograph).
-3. **Choose Process.** Start with **Recommended** and the starred preset. Darkroom checks the frames and updates the preview as it works. You can [stop and resume](macos/README.md#recover-an-interrupted-import) from the Library.
-
-[![Review two nights of Orion exposures and select the Nebula preset](docs/images/mac/review_b22_2026-12-19.png)](docs/images/mac/review_b22_2026-12-19.png)
-
-Here Darkroom found 36 exposures across two nights. After alignment and quality checks, 31 frames contributed **15 minutes 30 seconds** of light to the Orion photograph above. [Follow the full Orion walkthrough](macos/README.md#from-exposures-to-a-photograph).
-
-## Compare, edit and export on Mac
-
-Click a look to apply it. Press **B** and drag the divider to compare your edit with the original at the same zoom. Save a version with **⌘S** and export a JPEG with **⌘E**. Choose [16-bit TIFF](macos/README.md#export-a-photograph) to continue editing elsewhere.
-
-![Before and after view of the Orion Nebula with the comparison divider and brightness and saturation controls](docs/images/mac/compare_b22_2026-12-19.png)
-
-- **Want a starting point?** [Guide](macos/README.md#guided-finishing) lets you compare suggested edits before applying one.
-- **Want more control?** Adjust [RGB curves and black and white points](macos/README.md#curves-and-levels) or [edit the sky, stars and subject separately](macos/README.md#selective-edits).
-- **Captured another night?** Choose **File → Add Observations** to [combine nights](macos/README.md#living-projects). Compare the new stack with the earlier one and keep both versions.
+<p align="center">
+  Beta 1 · Apple silicon, macOS 14+ · Windows 11 x64<br>
+  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases">Release notes and checksums</a>
+</p>
 
 ## Example photographs
 
@@ -64,9 +30,19 @@ The Andromeda comparison uses one night in Seestar and three in Darkroom. Both O
 
 </details>
 
+## Your first photograph
+
+1. **Install Darkroom Beta.** Read the [installation guide](docs/install.md) before opening the download. The Mac app is unnotarized and the Windows installer is unsigned.
+2. **Download the processing files.** Allow about 700 MB for models and camera profiles. Stay online for the first colour calibration of a new field. You can skip StarNet.
+3. **Drop in your Seestar folder.** Choose the folder containing the original `Light_*.fit` or `Light_*.fits` exposures. Its name often ends in `_sub`. Start with a single target and exposure length.
+4. **Review and process.** Check the frame count and try the recommended look. Darkroom stacks the exposures, corrects the background, calibrates colour and reduces noise.
+5. **Export your photograph.** Choose JPEG for sharing or 16-bit TIFF for further editing. The Library lets you reopen a finished project or resume interrupted processing.
+
+[**See the illustrated tutorials**](tutorials/) · [Mac walkthrough](tutorials/mac.md) · [Windows walkthrough](tutorials/windows.md)
+
 ## Command line and automation
 
-The same Rust engine powers the Mac app and the cross-platform CLI. You can [run individual processing stages](docs/usage.md), [automate a workflow with an agent](docs/agent-workflow.md) or [build the Mac app from source](macos/README.md#build-from-source).
+The same Rust engine powers both desktop apps and the cross-platform CLI. You can [run individual processing stages](docs/usage.md), [automate a workflow with an agent](docs/agent-workflow.md) or [build the Mac app from source](macos/README.md#build-from-source).
 
 ### Quick start
 

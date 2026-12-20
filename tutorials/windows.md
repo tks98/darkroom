@@ -1,0 +1,21 @@
+# Your first photograph on Windows
+
+[Tutorials](README.md) · [Download Darkroom](../README.md) · [Installation help](../docs/install.md#darkroom-for-windows)
+
+Use Windows 11 x64. Install the Microsoft Visual C++ x64 runtime if prompted. Start with one local folder containing original Light FITS files. A typical Seestar folder name ends in `_sub`.
+
+## Review your exposures
+
+Open **Darkroom Beta** and choose **Download missing files**. Allow about 700 MB. Drop in a folder of original Seestar Light FITS exposures. Darkroom identifies the camera, counts the frames and recommends a look.
+
+[![Windows reviewing 12 Orion exposures from a Seestar S30 Pro and recommending Nebula](../docs/images/review_windows_2026-12-19.png)](../docs/images/review_windows_2026-12-19.png)
+
+## Process and export
+
+Choose **Process photograph**, then **Export JPEG** for sharing or **Export 16-bit TIFF** for further editing. The **Library** lets you reopen a photograph or resume interrupted processing. [Windows guide](../windows/README.md)
+
+[![The finished Orion Nebula in the Windows app with JPEG and 16-bit TIFF export controls](../docs/images/photo_windows_2026-12-19.png)](../docs/images/photo_windows_2026-12-19.png)
+
+## If processing stops
+
+Reconnect the original drive, restore internet access if the app needs Gaia data, then open **Library** and select the interrupted project. Choose **Resume processing**. Darkroom checks the saved inputs before reusing earlier stages. [Recovery guide](../windows/README.md#continue-an-interrupted-session)
