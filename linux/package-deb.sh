@@ -3,6 +3,9 @@
 set -euo pipefail
 test "$(dpkg --print-architecture)" = amd64
 mkdir -p target dist
+# A restored Cargo build can reference an ORT archive in a previous runner's
+# home directory. Re-run its build script before verifying the linked file.
+cargo clean --release --locked -p ort-sys
 cargo build --release --locked --example workspace --message-format=json-render-diagnostics >target/linux-engine.jsonl
 cargo build --release --locked --manifest-path linux/Cargo.toml --message-format=json-render-diagnostics >target/linux-desktop.jsonl
 python3 linux/collect_notices.py dist/Notices

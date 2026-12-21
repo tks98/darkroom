@@ -25,6 +25,10 @@ def main():
         with Path(f"target/linux-{log}.jsonl").open() as messages:
             records = map(json.loads, messages)
             if log == "engine":
+                records = list(records)
+                for msg in records:
+                    if msg["reason"] == "build-script-executed" and "ort-sys" in msg["package_id"]:
+                        print("ORT link inputs", msg["linked_libs"], msg["linked_paths"])
                 built = build_inputs(records, ORT)
             else:
                 built = {m["package_id"] for m in records if m["reason"] == "compiler-artifact"}
