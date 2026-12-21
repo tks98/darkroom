@@ -44,7 +44,7 @@ def fetch(url, expected, cache):
     return path.read_text(encoding="utf-8")
 
 
-def build_inputs(messages):
+def build_inputs(messages, runtime_sha256=None):
     # Count each compiled package once, even if Cargo reused a cached artifact.
     compiled = set()
     archives = set()
@@ -56,7 +56,7 @@ def build_inputs(messages):
                 archive = Path(link.removeprefix("native=")) / "libonnxruntime.a"
                 if archive.is_file():
                     archives.add(archive)
-    if len(archives) != 1 or digest(archives.pop()) != RUNTIME_SHA256:
+    if len(archives) != 1 or digest(archives.pop()) != (runtime_sha256 or RUNTIME_SHA256):
         sys.exit("Unexpected ONNX Runtime archive. Review the runtime version and notices.")
     return compiled
 
@@ -76,12 +76,14 @@ def collect(compiled, packages, cache, platform="Mac"):
         if line and not line.startswith("#"):
             name, expected, url = line.split()
             extra.setdefault(name, []).append((url, expected))
-    if platform == "Windows":
+    if platform in ("Windows", "Linux"):
         # These registry archives omit licence files. Use their declared
         # Apache-2.0 option (including dual-licensed packages).
         for name in ("gl_generator-0.14.0", "khronos_api-3.1.0", "gpu-alloc-0.6.2",
                      "gpu-alloc-types-0.3.1", "gpu-descriptor-0.3.2", "gpu-descriptor-types-0.2.0",
                      "spirv-0.3.0+sdk-1.3.268.0"):
+            if platform == "Linux" and name in {"gl_generator-0.14.0", "khronos_api-3.1.0"}:
+                continue
             extra[name] = [("https://www.apache.org/licenses/LICENSE-2.0.txt",
                             "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30")]
         for mac_only in ("block-0.1.6", "malloc_buf-0.0.6"):

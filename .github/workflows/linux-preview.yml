@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [linux-engine-validation]
-    paths: ['linux/**', '.github/workflows/linux-preview.yml', 'src/**']
+    paths: ['linux/**', 'macos/release/notice*', 'Cargo.*', 'examples/**', '.github/workflows/linux-preview.yml', 'src/**']
 permissions:
   contents: read
 jobs:
@@ -27,16 +27,14 @@ jobs:
           cache-on-failure: true
       - name: Test the Linux engine and project lock
         run: cargo test --locked
-      - name: Build the companion
-        run: cargo build --locked --release --example workspace
       - name: Build the desktop
         run: |
           cargo test --manifest-path linux/Cargo.toml --locked
-          cargo build --manifest-path linux/Cargo.toml --release --locked
+          bash linux/package-deb.sh
           mkdir -p dist/Darkroom
           cp linux/target/release/darkroom-linux target/release/examples/workspace LICENSE dist/Darkroom/
-          bash linux/package-deb.sh
-          tar -C dist -czf linux-preview.tar.gz Darkroom darkroom-preview.deb
+          cp -r dist/Notices dist/Darkroom/
+          tar -C dist -czf linux-preview.tar.gz Darkroom darkroom-preview.deb darkroom-preview.deb.sha256
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-preview
