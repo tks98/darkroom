@@ -35,9 +35,18 @@ The Windows app uses DirectML or the CPU. You don’t need the CUDA toolkit or a
 
 Use a local folder of original lights and back up your projects. [Walkthrough and recovery](../windows/README.md)
 
-## Linux desktop preview
+## Darkroom for Linux
 
-The [GTK Beta 1 candidate](../linux/) targets Ubuntu 24.04 amd64. Follow the [test package instructions](../linux/README.md#ubuntu-test-package) to verify and install a local build. Desktop Beta 1 includes installers for Mac and Windows only.
+**[Download Beta 1 (Build 15)](https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb.sha256) · [Linux walkthrough](../tutorials/linux.md)
+
+Use Ubuntu 24.04 amd64 with a desktop session. Download the unsigned Debian package and checksum from the same release. In the download directory, verify the package and install only if the check succeeds.
+
+```sh
+sha256sum -c Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb.sha256 &&
+  sudo apt install ./Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb
+```
+
+Open **Darkroom Beta** from Applications. Allow about 750 MB for processing files plus room for the catalogue and projects. The package uses Vulkan stacking where available and CPU inference. The [Linux guide](../linux/) covers recovery, uninstall and the optional CUDA build.
 
 ## Command line
 
@@ -117,7 +126,7 @@ ldd ./libonnxruntime_providers_cuda.so
 ./darkroom doctor
 ```
 
-Under [WSL 2](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), use the host NVIDIA driver. Leave Linux display drivers out of the guest. GPU inference and Vulkan stacking are separate capabilities. The Ubuntu desktop QA package currently includes the CPU inference build.
+Under [WSL 2](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), use the host NVIDIA driver. Leave Linux display drivers out of the guest. GPU inference and Vulkan stacking are separate capabilities. The Ubuntu desktop package currently includes the CPU inference build.
 
 ### setup.sh (macOS and Linux)
 

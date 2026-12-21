@@ -2,9 +2,9 @@
 
 ## Combined release
 
-[Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) groups Mac Build 24 and Windows Build 9. Each platform retains its own build tag and published checksums. The combined tag identifies the documentation at publication. Use the two named source archives to reproduce the installers.
+[Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) groups Mac Build 24, Windows Build 9 and Linux Build 15. Each platform retains its own build tag and published checksums. The combined tag identifies the documentation at publication. Use the three named source archives to reproduce the installers.
 
-For a combined release, verify each installer against its platform checksum, compare each source archive with the corresponding build tag and include individual SHA-256 files and a combined checksum list. Link to the tutorials, signing information, known limitations and platform test records. Download the published assets again and check both README buttons. Keep [stable CLI downloads](https://github.com/tks98/darkroom/releases/tag/v2.0.0) linked by version because GitHub’s Latest link can point to the desktop release.
+For a combined release, verify each installer against its platform checksum, compare each source archive with the corresponding build tag and include individual SHA-256 files and a combined checksum list. Link to the tutorials, signing information, known limitations and platform test records. Download the published assets again and check all three README buttons. Keep [stable CLI downloads](https://github.com/tks98/darkroom/releases/tag/v2.0.0) linked by version because GitHub’s Latest link can point to the desktop release.
 
 ## Platform builds
 
@@ -12,7 +12,7 @@ For a combined release, verify each installer against its platform checksum, com
 
 ## Linux candidate checklist
 
-[Candidate notes](linux-beta1-candidate.md) · [Installer and engine checks](linux-engine-validation.md)
+[Linux Beta 1, Build 15](linux-0.1.0-beta.1-build.15.md) · [Installer and engine checks](linux-engine-validation.md)
 
 1. Follow the [Ubuntu build instructions](../../linux/README.md). The package builder matches both Cargo release logs to their lockfiles, verifies the ONNX Runtime archive and checks the generated files against `linux/notices.sha256`. Review changes to the upstream sources and licences before updating a digest.
 2. Verify the SHA-256, install on Ubuntu 24.04 amd64, run `dpkg -V darkroom-preview` and check the launcher and notices. Exercise first launch, sample frames, processing, cancellation, upgrade, recovery and both exports. Confirm that removal preserves projects.
@@ -22,7 +22,7 @@ For a combined release, verify each installer against its platform checksum, com
 
 1. Follow the [packaging guide](../../windows/README.md#build-the-installer). Check that the MSI version upgrades the previous per-user install, the source tag matches `SOURCE.txt` and the installed notice hashes match the reviewed inputs.
 2. Test the [Windows walkthrough](../../tutorials/windows.md) from a clean x64 installation. Test the runtime prerequisite, model downloads, Gaia access, cancellation, restart, recovery, export and uninstall. Compare exported bytes with the final files and verify original hashes. Record CPU and hardware GPU tests separately in the [test plan](windows-preview-plan.md).
-3. Use a separate `windows-*` tag and publish the MSI with its SHA-256 file. Document signing status and known limitations. Download the public assets again, verify the hash and check both README buttons. Preserve the stable CLI release.
+3. Use a separate `windows-*` tag and publish the MSI with its SHA-256 file. Document signing status and known limitations. Download the public assets again, verify the hash and check all three README buttons. Preserve the stable CLI release.
 
 ## Mac release checklist
 
@@ -53,7 +53,7 @@ python3 macos/release/notices.py target/notice-review/build.jsonl target/notice-
 
 The [Build 22 checks](../beta-ui-review.md#build-22-release-checks) cover empty and populated caches, recovery after network loss, S50 profile selection, legacy settings, shallow mosaic edges and full-resolution JPEG export. The [Sonoma walkthrough](../beta-ui-review.md#sonoma-1461-builds-21-and-22) covers two nights of M42, interrupted processing and VoiceOver navigation.
 
-- Check the [illustrated guide](../../macos/README.md) and [README](../../README.md#darkroom-for-mac-and-windows) against the candidate. For changed screens, capture the native views with a project that keeps stars. Inspect every image for paths, identifiers and location details. Rebuild PNGs from pixels, verify that metadata is absent and use new filenames. Update links in the docs and draft release.
+- Check the [illustrated guide](../../macos/README.md) and [README](../../README.md) against the candidate. For changed screens, capture the native views with a project that keeps stars. Inspect every image for paths, identifiers and location details. Rebuild PNGs from pixels, verify that metadata is absent and use new filenames. Update links in the docs and draft release.
 - Ask a first-time user to complete the [five tasks](../beta-ui-review.md#first-time-user-session) in a fresh account. Record which steps needed help.
 - Check recovery on a physical external drive, keyboard navigation, spoken VoiceOver feedback, increased contrast and scaled displays on real hardware. Record the OS and build.
 

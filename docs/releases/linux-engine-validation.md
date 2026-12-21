@@ -1,6 +1,6 @@
 # Ubuntu desktop and engine validation
 
-21 December 2026 · [Linux preview](../../linux/) · [Mac and Windows reference runs](windows-gpu-benchmark.md)
+21 December 2026 · [Linux Beta 1](../../linux/) · [Mac and Windows reference runs](windows-gpu-benchmark.md)
 
 ## Scope
 

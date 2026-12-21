@@ -1,10 +1,10 @@
-# Linux Beta 1 candidate
+# Linux Beta 1, Build 15
 
-Darkroom for Ubuntu turns one Seestar Light folder into a finished JPEG and 16-bit TIFF. The GTK 4 app runs the shared Rust engine locally. This candidate is for Ubuntu 24.04 amd64 testers. It is separate from the Mac and Windows release.
+Darkroom for Ubuntu turns one Seestar Light folder into a finished JPEG and 16-bit TIFF. The GTK 4 app runs the shared Rust engine locally. The [Desktop Beta 1 release](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) includes the Ubuntu 24.04 amd64 package alongside the Mac and Windows downloads.
 
 ## What to try
 
-- [Install the test package](../../linux/README.md#ubuntu-test-package). Open **Darkroom Beta** and download the processing files. Plan for about 750 MB plus space for your projects and local Gaia catalogue.
+- [Install the package](../install.md#darkroom-for-linux). Open **Darkroom Beta** and download the processing files. Plan for about 750 MB plus space for your projects and local Gaia catalogue.
 - Choose a Light folder with one target, exposure time and filter. The review shows monochrome samples, the recommended look and whether Darkroom found a matching master dark.
 - Process the photograph. The percentage applies to the current operation. After the first checkpoint you can cancel and use **Project library → Resume**. Reconnect your drive at its original path first.
 - Use **Show project folder** to find the result or export a copy under a new name. Share the JPEG and keep project files private.
