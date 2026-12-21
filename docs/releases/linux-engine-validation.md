@@ -141,3 +141,11 @@ With a populated cache the [Orion review](../images/linux_orion_review_beta1_202
 Denoising took 450.8 seconds for 180 tiles on the CPU guest. The stack, background and colour files and their three parameter records matched the original SHA-256 values after processing. The stack and colour files retained their inodes and modification times. All twelve input hashes matched.
 
 From the [finished photograph](../images/linux_orion_final_beta1_2026-12-21.png), both native save dialogs produced byte-for-byte copies of the project JPEG and 16-bit TIFF. **Show project folder** opened Files with `final.jpg` selected. Removing the package preserved the project and library entry.
+
+### Physical Intel GPU installation and export
+
+The [published Ubuntu package](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) was installed through APT in a clean Ubuntu 24.04 amd64 container on a physical Ubuntu 26.04 host. It used GTK 4.14.5, Mesa 25.2.8, a virtual X11 display and direct access to the Intel HD Graphics 530 render device. The workload had three CPUs, a 6 GiB memory limit, read-only exposures and a pre-populated model and catalogue cache. Networking was disabled for processing. This covered native Vulkan compute. Monitor output, a physical Wayland session and a native NVIDIA desktop remain untested.
+
+Using the installed app and GTK folder chooser, we reviewed twelve 30-second Orion exposures. The stack log confirmed Intel Vulkan, 11 accepted frames and a 1,675 × 3,815 canvas. Colour calibration used 824 stars. CPU denoising took 452 seconds for 180 tiles. Both GTK save dialogs produced exact copies of the project JPEG and 16-bit TIFF. All twelve original SHA-256 values still matched.
+
+The minimal Ubuntu container excludes most of `/usr/share/doc` by default. Reinstalling with the package documentation included passed `dpkg -V` and both notice hashes matched. The release also includes a separate notices archive. After publication we downloaded all three installers, three source archives and Linux notices again and verified the combined and individual checksums.
