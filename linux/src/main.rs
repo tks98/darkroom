@@ -1,4 +1,5 @@
 //! Linux desktop feasibility build. Processing stays in the workspace executable.
+mod library;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
@@ -23,7 +24,7 @@ enum Event {
 
 enum Step {
     Check,
-    Setup(Vec<String>),
+    Setup(Vec<String>, String),
     Review(PathBuf, Value),
     Photo(PathBuf),
     Saved(PathBuf),
@@ -130,7 +131,12 @@ fn setup(tx: &Sender<Event>) -> Result<Step> {
             _ => return Err(format!("Check the processing file at {}", item["path"])),
         }
     }
-    Ok(Step::Setup(missing))
+    let device = state["gpu"].as_str().unwrap_or("CPU");
+    let provider = state["provider"].as_str().unwrap_or("CPU");
+    Ok(Step::Setup(
+        missing,
+        format!("Stacking available · {device}\nInference available · {provider}"),
+    ))
 }
 
 fn review(source: PathBuf, tx: &Sender<Event>) -> Result<Step> {
@@ -150,14 +156,16 @@ fn review(source: PathBuf, tx: &Sender<Event>) -> Result<Step> {
     Ok(Step::Review(source, scan))
 }
 
-fn process(source: PathBuf, scan: Value, work: PathBuf, tx: &Sender<Event>) -> Result<Step> {
-    let output = work
-        .to_str()
-        .ok_or("Choose a Pictures folder with a UTF-8 path.")?;
-    let request = json!({"subs":source,"work":output,"digest":scan["digest"],"group":scan["group"],
-        "look":scan["look"],"mode":"recommended","separate":false});
+fn process(entry: library::Entry, resume: bool, tx: &Sender<Event>) -> Result<Step> {
+    let request = if resume {
+        entry.resume_request()?
+    } else {
+        entry.request.clone()
+    };
     helper(&["--session"], Some(request), tx)?;
-    photo(work)
+    let finished = photo(entry.work.clone())?;
+    entry.save(true)?;
+    Ok(finished)
 }
 
 fn photo(work: PathBuf) -> Result<Step> {
@@ -295,14 +303,19 @@ impl Window {
         self.primary.set_visible(!finished);
         match &step {
             Step::Check => self.primary.set_label("Check setup"),
-            Step::Setup(files) => {
+            Step::Setup(files, hardware) => {
                 self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
                 self.empty.set_title("Open a Seestar folder");
                 self.empty.set_description(Some(
                     "Choose one target and exposure length. Your originals stay untouched.",
                 ));
-                self.title.set_label("Your first photograph");
-                self.details.set_label(if files.is_empty() {"Processing files are ready."} else {"Download the missing models and colour profiles before opening a folder. Allow up to 700 MB."});
+                self.title.set_label("Start a photograph");
+                let note = if files.is_empty() {
+                    "Processing files are ready."
+                } else {
+                    "Download the missing models and colour profiles before opening a folder. Allow up to 700 MB."
+                };
+                self.details.set_label(&format!("{note}\n\n{hardware}"));
                 self.primary.set_label(if files.is_empty() {
                     "Choose exposures"
                 } else {
@@ -377,8 +390,8 @@ impl Window {
     fn primary(self: &Rc<Self>) {
         match &*self.mode.borrow() {
             Step::Check => self.run("Checking setup", setup),
-            Step::Setup(files) if files.is_empty() => self.choose(false),
-            Step::Setup(files) => {
+            Step::Setup(files, _) if files.is_empty() => self.choose(false),
+            Step::Setup(files, _) => {
                 let pending = files.clone();
                 self.run("Setting up", move |tx| {
                     for file in pending {
@@ -393,15 +406,102 @@ impl Window {
                         .set_label("Set your Pictures folder before processing.");
                     return;
                 };
-                let dir = pictures
-                    .join("Darkroom")
-                    .join(format!("Session-{}", glib::uuid_string_random()));
                 let source = path.clone();
                 let selection = scan.clone();
-                self.run("Processing", move |tx| process(source, selection, dir, tx));
+                self.run("Processing", move |tx| {
+                    let entry =
+                        library::Entry::new(source, &selection, &pictures, &library::root())?;
+                    process(entry, false, tx)
+                });
             }
             _ => (),
         }
+    }
+
+    fn library(self: &Rc<Self>) {
+        let entries = match library::list(&library::root()) {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.status.set_label(&e);
+                return;
+            }
+        };
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.shell)
+            .modal(true)
+            .title("Project library")
+            .default_width(520)
+            .default_height(420)
+            .build();
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        list.set_margin_top(18);
+        list.set_margin_bottom(18);
+        list.set_margin_start(18);
+        list.set_margin_end(18);
+        if entries.is_empty() {
+            list.append(&adw::StatusPage::builder().title("No projects yet").description("Start a photograph to save it here. Use Open project for older photographs.").icon_name("folder-pictures-symbolic").build());
+        }
+        for entry in entries {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            text.set_hexpand(true);
+            let title = gtk::Label::builder()
+                .label(&entry.label)
+                .xalign(0.)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(32)
+                .build();
+            title.add_css_class("heading");
+            text.append(&title);
+            let name = entry
+                .file
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok())
+                .and_then(|dt| dt.format("%x  %H:%M").ok())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| entry.work.display().to_string());
+            let subtitle = gtk::Label::builder().label(name).xalign(0.).build();
+            subtitle.add_css_class("dim-label");
+            text.append(&subtitle);
+            row.set_tooltip_text(Some(&entry.work.display().to_string()));
+            row.append(&text);
+            row.append(&gtk::Label::new(Some(if entry.complete {
+                "Finished"
+            } else {
+                "Interrupted"
+            })));
+            let button = gtk::Button::with_label(if entry.complete { "Open" } else { "Resume" });
+            button.set_valign(gtk::Align::Center);
+            let ui = self.clone();
+            let win = dialog.downgrade();
+            let project = entry;
+            button.connect_clicked(move |_| {
+                if let Some(dialog) = win.upgrade() {
+                    dialog.close();
+                }
+                if project.complete {
+                    match project.open() {
+                        Ok(s) => ui.display(s),
+                        Err(e) => ui.status.set_label(&e),
+                    }
+                } else {
+                    let item = project.clone();
+                    ui.run("Resuming photograph", move |tx| process(item, true, tx));
+                }
+            });
+            row.append(&button);
+            list.append(&row);
+            list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        dialog.set_child(Some(&scroll));
+        dialog.present();
     }
 
     fn save(self: &Rc<Self>, extension: &str) {
@@ -489,8 +589,9 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     tiff.set_visible(false);
     let new = gtk::Button::with_label("New photograph");
     new.set_visible(false);
+    let library = gtk::Button::with_label("Project library");
     let open = gtk::Button::with_label("Open project");
-    for b in [&primary, &jpeg, &tiff, &new, &open] {
+    for b in [&primary, &jpeg, &tiff, &new, &library, &open] {
         actions.append(b);
     }
     side.append(&title);
@@ -522,6 +623,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     for (button, action) in [
         (&ui.primary, Window::primary as fn(&Rc<Window>)),
         (&new, |ui| ui.run("Checking setup", setup)),
+        (&library, |ui| ui.library()),
         (&open, |ui| ui.choose(true)),
         (&ui.jpeg, |ui| ui.save("jpg")),
         (&ui.tiff, |ui| ui.save("tif")),

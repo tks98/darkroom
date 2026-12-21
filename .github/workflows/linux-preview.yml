@@ -35,12 +35,22 @@ jobs:
           cargo build --manifest-path linux/Cargo.toml --release --locked
           mkdir -p dist/Darkroom
           cp linux/target/release/darkroom-linux target/release/examples/workspace LICENSE dist/Darkroom/
-          tar -C dist -czf linux-preview.tar.gz Darkroom
+          bash linux/package-deb.sh
+          tar -C dist -czf linux-preview.tar.gz Darkroom darkroom-preview.deb
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-preview
           path: linux-preview.tar.gz
           retention-days: 7
+      - name: Exercise first launch in an empty cache
+        if: contains(github.event.head_commit.message, '[linux-setup]')
+        run: |
+          export DARKROOM_CACHE="$RUNNER_TEMP/first-launch"
+          helper=target/release/examples/workspace
+          check() { "$helper" --setup check | grep '^@scan ' | cut -c7- | jq -e --arg state "$1" '(.files | length == 3) and all(.files[]; .state == $state)'; }
+          check missing
+          for id in bge denoise color; do "$helper" --setup "$id"; done
+          check ready
   cuda:
     if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[linux-cuda]')
     runs-on: ubuntu-24.04
