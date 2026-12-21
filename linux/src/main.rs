@@ -116,6 +116,24 @@ fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Val
         .unwrap_or(Value::Null))
 }
 
+fn setup_error(error: String) -> String {
+    let diagnostic = error.to_ascii_lowercase();
+    if [
+        "dns failed",
+        "failed to lookup address",
+        "network is unreachable",
+        "timed out",
+        "connection refused",
+        "temporary failure in name resolution",
+    ]
+    .iter()
+    .any(|s| diagnostic.contains(s))
+    {
+        return "Couldn’t reach the download server. Check your internet connection, then choose Download files again.".into();
+    }
+    error
+}
+
 fn setup(tx: &Sender<Event>) -> Result<Step> {
     let state = helper(&["--setup", "check"], None, tx)?;
     if state["runtime"] != true {
@@ -260,10 +278,14 @@ impl Window {
         }
         let processing = matches!(message, "Processing" | "Resuming photograph");
         let old_title = self.empty.title();
+        let old_heading = self.title.text();
         let old_child = self.empty.child();
         let was_photo = self.picture.is_visible();
         let old_description = self.empty.description();
         if processing {
+            if message == "Resuming photograph" {
+                self.title.set_label(message);
+            }
             self.picture.set_visible(false);
             self.empty.set_visible(true);
             self.empty.set_child(None::<&gtk::Widget>);
@@ -319,6 +341,7 @@ impl Window {
                         ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
                         if processing {
+                            ui.title.set_label(&old_heading);
                             ui.picture.set_visible(was_photo);
                             ui.empty.set_visible(!was_photo);
                             ui.empty.set_child(old_child.as_ref());
@@ -372,11 +395,15 @@ impl Window {
                 self.empty.set_description(Some(if files.is_empty() {
                     "Choose a Light folder with one target, filter and exposure length. Your originals stay untouched."
                 }else{"Download the background and noise models and colour data once. Existing projects can still be opened."}));
-                self.title.set_label("Start a photograph");
+                self.title.set_label(if files.is_empty() {
+                    "Start a photograph"
+                } else {
+                    "Processing files"
+                });
                 let note = if files.is_empty() {
                     "Processing files are ready."
                 } else {
-                    "Download the missing models and colour profiles before opening a folder. Allow up to 700 MB."
+                    "Download the missing models and colour profiles before opening a folder. Allow about 750 MB."
                 };
                 self.details.set_label(&format!("{note}\n\n{hardware}"));
                 self.primary.set_label(if files.is_empty() {
@@ -462,7 +489,7 @@ impl Window {
                 let pending = files.clone();
                 self.run("Setting up", move |tx| {
                     for file in pending {
-                        helper(&["--setup", &file], None, tx)?;
+                        helper(&["--setup", &file], None, tx).map_err(setup_error)?;
                     }
                     setup(tx)
                 });
@@ -789,6 +816,22 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn offline_setup_gives_a_retry_without_masking_integrity_errors() {
+        let message = setup_error(
+            "download failed for https://example.org: Dns Failed: failed to lookup address".into(),
+        );
+        assert!(message.contains("Download files again"));
+        assert!(!message.contains("https://"));
+        for failure in [
+            "SHA-256 mismatch",
+            "No space left on device",
+            "TLS certificate invalid",
+        ] {
+            assert_eq!(setup_error(failure.into()), failure);
+        }
+    }
 
     #[test]
     fn review_samples_never_repeat_or_exceed_the_scan() {
