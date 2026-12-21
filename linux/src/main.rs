@@ -16,7 +16,8 @@ type Result<T> = std::result::Result<T, String>;
 type Job = Arc<Mutex<std::process::Child>>;
 enum Event {
     Started(Job),
-    Progress(String),
+    Stage(String),
+    Progress(u64, u64),
     Finished(Result<Step>),
 }
 
@@ -26,6 +27,27 @@ enum Step {
     Review(PathBuf, Value),
     Photo(PathBuf),
     Saved(PathBuf),
+}
+
+fn progress_label(done: u64, total: u64) -> String {
+    if total == 0 {
+        return String::new();
+    }
+    format!(" · {}%", done.min(total).saturating_mul(100) / total)
+}
+
+fn stage_label(stage: &str) -> String {
+    match stage {
+        "stack" => "Aligning and stacking",
+        "bge" => "Correcting background",
+        "color" => "Calibrating colour",
+        "denoise" => "Reducing noise",
+        "stretch" => "Revealing detail",
+        "finish" => "Finishing photograph",
+        s if s.parse::<u8>().is_ok() => return format!("Downloading · {s}%"),
+        s => s,
+    }
+    .to_owned()
 }
 
 fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Value> {
@@ -62,16 +84,21 @@ fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Val
     {
         if let Some(s) = line.strip_prefix("@scan ") {
             scan = Some(serde_json::from_str(s));
-        } else if let Some(s) = line
-            .strip_prefix("@stage ")
-            .or_else(|| line.strip_prefix("@progress "))
-        {
-            let _ = tx.send(Event::Progress(s.to_owned()));
+        } else if let Some(stage) = line.strip_prefix("@stage ") {
+            let _ = tx.send(Event::Stage(stage_label(stage)));
+        } else if let Some(record) = line.strip_prefix("@progress ") {
+            let mut words = record.split_whitespace().skip(1);
+            if let (Some(done), Some(total)) = (
+                words.next().and_then(|v| v.parse().ok()),
+                words.next().and_then(|v| v.parse().ok()),
+            ) {
+                let _ = tx.send(Event::Progress(done, total));
+            }
         }
     }
     let status = job.lock().unwrap().wait().map_err(|e| e.to_string())?;
     let diagnostic = reader.join().ok().flatten();
-    if status.code().is_none() && diagnostic.is_none() {
+    if status.code().is_none() {
         return Err("Processing stopped. Your original files are unchanged.".into());
     }
     if !status.success() {
@@ -187,6 +214,14 @@ impl Window {
         if self.busy.is_spinning() {
             return;
         }
+        let processing =
+            matches!(&*self.mode.borrow(), Step::Review(..)) && message == "Processing";
+        if processing {
+            self.empty.set_title("Processing photograph");
+            self.empty
+                .set_description(Some("Your originals stay untouched."));
+        }
+        self.cancel.set_sensitive(true);
         self.status.set_label(message);
         self.actions.set_sensitive(false);
         self.busy.start();
@@ -198,6 +233,7 @@ impl Window {
         let ui = self.clone();
         let start = std::time::Instant::now();
         let mut phase = message.to_owned();
+        let mut percent = String::new();
         glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
             loop {
                 match rx.try_recv() {
@@ -205,14 +241,29 @@ impl Window {
                         ui.child.replace(Some(child));
                         ui.cancel.set_visible(true);
                     }
-                    Ok(Event::Progress(s)) => phase = s,
+                    Ok(Event::Stage(s)) => {
+                        phase = s;
+                        percent.clear();
+                    }
+                    Ok(Event::Progress(done, total)) => {
+                        percent = progress_label(done, total);
+                    }
                     Err(mpsc::TryRecvError::Empty) => break,
                     result => {
                         ui.busy.stop();
                         ui.child.replace(None);
                         ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
+                        if processing {
+                            ui.empty.set_title("Ready to process");
+                            ui.empty.set_description(Some(
+                                "Check the exposure count and recommended look.",
+                            ));
+                        }
                         match result {
+                            Ok(Event::Finished(Err(_))) if !ui.cancel.is_sensitive() => ui
+                                .status
+                                .set_label("Cancelled. Your original exposures are unchanged."),
                             Ok(Event::Finished(Ok(step))) => ui.display(step),
                             Ok(Event::Finished(Err(e))) => ui.status.set_label(&e),
                             _ => ui.status.set_label("The job stopped unexpectedly."),
@@ -223,7 +274,7 @@ impl Window {
             }
             let s = start.elapsed().as_secs();
             ui.status
-                .set_label(&format!("{phase}  ·  {}:{:02}", s / 60, s % 60));
+                .set_label(&format!("{phase}{percent}  ·  {}:{:02}", s / 60, s % 60));
             glib::ControlFlow::Continue
         });
     }
@@ -491,6 +542,8 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
             if let Ok(mut child) = job.try_lock() {
                 if let Err(error) = child.kill() {
                     ui.status.set_label(&error.to_string());
+                } else {
+                    ui.cancel.set_sensitive(false);
                 }
             }
         };
@@ -536,6 +589,16 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_per_stage() {
+        assert_eq!(
+            stage_label("stack") + &progress_label(128, 3823),
+            "Aligning and stacking · 3%"
+        );
+        assert_eq!(progress_label(1, 0), "");
+        assert_eq!(stage_label("58"), "Downloading · 58%");
+    }
 
     #[test]
     fn reopen_requires_both_exports_and_never_replaces_files() {
