@@ -47,7 +47,7 @@ The CLI is a native Rust program. You can download a release or build it from so
 |---|---|---|---|
 | macOS, Apple Silicon | Metal | CoreML | full pipeline run on M31, M42 and M81 |
 | Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | through export on M31, M42 and M81 with StarNet off |
-| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | [Ubuntu 24.04 CPU through finish](releases/linux-engine-validation.md), StarNet off. Linux GPU untested |
+| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | [Ubuntu 24.04 CPU through finish](releases/linux-engine-validation.md), StarNet off. Intel Vulkan stack tested. NVIDIA hardware untested |
 
 See [Mac and Windows timings through export](releases/windows-gpu-benchmark.md) and the [earlier benchmarks](benchmarks.md).
 

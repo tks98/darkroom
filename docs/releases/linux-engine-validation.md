@@ -48,9 +48,45 @@ The native window opened the finished M81 project. Both exports via GTK's save d
 
 On the revised build, selecting a folder with a space in its name identified M42, nine 30-second exposures and the nebula look. The helper kept all nine and calibrated with 776 stars. The app displayed the finished photograph. Both the JPEG and the 16-bit TIFF saved through the native dialogs matched the corresponding project files byte for byte.
 
-## Before a public beta
+## Open checks after the first preview
 
-- Exercise first-run model downloads, interrupted transfers and Gaia cache misses on a networked clean install.
-- Test Vulkan stacking on physical hardware and check actual CUDA selection and fallback with a CUDA build.
-- Add a project library and recovery, including a test with a disconnected source drive. The current app opens completed projects only.
-- Choose a distribution format and verify desktop integration, runtime dependencies and third-party notices on a second distribution.
+- Exercise interrupted transfers and Gaia cache misses on a networked clean desktop.
+- Extend Vulkan testing to large sessions and verify CUDA inference on real hardware.
+- Check recovery after a physical external drive remount.
+- Verify runtime dependencies and third-party notices on a second distribution.
+
+## Hardware and packaging follow-up
+
+### Intel Vulkan
+
+A separate test ran the default x86-64 CLI from `0f02f8a` on a physical Intel HD Graphics 530 with Mesa Vulkan, then repeated the stack with `--cpu`. The isolated workload had three CPUs, a 5 GiB memory limit, read-only inputs, no network and the render device. Both paths kept 11 of the same 12 M42 frames. Both used a 1,675 × 3,815 canvas without a master dark. This deliberately small calculation measures stacking only.
+
+| Single run | Vulkan | Rayon CPU |
+|---|---:|---:|
+| Standard stack | 1.4 s | 14.1 s |
+| With diagnostic maps | 1.8 s | 12.5 s |
+
+The resulting linear RGB stacks differed by 0.00000316 on average, 0.000396 at the 99.9th percentile and 0.01810 at the largest difference. The mean passed the synthetic test's 0.00001 bound. The 99.9th percentile exceeded its 0.0001 bound. Those bounds were designed for a synthetic star field. Keep them unchanged and report the real-data discrepancy separately.
+
+Of 26,042 channel samples differing by at least 0.0001, 24,397 also differed in coverage or high/low rejection counts. The 99.9th percentile among samples with identical counts was 0.0000219. The GPU packs warped values to half precision before clipping. The counts are consistent with sensitivity near clipping thresholds, but they do not isolate the rounding operation or say exactly which frames changed. Measure finished-image differences on larger real sessions before recommending this path broadly.
+
+### CUDA
+
+The optional Linux `--features cuda` binaries built on Ubuntu 24.04. A hosted runner without NVIDIA reported CPU during setup. In the offline VM the CUDA build loaded GraXpert 3.0.2 and denoised a 128 × 128 synthetic RGB FITS on CPU with batch one. This verifies fallback. NVIDIA execution still needs a physical Linux or compatible WSL environment with a driver, CUDA 12 and cuDNN 9. Record the selected provider and timings for each model before making a speed claim.
+
+### Distribution decision
+
+Start with an Ubuntu 24.04 amd64 QA package. Keep the GTK binary and private helper in the same directory under `/usr/lib/darkroom-preview`. Install a desktop entry and leave the separate CLI and user data alone. The QA build uses a generic icon. A public release still needs the distribution notices, checksums and a tested upgrade path.
+
+- **AppImage** is worth testing for a single-file download. Follow the [AppImage compatibility guidance](https://docs.appimage.org/reference/best-practices.html). Establish a minimum glibc version, account for GTK and libadwaita dependencies and test rendering against host drivers on two distributions.
+- **Flatpak** is a candidate for managed updates. Exercise [portal and sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html) with a removable Light folder, a sibling calibration library, Pictures, network downloads and GPU device access. Check that the same folder can be reopened after a restart. A sandbox that silently loses access to calibration files could change the image. Avoid blanket host filesystem access.
+
+### First launch
+
+The [networked setup check](https://github.com/tks98/darkroom/actions/runs/50861831741) used a new cache on a hosted Ubuntu runner. The packaged helper's setup commands reported all three components missing, fetched background extraction, denoising and colour data, and reported all three ready. This used the same helper commands as the GTK buttons. The isolated GNOME VM used a populated cache. A full networked first launch in GTK and interrupted downloads are still open.
+
+### Upgrade and recovery test
+
+Installed the [first QA package](https://github.com/tks98/darkroom/actions/runs/50861831741) on the offline Ubuntu desktop. Started a new M42 project from 12 broadband exposures and cancelled during denoising. Closed the app, recorded the completed stage hashes and renamed only the disposable exposure folder to simulate a disconnected source. Upgraded in place to [QA build 7](https://github.com/tks98/darkroom/actions/runs/50862334930) and verified the installed package with `dpkg -V`.
+
+The library still listed M42 as interrupted. Resume requested the original drive while the source was missing. Restoring the directory at the same path allowed the job to start at denoising. This simulates loss of a path. It does not test filesystem identity changes after a physical remount.

@@ -364,4 +364,4 @@ These are single runs. Compilation overlapped both runs, so the timings do not e
 
 On the [Ubuntu test VM](releases/linux-engine-validation.md), the eight-tile M81 denoise process hit the 4.5 GiB job limit on the first batch. One tile per batch let the same saved colour result finish. Denoising took 580.1 s for 220 tiles, including model setup. The resumed job peaked at about 2.37 GiB in the memory controller. This does not include stacking. The failure gives a lower bound on the original memory requirement and no completed runtime for a speed comparison.
 
-Linux uses the single-tile CPU shape for automatic CPU selection, explicit CPU selection and the fallback after CUDA fails to initialise. Successful CUDA sessions retain eight tiles. Linux GPU timing and fallback on real NVIDIA hardware remain untested.
+Linux uses the single-tile CPU shape for automatic CPU selection, explicit CPU selection and the fallback after CUDA fails to initialise. Successful CUDA sessions retain eight tiles. The [Intel Vulkan stack test](releases/linux-engine-validation.md#intel-vulkan) covers real exposures. NVIDIA hardware remains untested on Linux.
