@@ -10,6 +10,14 @@ For a combined release, verify each installer against its platform checksum, com
 
 [Windows Beta 1, Build 9](windows-0.1.0-beta.1-build.9.md) · [Windows build and test instructions](../../windows/README.md)
 
+## Linux candidate checklist
+
+[Candidate notes](linux-beta1-candidate.md) · [Installer and engine checks](linux-engine-validation.md)
+
+1. Follow the [Ubuntu build instructions](../../linux/README.md). The package builder matches both Cargo release logs to their lockfiles, verifies the ONNX Runtime archive and checks the generated files against `linux/notices.sha256`. Review changes to the upstream sources and licences before updating a digest.
+2. Verify the SHA-256, install on Ubuntu 24.04 amd64, run `dpkg -V darkroom-preview` and check the launcher and notices. Exercise first launch, sample frames, processing, cancellation, upgrade, recovery and both exports. Confirm that removal preserves projects.
+3. Record hardware results separately from CPU and WSL tests in the [Linux validation report](linux-engine-validation.md). Keep the test package off public releases until the candidate has been reviewed. Pair any public installer with its checksum, corresponding source, third-party notices and known limitations.
+
 ## Windows release checklist
 
 1. Follow the [packaging guide](../../windows/README.md#build-the-installer). Check that the MSI version upgrades the previous per-user install, the source tag matches `SOURCE.txt` and the installed notice hashes match the reviewed inputs.

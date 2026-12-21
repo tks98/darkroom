@@ -75,7 +75,7 @@ On an M1 Max, the whole pipeline takes about 30 seconds for two sessions of M81/
 
 ## Limitations
 
-I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and through `finish` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML) with StarNet off. The [Ubuntu CPU test](docs/releases/linux-engine-validation.md) also reached `finish` with StarNet off. The [Linux desktop preview](linux/) is available from source. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
+I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and through `finish` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML) with StarNet off. The [Ubuntu CPU test](docs/releases/linux-engine-validation.md) also reached `finish` with StarNet off. The [Linux Beta 1 candidate](linux/) builds from source on Ubuntu 24.04. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
 
 ## Licence
 

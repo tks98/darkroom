@@ -16,7 +16,7 @@ Keep experimental denoisers out of the beta. Reconsider a second choice after te
 
 ## Platform commitments
 
-Continue polishing the Mac editor and test Windows import, recovery and export across more hardware. Validate the [Linux preview](../linux/) on more hardware before packaging. iOS and Android are longer-term possibilities.
+Continue polishing the Mac editor and test Windows import, recovery and export across more hardware. Test the [Linux Beta 1 candidate](../linux/) on more hardware, especially a native NVIDIA desktop with Vulkan and CUDA. iOS and Android are longer-term possibilities.
 
 - Keep image maths, measurement, recipes, validation, version semantics and job decisions in portable Rust. Make operations callable in process with typed inputs and results. The CLI, JSON, MCP and shared desktop workspace helper are adapters. A phone must be able to use core operations without subprocesses, a terminal, a listening server or a writable desktop project tree.
 - Keep file pickers, sandbox permissions, lifecycle, accessibility, colour-managed display and OS integrations native. Pass authorised data or scoped handles across the boundary. Use versioned, path-independent formats. Avoid baking Swift types, absolute paths or platform-specific model caches into recipes.

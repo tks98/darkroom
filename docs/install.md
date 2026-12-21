@@ -37,7 +37,7 @@ Use a local folder of original lights and back up your projects. [Walkthrough an
 
 ## Linux desktop preview
 
-The [experimental GTK app](../linux/) builds from source on Ubuntu 24.04. Desktop Beta 1 includes installers for Mac and Windows only.
+The [GTK Beta 1 candidate](../linux/) targets Ubuntu 24.04 amd64. Follow the [test package instructions](../linux/README.md#ubuntu-test-package) to verify and install a local build. Desktop Beta 1 includes installers for Mac and Windows only.
 
 ## Command line
 

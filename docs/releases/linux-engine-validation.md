@@ -44,7 +44,7 @@ A second check measured bright local maxima in the finished Mac images. Select 1
 
 ## Desktop checks
 
-The native window opened the finished M81 project. Both exports via GTK's save dialog matched the project files byte for byte. A nine-exposure Orion session exposed a cancellation issue. A graphics warning replaced the cancellation message after the helper stopped. The revised build at `b232290` showed per-stage progress and elapsed time, stopped the helper and confirmed cancellation on the review screen.
+The native window opened the [finished M81 project](../images/linux_m81_2026-12-21.png). Both exports via GTK's save dialog matched the project files byte for byte. A nine-exposure Orion session exposed a cancellation issue. A graphics warning replaced the cancellation message after the helper stopped. The revised build at `b232290` showed per-stage progress and elapsed time, stopped the helper and confirmed cancellation on the review screen.
 
 On the revised build, selecting a folder with a space in its name identified M42, nine 30-second exposures and the nebula look. The helper kept all nine and calibrated with 776 stars. The app displayed the finished photograph. Both the JPEG and the 16-bit TIFF saved through the native dialogs matched the corresponding project files byte for byte.
 
@@ -111,7 +111,7 @@ For this PC prefer the [native Windows build](windows-gpu-benchmark.md) for proc
 
 ### Distribution decision
 
-Start with an Ubuntu 24.04 amd64 QA package. Keep the GTK binary and private helper in the same directory under `/usr/lib/darkroom-preview`. Install a desktop entry and leave the separate CLI and user data alone. The QA build uses a generic icon. A public release still needs the distribution notices, checksums and a tested upgrade path.
+Start with an Ubuntu 24.04 amd64 QA package. Keep the GTK binary and private helper in the same directory under `/usr/lib/darkroom-preview`. Install a desktop entry and leave the separate CLI and user data alone. The first QA build used a generic icon. The Beta 1 candidate adds the Darkroom icon, verified third-party notices and a package checksum.
 
 - **AppImage** is worth testing for a single-file download. Follow the [AppImage compatibility guidance](https://docs.appimage.org/reference/best-practices.html). Establish a minimum glibc version, account for GTK and libadwaita dependencies and test rendering against host drivers on two distributions.
 - **Flatpak** is a candidate for managed updates. Exercise [portal and sandbox permissions](https://docs.flatpak.org/en/latest/sandbox-permissions.html) with a removable Light folder, a sibling calibration library, Pictures, network downloads and GPU device access. Check that the same folder can be reopened after a restart. A sandbox that silently loses access to calibration files could change the image. Avoid blanket host filesystem access.
@@ -129,3 +129,15 @@ The library still listed M42 as interrupted. Resume requested the original drive
 After recovery, all three completed outputs (`stack.fit`, `bge.fits`, `spcc.fit`) and the corresponding parameter records retained their SHA-256 hashes. The stack and colour output also retained their original inodes and modification times. The 12 exposure hashes still matched. Denoising completed, both final files appeared and the entry changed to Finished. After closing the app and taking the exposure folder offline again, the library opened the finished photograph. Removing the package preserved the project and index.
 
 The preview package is a test artifact, not a public beta. Build 7 SHA-256 is `3906b13b203fd5760298edf2ff4213b882b02434da7f44c6810d3e072c267116`.
+
+### Beta 1 build 15
+
+[Ubuntu 24.04 amd64 build 15](https://github.com/tks98/darkroom/actions/runs/50886044964) at `30765b6` passed 129 engine and integration tests and five desktop tests. One engine test was ignored. The hosted runner exercised the workspace helper with an empty cache, downloaded the background, denoise and colour files and verified readiness. The offline desktop test covered the complementary failure case. **Download files** presented a connection and retry message with the library still available.
+
+The installed `darkroom-preview` package (`0.1.0~beta1+15`) passed `dpkg -V`. Both installed notice files matched [the reviewed hashes](../../linux/notices.sha256). The package SHA-256 was `fab63d6b5902a3e2b0a66889d642d6d8db821b7f1b314c8e7afae1548f3178ed`.
+
+With a populated cache the [Orion review](../images/linux_orion_review_beta1_2026-12-21.png) showed frames 1, 7 and 12 from twelve 30-second S30 Pro exposures. The library found the interrupted project from build 7. Resume started at CPU denoising.
+
+Denoising took 450.8 seconds for 180 tiles on the CPU guest. The stack, background and colour files and their three parameter records matched the original SHA-256 values after processing. The stack and colour files retained their inodes and modification times. All twelve input hashes matched.
+
+From the [finished photograph](../images/linux_orion_final_beta1_2026-12-21.png), both native save dialogs produced byte-for-byte copies of the project JPEG and 16-bit TIFF. **Show project folder** opened Files with `final.jpg` selected. Removing the package preserved the project and library entry.

@@ -1,8 +1,8 @@
 # Darkroom for Linux
 
-This experimental GTK 4 and libadwaita app uses the same Rust workspace helper as Mac and Windows. The first build targets Ubuntu 24.04 x86-64 with GNOME on Wayland. Run from source or install the experimental Ubuntu test package. There is no Linux desktop installer in Desktop Beta 1.
+The Linux Beta 1 candidate targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, libadwaita and the same Rust workspace helper as Mac and Windows. Install a [test package](#ubuntu-test-package) or build from source. The published Desktop Beta 1 release covers Mac and Windows.
 
-![M81 and M82 in the Ubuntu preview with JPEG and TIFF export controls](../docs/images/linux_m81_2026-12-21.png)
+![Finished Orion photograph and export controls in Linux Beta 1](../docs/images/linux_orion_final_beta1_2026-12-21.png)
 
 ## Build from source
 
@@ -10,7 +10,7 @@ Start in the repository root with rustup installed. The engine and the desktop h
 
 ```sh
 sudo apt-get update
-sudo apt-get install build-essential pkg-config libadwaita-1-dev
+sudo apt-get install build-essential pkg-config libssl-dev libadwaita-1-dev python3 curl
 cargo test --locked
 cargo test --locked --manifest-path linux/Cargo.toml
 cargo build --release --locked --example workspace
@@ -23,10 +23,12 @@ Keep both executables together and rebuild both after changing the helper protoc
 
 ## Make a photograph
 
+![Review of twelve Orion exposures with first, middle and last samples](../docs/images/linux_orion_review_beta1_2026-12-21.png)
+
 1. Let the app check the [models and colour data](../docs/install.md#models-and-databases-darkroom-fetch-models). Use **Download files** if prompted. The first colour calibration may need internet access for [Gaia data](../docs/install.md#the-star-catalogue).
-2. Select **Choose exposures** and open a local Seestar Light folder with one target, filter and exposure length. Check the count, camera, recommended look and calibration message.
+2. Select **Choose exposures** and open a local Seestar Light folder with one target, filter and exposure length. Use the black-and-white samples to check the field. The app shows up to three frames from the beginning, middle and end. Check the count, camera, recommended look and calibration message.
 3. Select **Process photograph**. The percentage refers to the current operation. The clock shows total elapsed time. Projects go in a new session folder under **Pictures → Darkroom**. After the first checkpoint, you can cancel and pick **Project library → Resume** later. **Process photograph** always creates a fresh project.
-4. Choose **Export JPEG** for sharing or **Export 16-bit TIFF** for editing. Pick a new filename. Darkroom refuses to overwrite an existing file.
+4. Use **Show project folder** to locate the saved files. Choose **Export JPEG** for sharing or **Export 16-bit TIFF** for editing. Pick a new filename. Darkroom refuses to overwrite an existing file.
 5. **Open project** takes a finished folder containing both `final.jpg` and `final.tif`. It previews the JPEG and copies the chosen original export without re-encoding. It does not resume an interrupted project.
 
 ## Pick up where you left off
@@ -37,7 +39,14 @@ The library index lives in `$XDG_DATA_HOME/darkroom/library` (normally `~/.local
 
 ## Ubuntu test package
 
-After both release builds above, run `bash linux/package-deb.sh` on Ubuntu 24.04 amd64. Install your local build with `sudo apt install ./dist/darkroom-preview.deb` and launch **Darkroom Preview**. Remove the app with `sudo apt remove darkroom-preview`. The package leaves projects and caches in place.
+Run `bash linux/package-deb.sh` from the repository root on Ubuntu 24.04 amd64. It builds the app and helper, verifies notices and creates the test package and checksum in `dist/`. Keep the package and its checksum together. From that directory run the following commands, stopping if verification fails.
+
+```sh
+sha256sum -c darkroom-preview.deb.sha256
+sudo apt install ./darkroom-preview.deb
+```
+
+Launch **Darkroom Beta** from Applications. The internal package name remains `darkroom-preview` so earlier testers can upgrade in place. The package is unsigned. A checksum verifies the file against the supplied digest. Get both from a trusted build. See `/usr/share/doc/darkroom-preview/` for the application licence and notices. To uninstall, run `sudo apt remove darkroom-preview`. Projects and caches stay in place.
 
 The default Linux build probes for Vulkan stacking and uses CPU inference. The setup screen shows detected capabilities. Check the actual backend in the project's stage logs. To try CUDA, build the companion with `cargo build --locked --release --features cuda --example workspace` and copy the helper and its two provider libraries beside the source-built desktop executable. Dereference the Cargo cache symlinks with `cp -L target/release/examples/workspace target/release/libonnxruntime_providers_{shared,cuda}.so linux/target/release/` in Bash. Read the [CUDA prerequisites](../docs/install.md#cuda-on-an-nvidia-gpu-windows-or-linux) first.
 
