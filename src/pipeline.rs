@@ -50,11 +50,11 @@ pub fn algorithm_version(stage: &str) -> u32 {
         "stack" => 5,
         // Retry weak Gaia solutions before SPCC.
         "color" => 3,
-        // Windows CPU fallback now runs one tile at a time, changing rounding.
-        #[cfg(windows)]
+        // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.
+        #[cfg(any(windows, target_os = "linux"))]
         "denoise" => 4,
         // 3: odd-stride tiles can no longer overrun the padded image.
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         "denoise" => 3,
         // 3: with sky_strength, the sky version is stretched with the target's curve.
         "stretch" => 3,

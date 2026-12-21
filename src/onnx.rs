@@ -492,8 +492,8 @@ pub fn run_bge<F: FnMut(&str)>(
 
 const DN_BATCH: usize = 8;
 // An eight-tile ONNX CPU session can commit 10 GB and page heavily on
-// Windows. A fallback must use the same batch size as its input tensors.
-const DN_CPU_BATCH: usize = if cfg!(windows) { 1 } else { DN_BATCH };
+// Windows and exceed a small Linux VM’s RAM. A fallback must use the same batch size as its input tensors.
+const DN_CPU_BATCH: usize = if cfg!(any(windows, target_os = "linux")) { 1 } else { DN_BATCH };
 const DN_WIN: usize = 256;
 const DN_STRIDE: usize = 128;
 const DN_THR: f32 = 10.0;
