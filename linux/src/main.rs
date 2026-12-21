@@ -222,8 +222,9 @@ impl Window {
         if self.busy.is_spinning() {
             return;
         }
-        let processing =
-            matches!(&*self.mode.borrow(), Step::Review(..)) && message == "Processing";
+        let processing = matches!(message, "Processing" | "Resuming photograph");
+        let old_title = self.empty.title();
+        let old_description = self.empty.description();
         if processing {
             self.empty.set_title("Processing photograph");
             self.empty
@@ -247,9 +248,13 @@ impl Window {
                 match rx.try_recv() {
                     Ok(Event::Started(child)) => {
                         ui.child.replace(Some(child));
-                        ui.cancel.set_visible(true);
+                        // The first stage starts after the durable project checkpoint.
+                        ui.cancel.set_visible(!processing);
                     }
                     Ok(Event::Stage(s)) => {
+                        if processing {
+                            ui.cancel.set_visible(true);
+                        }
                         phase = s;
                         percent.clear();
                     }
@@ -263,15 +268,13 @@ impl Window {
                         ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
                         if processing {
-                            ui.empty.set_title("Ready to process");
-                            ui.empty.set_description(Some(
-                                "Check the exposure count and recommended look.",
-                            ));
+                            ui.empty.set_title(&old_title);
+                            ui.empty.set_description(old_description.as_deref());
                         }
                         match result {
                             Ok(Event::Finished(Err(_))) if !ui.cancel.is_sensitive() => ui
                                 .status
-                                .set_label("Cancelled. Your original exposures are unchanged."),
+                                .set_label(if processing {"Cancelled. Open Project library to resume. Your originals are unchanged."} else {"Inspection cancelled. Your originals are unchanged."}),
                             Ok(Event::Finished(Ok(step))) => ui.display(step),
                             Ok(Event::Finished(Err(e))) => ui.status.set_label(&e),
                             _ => ui.status.set_label("The job stopped unexpectedly."),
