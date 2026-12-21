@@ -66,8 +66,11 @@ jobs:
         run: |
           target/release/examples/workspace --setup check | grep '^@scan ' | cut -c7- | jq -e '.provider == "CPU"'
           mkdir -p dist
-          cp target/release/darkroom target/release/examples/workspace dist/
-          tar -C dist -czf linux-cuda.tar.gz darkroom workspace
+          cp target/release/darkroom target/release/examples/workspace LICENSE dist/
+          # ort-sys links these to the build cache. The test machine needs the files.
+          cp -L target/release/libonnxruntime_providers_{shared,cuda}.so dist/
+          for file in dist/*.so; do test -s "$file" && test ! -L "$file" || exit 1; done
+          tar -C dist -czf linux-cuda.tar.gz .
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: linux-cuda
