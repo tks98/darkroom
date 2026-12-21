@@ -6,7 +6,7 @@
 
 A smart telescope owner drops in last night’s observations, gets a photograph worth sharing, learns what they captured and adds another night next month without losing their favourite edit. An experienced photographer can inspect, reproduce and refine each decision. An agent can do the same work without operating a window.
 
-Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the library and reversible editing of Lightroom, the processing depth of PixInsight where it matters, and the sense of discovery of Stellarium. Keep both desktop clients native. Keep the Rust engine usable from the CLI on macOS, Windows and Linux and leave room for other native applications.
+Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the library and reversible editing of Lightroom, the processing depth of PixInsight where it matters, and the sense of discovery of Stellarium. Keep desktop clients native. Keep the Rust engine usable from the CLI on macOS, Windows and Linux and leave room for other native applications.
 
 ## Beta 1 processing defaults
 
@@ -16,7 +16,7 @@ Keep experimental denoisers out of the beta. Reconsider a second choice after te
 
 ## Platform commitments
 
-Continue polishing the Mac editor and test Windows import, recovery and export across more hardware. Linux, iOS and Android are longer-term possibilities.
+Continue polishing the Mac editor and test Windows import, recovery and export across more hardware. Validate the [Linux preview](../linux/) on more hardware before packaging. iOS and Android are longer-term possibilities.
 
 - Keep image maths, measurement, recipes, validation, version semantics and job decisions in portable Rust. Make operations callable in process with typed inputs and results. The CLI, JSON, MCP and shared desktop workspace helper are adapters. A phone must be able to use core operations without subprocesses, a terminal, a listening server or a writable desktop project tree.
 - Keep file pickers, sandbox permissions, lifecycle, accessibility, colour-managed display and OS integrations native. Pass authorised data or scoped handles across the boundary. Use versioned, path-independent formats. Avoid baking Swift types, absolute paths or platform-specific model caches into recipes.

@@ -35,6 +35,10 @@ The Windows app uses DirectML or the CPU. You don’t need the CUDA toolkit or a
 
 Use a local folder of original lights and back up your projects. [Walkthrough and recovery](../windows/README.md)
 
+## Linux desktop preview
+
+The [experimental GTK app](../linux/) builds from source on Ubuntu 24.04. Desktop Beta 1 includes installers for Mac and Windows only.
+
 ## Command line
 
 The CLI is a native Rust program. You can download a release or build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
@@ -43,7 +47,7 @@ The CLI is a native Rust program. You can download a release or build it from so
 |---|---|---|---|
 | macOS, Apple Silicon | Metal | CoreML | full pipeline run on M31, M42 and M81 |
 | Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | through export on M31, M42 and M81 with StarNet off |
-| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | builds and passes the tests in CI; the pipeline has not been run |
+| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | [Ubuntu 24.04 CPU through finish](releases/linux-engine-validation.md), StarNet off. Linux GPU untested |
 
 See [Mac and Windows timings through export](releases/windows-gpu-benchmark.md) and the [earlier benchmarks](benchmarks.md).
 

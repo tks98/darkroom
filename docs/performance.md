@@ -359,3 +359,9 @@ The Windows CPU path and CPU fallback now run one GraXpert 3.0.2 tile per infere
 | 1 | 1.43 GB | 1.50 GB |
 
 These are single runs. Compilation overlapped both runs, so the timings do not establish a speedup. Both denoised FITS images differed by at most 2.99 × 10⁻⁸ in linear sample value. After stretching and finishing, the maximum absolute change was 2 out of 65,535 and the mean was 0.0064 or less. Windows denoise records use version 4 to account for the rounding change.
+
+## Linux CPU denoising
+
+On the [Ubuntu test VM](releases/linux-engine-validation.md), the eight-tile M81 denoise process hit the 4.5 GiB job limit on the first batch. One tile per batch let the same saved colour result finish. Denoising took 580.1 s for 220 tiles, including model setup. The resumed job peaked at about 2.37 GiB in the memory controller. This does not include stacking. The failure gives a lower bound on the original memory requirement and no completed runtime for a speed comparison.
+
+Linux uses the single-tile CPU shape for automatic CPU selection, explicit CPU selection and the fallback after CUDA fails to initialise. Successful CUDA sessions retain eight tiles. Linux GPU timing and fallback on real NVIDIA hardware remain untested.
