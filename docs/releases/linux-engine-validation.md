@@ -90,3 +90,7 @@ The [networked setup check](https://github.com/tks98/darkroom/actions/runs/50861
 Installed the [first QA package](https://github.com/tks98/darkroom/actions/runs/50861831741) on the offline Ubuntu desktop. Started a new M42 project from 12 broadband exposures and cancelled during denoising. Closed the app, recorded the completed stage hashes and renamed only the disposable exposure folder to simulate a disconnected source. Upgraded in place to [QA build 7](https://github.com/tks98/darkroom/actions/runs/50862334930) and verified the installed package with `dpkg -V`.
 
 The library still listed M42 as interrupted. Resume requested the original drive while the source was missing. Restoring the directory at the same path allowed the job to start at denoising. This simulates loss of a path. It does not test filesystem identity changes after a physical remount.
+
+After recovery, all three completed outputs (`stack.fit`, `bge.fits`, `spcc.fit`) and the corresponding parameter records retained their SHA-256 hashes. The stack and colour output also retained their original inodes and modification times. The 12 exposure hashes still matched. Denoising completed, both final files appeared and the entry changed to Finished. After closing the app and taking the exposure folder offline again, the library opened the finished photograph. Removing the package preserved the project and index.
+
+The preview package is a test artifact, not a public beta. Build 7 SHA-256 is `3906b13b203fd5760298edf2ff4213b882b02434da7f44c6810d3e072c267116`.
