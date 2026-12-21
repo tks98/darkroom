@@ -47,7 +47,7 @@ The CLI is a native Rust program. You can download a release or build it from so
 |---|---|---|---|
 | macOS, Apple Silicon | Metal | CoreML | full pipeline run on M31, M42 and M81 |
 | Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | through export on M31, M42 and M81 with StarNet off |
-| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | [Ubuntu 24.04 CPU through finish](releases/linux-engine-validation.md), StarNet off. Intel Vulkan stack tested. NVIDIA hardware untested |
+| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | [Ubuntu 24.04 CPU through finish](releases/linux-engine-validation.md), StarNet off. Intel Vulkan stacking and [NVIDIA CUDA inference under WSL 2](releases/linux-engine-validation.md#cuda) tested |
 
 See [Mac and Windows timings through export](releases/windows-gpu-benchmark.md) and the [earlier benchmarks](benchmarks.md).
 
@@ -109,6 +109,15 @@ The other docs write `darkroom` for the program. Run it as `./target/release/dar
 
 Current source builds use `darkroom doctor` to check provider registration. A CUDA build warns if registration falls back to DirectML or CPU. See [troubleshooting](troubleshooting.md#cuda-is-not-used). Model-specific fallback is still possible. Read the stage log, for example `denoise backend: CUDA`, to see the selected session provider.
 
+
+On Linux, keep `libonnxruntime_providers_shared.so` and `libonnxruntime_providers_cuda.so` beside the executables. Cargo may symlink them to its cache, so copy with `cp -L` when moving the build. With the CUDA 12 and cuDNN 9 libraries on the runtime search path, check for missing dependencies and confirm registration from the binary directory.
+
+```sh
+ldd ./libonnxruntime_providers_cuda.so
+./darkroom doctor
+```
+
+Under [WSL 2](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), use the host NVIDIA driver. Leave Linux display drivers out of the guest. GPU inference and Vulkan stacking are separate capabilities. The Ubuntu desktop QA package currently includes the CPU inference build.
 
 ### setup.sh (macOS and Linux)
 

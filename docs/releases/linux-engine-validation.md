@@ -51,7 +51,7 @@ On the revised build, selecting a folder with a space in its name identified M42
 ## Open checks after the first preview
 
 - Exercise interrupted transfers and Gaia cache misses on a networked clean desktop.
-- Extend Vulkan testing to large sessions and verify CUDA inference on real hardware.
+- Test Vulkan stacking and CUDA inference together on a native NVIDIA Linux desktop.
 - Check recovery after a physical external drive remount.
 - Verify runtime dependencies and third-party notices on a second distribution.
 
@@ -72,7 +72,42 @@ Of 26,042 channel samples differing by at least 0.0001, 24,397 also differed in 
 
 ### CUDA
 
-The optional Linux `--features cuda` binaries built on Ubuntu 24.04. A hosted runner without NVIDIA reported CPU during setup. In the offline VM the CUDA build loaded GraXpert 3.0.2 and denoised a 128 × 128 synthetic RGB FITS on CPU with batch one. This verifies fallback. NVIDIA execution still needs a physical Linux or compatible WSL environment with a driver, CUDA 12 and cuDNN 9. Record the selected provider and timings for each model before making a speed claim.
+The optional Linux `--features cuda` binaries built on Ubuntu 24.04. A hosted runner without NVIDIA reported CPU during setup. In the offline VM the CUDA build loaded GraXpert 3.0.2 and denoised a 128 × 128 synthetic RGB FITS on CPU with batch one. This verifies fallback. The original test archive omitted the ONNX Runtime provider libraries. CPU fallback alone could not reveal this. [Build 79c19d7](https://github.com/tks98/darkroom/actions/runs/50876563773) copies both shared libraries into the archive. The two executables and the two libraries matched the SHA-256 hashes of the files tested on the PC.
+
+The hardware check used Ubuntu 24.04.5 on WSL 2, an i7-10700K, 64 GiB host RAM, an RTX 3080 Ti with 12 GiB VRAM and Windows driver 621.47. CUDA 12.9 and cuDNN 9.10.2 were available to Linux. The CLI selected CUDA for background extraction and denoising on all three fields and for deconvolution on M31. The only graphics adapter offered by wgpu was software, so stacking used Rayon. This setup does not predict native Linux Vulkan performance.
+
+#### M81 matched-input denoising
+
+Replayed the saved `spcc.fit` in separate empty work folders with the same configuration, first with `--cpu` and then automatic selection. The 220 tiles used stride 192, target strength 0.6 and sky strength 1.0. The CPU used one tile per batch and CUDA eight. Both tests used the same Linux executable and model.
+
+| Backend | Tile loop | Whole denoise stage |
+|---|---:|---:|
+| CPU | 221.5 s | 225.3 s |
+| CUDA | 11.3 s | 15.0 s |
+
+The complete stage was 15.0× faster in this single pair. The CPU replay overlapped part of M31 input inspection. The CUDA replay matched the first CUDA denoised FITS byte for byte. Compared with CPU, the mean absolute linear RGB difference was 9.39 × 10⁻⁹ for the target and 1.57 × 10⁻⁸ for the sky. Maximum differences were 3.59 × 10⁻⁷ and 5.98 × 10⁻⁷ respectively. All samples were finite.
+
+#### End-to-end CUDA runs
+
+All 2,474 inputs matched the Ubuntu reference SHA-256 manifests. The sessions used the same settings and master dark as above. Inputs were accessed through the WSL Windows filesystem mount, with the model cache and outputs on the guest filesystem. There was one run per field. Verification and inspection of other fields overlapped parts of M81 and M42. The GPU figures are device-wide samples taken roughly twice a second. We also checked each stage log for the selected provider.
+
+| Field | Stack | Background | Colour | Denoise | Deconv | Stretch | Finish | Total | Peak GPU use | Peak VRAM |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| M81 | 40.2 | 1.9 | 1.8 | 14.5 | — | 1.6 | 0.5 | 60.6 s | 99% | 9,804 MiB |
+| M42 | 252.6 | 2.0 | 2.4 | 12.2 | — | 1.2 | 0.7 | 271.1 s | 100% | 9,782 MiB |
+| M31 | 390.5 | 2.1 | 1.9 | 13.1 | 5.4 | 1.4 | 0.9 | 415.3 s | 99% | 9,789 MiB |
+
+The finished TIFF comparisons use the same 0–255 error scale and luminance SSIM method as above.
+
+| Field | Mac MAE | Mac SSIM | Windows CUDA MAE | Windows CUDA SSIM |
+|---|---:|---:|---:|---:|
+| M81 | 0.04019 | 0.999981 | 0.01295 | 0.999993 |
+| M42 | 0.07517 | 0.999933 | 0.02845 | 0.999964 |
+| M31 | 0.06265 | 0.999960 | 0.03140 | 0.999972 |
+
+All three runs retained the same frame counts and final dimensions as the Mac and Windows references. JPEG and TIFF copies passed checksum verification. The small mean errors coexist with isolated larger differences. The maximum individual channel difference against Windows CUDA was 20.25 levels on M31.
+
+For this PC prefer the [native Windows build](windows-gpu-benchmark.md) for processing a full folder. CPU stacking consumed 94% of the WSL M31 run. Its 390.5 s compares with 21.0 s in the earlier Windows CUDA configuration with hardware stacking. The host filesystem mount, hardware exposure, build and run conditions all differ. This comparison cannot isolate filesystem overhead or predict results on a native Linux desktop.
 
 ### Distribution decision
 
