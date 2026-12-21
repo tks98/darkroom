@@ -2,7 +2,7 @@
 
 ## Start here
 
-- [First photograph](../tutorials/) covers the Mac and Windows betas with illustrated Orion walkthroughs.
+- [First photograph](../tutorials/) covers the Mac, Windows and Linux betas with illustrated Orion walkthroughs.
 - [Installation](install.md) covers requirements, checksums, downloads, the CLI and optional components.
 - [Troubleshooting](troubleshooting.md) covers installation, missing inputs, interrupted processing and GPU fallback.
 - [Gallery](gallery.md) and [glossary](glossary.md) explain the results and terminology.
@@ -13,6 +13,7 @@
 | --- | --- |
 | Review frames, edit, compare versions or add a night | [Mac app](../macos/README.md) |
 | Process a Light folder, resume or export on Windows | [Windows app](../windows/README.md) |
+| Build or install the Ubuntu app | [Linux Beta 1](../linux/) |
 | Make a first stack from the terminal | [Command-line walkthrough](getting-started.md#first-stack-from-the-command-line) |
 | Configure a run or reuse a work directory | [CLI usage](usage.md) · [Settings reference](configuration.md) · [Docker](docker.md) |
 | Connect an agent | [CLI skills](agents.md) · [MCP and project sharing](agent-workflow.md) |

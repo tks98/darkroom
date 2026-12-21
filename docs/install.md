@@ -35,6 +35,19 @@ The Windows app uses DirectML or the CPU. You don’t need the CUDA toolkit or a
 
 Use a local folder of original lights and back up your projects. [Walkthrough and recovery](../windows/README.md)
 
+## Darkroom for Linux
+
+**[Download Beta 1 (Build 15)](https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb.sha256) · [Linux walkthrough](../tutorials/linux.md)
+
+Use Ubuntu 24.04 amd64 with a desktop session. Download the unsigned Debian package and checksum from the same release. In the download directory, verify the package and install only if the check succeeds.
+
+```sh
+sha256sum -c Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb.sha256 &&
+  sudo apt install ./Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb
+```
+
+Open **Darkroom Beta** from Applications. Allow about 750 MB for processing files plus room for the catalogue and projects. The package uses Vulkan stacking where available and CPU inference. The [Linux guide](../linux/) covers recovery, uninstall and the optional CUDA build.
+
 ## Command line
 
 The CLI is a native Rust program. You can download a release or build it from source with Rust. It uses the GPU through `wgpu` (Metal, DirectX 12 or Vulkan) to stack, and ONNX Runtime (CoreML, DirectML or CUDA) for the AI models, with a CPU fallback for both. You do not need Python, Siril or GraXpert. On Linux or Windows you can also use the [Docker image](docker.md), which has no GPU access.
@@ -43,7 +56,7 @@ The CLI is a native Rust program. You can download a release or build it from so
 |---|---|---|---|
 | macOS, Apple Silicon | Metal | CoreML | full pipeline run on M31, M42 and M81 |
 | Windows 11, NVIDIA | Vulkan | CUDA with `--features cuda`, otherwise DirectML | through export on M31, M42 and M81 with StarNet off |
-| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | builds and passes the tests in CI; the pipeline has not been run |
+| Linux | Vulkan | CUDA with `--features cuda`, otherwise CPU | [Ubuntu 24.04 CPU through finish](releases/linux-engine-validation.md), StarNet off. Intel Vulkan stacking and [NVIDIA CUDA inference under WSL 2](releases/linux-engine-validation.md#cuda) tested |
 
 See [Mac and Windows timings through export](releases/windows-gpu-benchmark.md) and the [earlier benchmarks](benchmarks.md).
 
@@ -105,6 +118,15 @@ The other docs write `darkroom` for the program. Run it as `./target/release/dar
 
 Current source builds use `darkroom doctor` to check provider registration. A CUDA build warns if registration falls back to DirectML or CPU. See [troubleshooting](troubleshooting.md#cuda-is-not-used). Model-specific fallback is still possible. Read the stage log, for example `denoise backend: CUDA`, to see the selected session provider.
 
+
+On Linux, keep `libonnxruntime_providers_shared.so` and `libonnxruntime_providers_cuda.so` beside the executables. Cargo may symlink them to its cache, so copy with `cp -L` when moving the build. With the CUDA 12 and cuDNN 9 libraries on the runtime search path, check for missing dependencies and confirm registration from the binary directory.
+
+```sh
+ldd ./libonnxruntime_providers_cuda.so
+./darkroom doctor
+```
+
+Under [WSL 2](https://docs.nvidia.com/cuda/wsl-user-guide/index.html), use the host NVIDIA driver. Leave Linux display drivers out of the guest. GPU inference and Vulkan stacking are separate capabilities. The Ubuntu desktop package currently includes the CPU inference build.
 
 ### setup.sh (macOS and Linux)
 

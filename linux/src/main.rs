@@ -1,0 +1,873 @@
+//! Darkroom for Linux. Processing stays in the workspace executable.
+mod library;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::rc::Rc;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+
+type Result<T> = std::result::Result<T, String>;
+
+// Keep ownership of the child while it can be stopped. Never signal a saved PID.
+type Job = Arc<Mutex<std::process::Child>>;
+enum Event {
+    Started(Job),
+    Stage(String),
+    Progress(u64, u64),
+    Finished(Result<Step>),
+}
+
+enum Step {
+    Check,
+    Setup(Vec<String>, String),
+    Review(PathBuf, Value),
+    Photo(PathBuf),
+    Saved(PathBuf),
+}
+
+fn progress_label(done: u64, total: u64) -> String {
+    if total == 0 {
+        return String::new();
+    }
+    format!(" · {}%", done.min(total).saturating_mul(100) / total)
+}
+
+fn stage_label(stage: &str) -> String {
+    match stage {
+        "stack" => "Aligning and stacking",
+        "bge" => "Correcting background",
+        "color" => "Calibrating colour",
+        "denoise" => "Reducing noise",
+        "stretch" => "Revealing detail",
+        "finish" => "Finishing photograph",
+        s if s.parse::<u8>().is_ok() => return format!("Downloading · {s}%"),
+        s => s,
+    }
+    .to_owned()
+}
+
+fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Value> {
+    let exe = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("workspace");
+    let mut child = Command::new(exe)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Could not start workspace. {e}"))?;
+    let errors = child.stderr.take().unwrap();
+    let reader = std::thread::spawn(move || {
+        BufReader::new(errors)
+            .lines()
+            .map_while(std::result::Result::ok)
+            .filter(|s| !s.is_empty())
+            .last()
+    });
+    let mut stdin = child.stdin.take().unwrap();
+    let send = input.map(|v| stdin.write_all(v.to_string().as_bytes()));
+    drop(stdin);
+    let output = child.stdout.take().unwrap();
+    let job = Arc::new(Mutex::new(child));
+    if args == ["--session"] {
+        let _ = tx.send(Event::Started(job.clone()));
+    }
+    let mut scan = None;
+    for line in BufReader::new(output)
+        .lines()
+        .map_while(std::result::Result::ok)
+    {
+        if let Some(s) = line.strip_prefix("@scan ") {
+            scan = Some(serde_json::from_str(s));
+        } else if let Some(stage) = line.strip_prefix("@stage ") {
+            let _ = tx.send(Event::Stage(stage_label(stage)));
+        } else if let Some(record) = line.strip_prefix("@progress ") {
+            let mut words = record.split_whitespace().skip(1);
+            if let (Some(done), Some(total)) = (
+                words.next().and_then(|v| v.parse().ok()),
+                words.next().and_then(|v| v.parse().ok()),
+            ) {
+                let _ = tx.send(Event::Progress(done, total));
+            }
+        }
+    }
+    let status = job.lock().unwrap().wait().map_err(|e| e.to_string())?;
+    let diagnostic = reader.join().ok().flatten();
+    if status.code().is_none() {
+        return Err("Processing stopped. Your original files are unchanged.".into());
+    }
+    if !status.success() {
+        return Err(diagnostic.unwrap_or_else(|| {
+            format!("Workspace stopped ({status}). Check memory and disk space.")
+        }));
+    }
+    if let Some(Err(e)) = send {
+        return Err(e.to_string());
+    }
+    Ok(scan
+        .transpose()
+        .map_err(|e| format!("Invalid workspace response. {e}"))?
+        .unwrap_or(Value::Null))
+}
+
+fn setup_error(error: String) -> String {
+    let diagnostic = error.to_ascii_lowercase();
+    if [
+        "dns failed",
+        "failed to lookup address",
+        "network is unreachable",
+        "timed out",
+        "connection refused",
+        "temporary failure in name resolution",
+    ]
+    .iter()
+    .any(|s| diagnostic.contains(s))
+    {
+        return "Couldn’t reach the download server. Check your internet connection, then choose Download files again.".into();
+    }
+    error
+}
+
+fn setup(tx: &Sender<Event>) -> Result<Step> {
+    let state = helper(&["--setup", "check"], None, tx)?;
+    if state["runtime"] != true {
+        return Err("ONNX Runtime is unavailable.".into());
+    }
+    let mut missing = vec![];
+    for item in state["files"].as_array().ok_or("No setup information")? {
+        match item["state"].as_str() {
+            Some("ready") => (),
+            Some("missing") => {
+                missing.push(item["id"].as_str().ok_or("Missing file ID")?.to_owned())
+            }
+            _ => return Err(format!("Check the processing file at {}", item["path"])),
+        }
+    }
+    let device = state["gpu"].as_str().unwrap_or("CPU");
+    let provider = state["provider"].as_str().unwrap_or("CPU");
+    Ok(Step::Setup(
+        missing,
+        format!("Stacking available · {device}\nInference available · {provider}"),
+    ))
+}
+
+fn review(source: PathBuf, tx: &Sender<Event>) -> Result<Step> {
+    let path = source
+        .to_str()
+        .ok_or("Choose a folder with a UTF-8 path.")?;
+    let scan = helper(&["--session"], Some(json!({"subs":path})), tx)?;
+    if scan.get("groups").is_some() {
+        return Err("Choose a single folder with one target, exposure length and filter.".into());
+    }
+    if let Some(msg) = scan["issue"].as_str() {
+        return Err(msg.into());
+    }
+    if !scan["digest"].is_string() || !scan["look"].is_string() {
+        return Err("No compatible session found.".into());
+    }
+    Ok(Step::Review(source, scan))
+}
+
+fn process(entry: library::Entry, resume: bool, tx: &Sender<Event>) -> Result<Step> {
+    let request = if resume {
+        entry.resume_request()?
+    } else {
+        entry.request.clone()
+    };
+    helper(&["--session"], Some(request), tx)?;
+    let finished = photo(entry.work.clone())?;
+    entry.save(true)?;
+    Ok(finished)
+}
+
+fn photo(work: PathBuf) -> Result<Step> {
+    for name in ["final.jpg", "final.tif"] {
+        if !work
+            .join(name)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
+            return Err(format!(
+                "Missing {name}. Choose a finished Darkroom project."
+            ));
+        }
+    }
+    Ok(Step::Photo(work))
+}
+
+fn export(from: &Path, to: PathBuf) -> Result<Step> {
+    let mut input = std::fs::File::open(from).map_err(|e| e.to_string())?;
+    let mut out =
+        std::fs::File::create_new(&to).map_err(|e| format!("Choose a new filename. {e}"))?;
+    if let Err(e) = std::io::copy(&mut input, &mut out).and_then(|_| out.sync_all()) {
+        drop(out);
+        let _ = std::fs::remove_file(&to);
+        return Err(e.to_string());
+    }
+    Ok(Step::Saved(to))
+}
+
+fn sample_indices(count: usize) -> Vec<usize> {
+    match count {
+        0..=3 => (0..count).collect(),
+        _ => vec![0, count / 2, count - 1],
+    }
+}
+
+// Reuse the small monochrome JPEGs already produced during inspection.
+fn samples(scan: &Value) -> Option<gtk::Box> {
+    let previews = scan["previews"].as_array()?;
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_halign(gtk::Align::Center);
+    for i in sample_indices(previews.len()) {
+        let Some(encoded) = previews[i].as_str() else {
+            continue;
+        };
+        let bytes = glib::Bytes::from_owned(glib::base64_decode(encoded));
+        let Ok(texture) = gtk::gdk::Texture::from_bytes(&bytes) else {
+            continue;
+        };
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let image = gtk::Picture::for_paintable(&texture);
+        image.set_size_request(90, 140);
+        let caption = format!("Frame {}", i + 1);
+        image.set_alternative_text(Some(&caption));
+        column.append(&image);
+        let label = gtk::Label::new(Some(&caption));
+        label.add_css_class("caption");
+        column.append(&label);
+        row.append(&column);
+    }
+    row.first_child().map(|_| row)
+}
+
+struct Window {
+    shell: adw::ApplicationWindow,
+    actions: gtk::Box,
+    mode: RefCell<Step>,
+    title: gtk::Label,
+    details: gtk::Label,
+    status: gtk::Label,
+    busy: gtk::Spinner,
+    progress: gtk::ProgressBar,
+    folder: gtk::Button,
+    cancel: gtk::Button,
+    child: RefCell<Option<Job>>,
+    picture: gtk::Picture,
+    empty: adw::StatusPage,
+    primary: gtk::Button,
+    jpeg: gtk::Button,
+    tiff: gtk::Button,
+    new: gtk::Button,
+}
+
+impl Window {
+    fn run(
+        self: &Rc<Self>,
+        message: &str,
+        task: impl FnOnce(&Sender<Event>) -> Result<Step> + Send + 'static,
+    ) {
+        if self.busy.is_spinning() {
+            return;
+        }
+        let processing = matches!(message, "Processing" | "Resuming photograph");
+        let old_title = self.empty.title();
+        let old_heading = self.title.text();
+        let old_child = self.empty.child();
+        let was_photo = self.picture.is_visible();
+        let old_description = self.empty.description();
+        if processing {
+            if message == "Resuming photograph" {
+                self.title.set_label(message);
+            }
+            self.picture.set_visible(false);
+            self.empty.set_visible(true);
+            self.empty.set_child(None::<&gtk::Widget>);
+            self.empty.set_title("Processing photograph");
+            self.empty
+                .set_description(Some("Your originals stay untouched."));
+        }
+        self.cancel.set_sensitive(true);
+        self.status.set_label(message);
+        self.actions.set_sensitive(false);
+        self.busy.start();
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = task(&tx);
+            let _ = tx.send(Event::Finished(result));
+        });
+        let ui = self.clone();
+        let start = std::time::Instant::now();
+        let mut phase = message.to_owned();
+        let mut percent = String::new();
+        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            loop {
+                match rx.try_recv() {
+                    Ok(Event::Started(child)) => {
+                        ui.child.replace(Some(child));
+                        // The first stage starts after the durable project checkpoint.
+                        ui.cancel.set_visible(!processing);
+                    }
+                    Ok(Event::Stage(s)) => {
+                        if processing {
+                            ui.cancel.set_visible(true);
+                        }
+                        ui.progress.set_visible(false);
+                        if processing {
+                            ui.empty.set_title(&s);
+                        }
+                        phase = s;
+                        percent.clear();
+                    }
+                    Ok(Event::Progress(done, total)) => {
+                        ui.progress.set_visible(total > 0);
+                        if total > 0 {
+                            ui.progress
+                                .set_fraction(done.min(total) as f64 / total as f64);
+                        }
+                        percent = progress_label(done, total);
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    result => {
+                        ui.busy.stop();
+                        ui.progress.set_visible(false);
+                        ui.child.replace(None);
+                        ui.cancel.set_visible(false);
+                        ui.actions.set_sensitive(true);
+                        if processing {
+                            ui.title.set_label(&old_heading);
+                            ui.picture.set_visible(was_photo);
+                            ui.empty.set_visible(!was_photo);
+                            ui.empty.set_child(old_child.as_ref());
+                            ui.empty.set_title(&old_title);
+                            ui.empty.set_description(old_description.as_deref());
+                        }
+                        match result {
+                            Ok(Event::Finished(Err(_))) if !ui.cancel.is_sensitive() => ui
+                                .status
+                                .set_label(if processing {"Cancelled. Open Project library to resume. Your originals are unchanged."} else {"Inspection cancelled. Your originals are unchanged."}),
+                            Ok(Event::Finished(Ok(step))) => ui.display(step),
+                            Ok(Event::Finished(Err(e))) => ui.status.set_label(&e),
+                            _ => ui.status.set_label("The job stopped unexpectedly."),
+                        }
+                        return glib::ControlFlow::Break;
+                    }
+                }
+            }
+            let s = start.elapsed().as_secs();
+            ui.status
+                .set_label(&format!("{phase}{percent}  ·  {}:{:02}", s / 60, s % 60));
+            glib::ControlFlow::Continue
+        });
+    }
+
+    fn display(&self, step: Step) {
+        if let Step::Saved(file) = step {
+            self.status.set_label(&format!("Saved {}", file.display()));
+            return;
+        }
+        self.status.set_label("");
+        let finished = matches!(&step, Step::Photo(_));
+        self.new
+            .set_visible(finished || matches!(step, Step::Review(..)));
+        self.jpeg.set_visible(finished);
+        self.tiff.set_visible(finished);
+        self.folder.set_visible(finished);
+        self.empty.set_child(None::<&gtk::Widget>);
+        self.picture.set_visible(finished);
+        self.empty.set_visible(!finished);
+        self.primary.set_visible(!finished);
+        match &step {
+            Step::Check => self.primary.set_label("Check setup"),
+            Step::Setup(files, hardware) => {
+                self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+                self.empty.set_title(if files.is_empty() {
+                    "Open a Seestar folder"
+                } else {
+                    "Set up Darkroom"
+                });
+                self.empty.set_description(Some(if files.is_empty() {
+                    "Choose a Light folder with one target, filter and exposure length. Your originals stay untouched."
+                }else{"Download the background and noise models and colour data once. Existing projects can still be opened."}));
+                self.title.set_label(if files.is_empty() {
+                    "Start a photograph"
+                } else {
+                    "Processing files"
+                });
+                let note = if files.is_empty() {
+                    "Processing files are ready."
+                } else {
+                    "Download the missing models and colour profiles before opening a folder. Allow about 750 MB."
+                };
+                self.details.set_label(&format!("{note}\n\n{hardware}"));
+                self.primary.set_label(if files.is_empty() {
+                    "Choose exposures"
+                } else {
+                    "Download files"
+                });
+            }
+            Step::Review(_, scan) => {
+                let text = |k: &str| scan[k].as_str().unwrap_or_default();
+                self.title.set_label(text("target"));
+                self.empty.set_title("Ready to process");
+                let frames = samples(scan);
+                self.empty.set_child(frames.as_ref());
+                self.empty.set_description(Some(if frames.is_some() {
+                    "Sample exposures in black and white. Colour appears during processing."
+                } else {
+                    "Check the exposure count and recommended look."
+                }));
+                self.details.set_label(&format!(
+                    "{}\n{} frames × {} s\n{} flagged\n\nRecommended look · {}\n{}\n\n{}",
+                    text("camera"),
+                    scan["count"],
+                    scan["exposure"],
+                    scan["flagged"],
+                    text("look"),
+                    text("reason"),
+                    if scan["dark"].is_null() {
+                        "No matching dark found."
+                    } else if scan["darkDelta"].as_f64().unwrap_or(0.) > 5. {
+                        "The dark is more than 5 °C from the exposures."
+                    } else {
+                        "Matching dark available."
+                    }
+                ));
+                self.primary.set_label("Process photograph");
+            }
+            Step::Photo(dir) => {
+                self.title.set_label("Finished photograph");
+                self.details.set_label("Your project is saved. Choose JPEG for sharing or 16-bit TIFF for further editing.");
+                self.picture.set_filename(Some(dir.join("final.jpg")));
+            }
+            Step::Saved(_) => unreachable!(),
+        }
+        self.mode.replace(step);
+    }
+
+    fn choose(self: &Rc<Self>, project: bool) {
+        let ui = self.clone();
+        let picker = gtk::FileDialog::builder()
+            .title(if project {
+                "Open finished project"
+            } else {
+                "Choose a Seestar Light folder"
+            })
+            .build();
+        picker.select_folder(
+            Some(&self.shell),
+            None::<&gio::Cancellable>,
+            move |result| {
+                let Ok(file) = result else { return };
+                let Some(path) = file.path() else {
+                    ui.status.set_label("Choose a local folder.");
+                    return;
+                };
+                if project {
+                    match photo(path) {
+                        Ok(step) => ui.display(step),
+                        Err(e) => ui.status.set_label(&e),
+                    }
+                } else {
+                    ui.run("Inspecting exposures", move |tx| review(path, tx));
+                }
+            },
+        );
+    }
+
+    fn primary(self: &Rc<Self>) {
+        match &*self.mode.borrow() {
+            Step::Check => self.run("Checking setup", setup),
+            Step::Setup(files, _) if files.is_empty() => self.choose(false),
+            Step::Setup(files, _) => {
+                let pending = files.clone();
+                self.run("Setting up", move |tx| {
+                    for file in pending {
+                        helper(&["--setup", &file], None, tx).map_err(setup_error)?;
+                    }
+                    setup(tx)
+                });
+            }
+            Step::Review(path, scan) => {
+                let Some(pictures) = glib::user_special_dir(glib::UserDirectory::Pictures) else {
+                    self.status
+                        .set_label("Set your Pictures folder before processing.");
+                    return;
+                };
+                let source = path.clone();
+                let selection = scan.clone();
+                self.run("Processing", move |tx| {
+                    let entry =
+                        library::Entry::new(source, &selection, &pictures, &library::root())?;
+                    process(entry, false, tx)
+                });
+            }
+            _ => (),
+        }
+    }
+
+    fn library(self: &Rc<Self>) {
+        let entries = match library::list(&library::root()) {
+            Ok(entries) => entries,
+            Err(e) => {
+                self.status.set_label(&e);
+                return;
+            }
+        };
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.shell)
+            .modal(true)
+            .title("Project library")
+            .default_width(520)
+            .default_height(420)
+            .build();
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        list.set_margin_top(18);
+        list.set_margin_bottom(18);
+        list.set_margin_start(18);
+        list.set_margin_end(18);
+        if entries.is_empty() {
+            list.append(&adw::StatusPage::builder().title("No projects yet").description("Start a photograph to save it here. Use Open project for older photographs.").icon_name("folder-pictures-symbolic").build());
+        }
+        for entry in entries {
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+            let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
+            text.set_hexpand(true);
+            let title = gtk::Label::builder()
+                .label(&entry.label)
+                .xalign(0.)
+                .ellipsize(gtk::pango::EllipsizeMode::End)
+                .max_width_chars(32)
+                .build();
+            title.add_css_class("heading");
+            text.append(&title);
+            let name = entry
+                .file
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+                .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok())
+                .and_then(|dt| dt.format("%x  %H:%M").ok())
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| entry.work.display().to_string());
+            let subtitle = gtk::Label::builder().label(name).xalign(0.).build();
+            subtitle.add_css_class("dim-label");
+            text.append(&subtitle);
+            row.set_tooltip_text(Some(&entry.work.display().to_string()));
+            row.append(&text);
+            row.append(&gtk::Label::new(Some(if entry.complete {
+                "Finished"
+            } else {
+                "Interrupted"
+            })));
+            let button = gtk::Button::with_label(if entry.complete { "Open" } else { "Resume" });
+            button.set_valign(gtk::Align::Center);
+            let ui = self.clone();
+            let win = dialog.downgrade();
+            let project = entry;
+            button.connect_clicked(move |_| {
+                if let Some(dialog) = win.upgrade() {
+                    dialog.close();
+                }
+                if project.complete {
+                    match project.open() {
+                        Ok(s) => ui.display(s),
+                        Err(e) => ui.status.set_label(&e),
+                    }
+                } else {
+                    let item = project.clone();
+                    ui.run("Resuming photograph", move |tx| process(item, true, tx));
+                }
+            });
+            row.append(&button);
+            list.append(&row);
+            list.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&list)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        dialog.set_child(Some(&scroll));
+        dialog.present();
+    }
+
+    fn show_folder(self: &Rc<Self>) {
+        let Step::Photo(dir) = &*self.mode.borrow() else {
+            return;
+        };
+        let status = self.status.clone();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(dir.join("final.jpg"))))
+            .open_containing_folder(
+                Some(&self.shell),
+                None::<&gio::Cancellable>,
+                move |result| {
+                    if let Err(e) = result {
+                        status.set_label(&format!("Could not open the project folder. {e}"));
+                    }
+                },
+            );
+    }
+
+    fn save(self: &Rc<Self>, extension: &str) {
+        let Step::Photo(dir) = &*self.mode.borrow() else {
+            return;
+        };
+        let from = dir.join(format!("final.{extension}"));
+        let ui = self.clone();
+        let picker = gtk::FileDialog::builder()
+            .title("Export photograph")
+            .initial_name(format!("Darkroom.{extension}"))
+            .build();
+        picker.save(
+            Some(&self.shell),
+            None::<&gio::Cancellable>,
+            move |result| {
+                let Ok(file) = result else { return };
+                let Some(path) = file.path() else {
+                    ui.status.set_label("Choose a local file.");
+                    return;
+                };
+                ui.run("Exporting", move |_| export(&from, path));
+            },
+        );
+    }
+}
+
+fn build(app: &adw::Application, initial: Option<PathBuf>) {
+    let shell = adw::ApplicationWindow::builder()
+        .application(app)
+        .title("Darkroom · Beta 1")
+        .default_width(1040)
+        .default_height(720)
+        .build();
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let bar = adw::HeaderBar::new();
+    content.append(&bar);
+    let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    content.append(&body);
+    let canvas = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    canvas.set_hexpand(true);
+    canvas.set_vexpand(true);
+    let empty = adw::StatusPage::builder()
+        .icon_name("image-x-generic-symbolic")
+        .title("Open a Seestar folder")
+        .description("Choose one target and exposure length. Your originals stay untouched.")
+        .vexpand(true)
+        .build();
+    if let Ok(icon) =
+        gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../darkroom.png")))
+    {
+        empty.set_paintable(Some(&icon));
+    }
+    canvas.append(&empty);
+    let picture = gtk::Picture::builder().vexpand(true).visible(false).build();
+    canvas.append(&picture);
+    body.append(&canvas);
+    body.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+    let side = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    side.set_margin_start(20);
+    side.set_margin_end(20);
+    side.set_margin_top(24);
+    side.set_margin_bottom(20);
+    let scroll = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .width_request(320)
+        .child(&side)
+        .build();
+    body.append(&scroll);
+    let label = || {
+        gtk::Label::builder()
+            .wrap(true)
+            .wrap_mode(gtk::pango::WrapMode::WordChar)
+            .max_width_chars(30)
+            .xalign(0.)
+            .build()
+    };
+    let title = label();
+    title.add_css_class("title-2");
+    let details = label();
+    let status = label();
+    let busy = gtk::Spinner::new();
+    let progress = gtk::ProgressBar::new();
+    progress.set_visible(false);
+    let folder = gtk::Button::with_label("Show project folder");
+    folder.set_visible(false);
+    let actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    let primary = gtk::Button::with_label("Check setup");
+    primary.add_css_class("suggested-action");
+    let jpeg = gtk::Button::with_label("Export JPEG");
+    jpeg.add_css_class("suggested-action");
+    let tiff = gtk::Button::with_label("Export 16-bit TIFF");
+    jpeg.set_visible(false);
+    tiff.set_visible(false);
+    let new = gtk::Button::with_label("New photograph");
+    new.set_visible(false);
+    let library = gtk::Button::with_label("Project library");
+    let open = gtk::Button::with_label("Open project");
+    for b in [&primary, &jpeg, &tiff, &folder, &new, &library, &open] {
+        actions.append(b);
+    }
+    side.append(&title);
+    side.append(&details);
+    side.append(&actions);
+    let cancel = gtk::Button::with_label("Cancel");
+    cancel.set_visible(false);
+    side.append(&cancel);
+    side.append(&progress);
+    side.append(&busy);
+    side.append(&status);
+    shell.set_content(Some(&content));
+    let ui = Rc::new(Window {
+        shell,
+        actions,
+        mode: RefCell::new(Step::Check),
+        title,
+        details,
+        status,
+        busy,
+        progress,
+        folder,
+        child: RefCell::new(None),
+        cancel,
+        picture,
+        empty,
+        primary,
+        jpeg,
+        tiff,
+        new: new.clone(),
+    });
+    for (button, action) in [
+        (&ui.primary, Window::primary as fn(&Rc<Window>)),
+        (&new, |ui| ui.run("Checking setup", setup)),
+        (&library, |ui| ui.library()),
+        (&open, |ui| ui.choose(true)),
+        (&ui.folder, |ui| ui.show_folder()),
+        (&ui.jpeg, |ui| ui.save("jpg")),
+        (&ui.tiff, |ui| ui.save("tif")),
+    ] {
+        let weak = Rc::downgrade(&ui);
+        button.connect_clicked(move |_| {
+            if let Some(window) = weak.upgrade() {
+                action(&window)
+            }
+        });
+    }
+    let weak = Rc::downgrade(&ui);
+    ui.cancel.connect_clicked(move |_| {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if let Some(job) = ui.child.borrow().as_ref() {
+            if let Ok(mut child) = job.try_lock() {
+                if let Err(error) = child.kill() {
+                    ui.status.set_label(&error.to_string());
+                } else {
+                    ui.cancel.set_sensitive(false);
+                }
+            }
+        };
+    });
+    ui.shell.connect_close_request({
+        let ui = ui.clone();
+        move |_| {
+            if ui.busy.is_spinning() {
+                ui.status
+                    .set_label("Wait for this task to finish before closing.");
+                glib::Propagation::Stop
+            } else {
+                glib::Propagation::Proceed
+            }
+        }
+    });
+    ui.shell.present();
+    if let Some(dir) = initial {
+        match photo(dir) {
+            Ok(step) => ui.display(step),
+            Err(e) => ui.status.set_label(&e),
+        }
+    } else {
+        ui.run("Checking setup", setup);
+    }
+}
+
+fn main() -> glib::ExitCode {
+    let initial = std::env::args_os().nth(1).map(PathBuf::from);
+    let app = adw::Application::builder()
+        .application_id("io.github.tks98.DarkroomPreview")
+        .build();
+    app.connect_activate(move |app| {
+        if let Some(window) = app.active_window() {
+            window.present();
+        } else {
+            build(app, initial.clone());
+        }
+    });
+    app.run_with_args(&["darkroom-linux"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offline_setup_gives_a_retry_without_masking_integrity_errors() {
+        let message = setup_error(
+            "download failed for https://example.org: Dns Failed: failed to lookup address".into(),
+        );
+        assert!(message.contains("Download files again"));
+        assert!(!message.contains("https://"));
+        for failure in [
+            "SHA-256 mismatch",
+            "No space left on device",
+            "TLS certificate invalid",
+        ] {
+            assert_eq!(setup_error(failure.into()), failure);
+        }
+    }
+
+    #[test]
+    fn review_samples_never_repeat_or_exceed_the_scan() {
+        for n in 0..=4 {
+            assert_eq!(sample_indices(n).len(), n.min(3));
+        }
+        assert_eq!(sample_indices(2), vec![0, 1]);
+        assert_eq!(sample_indices(1467), vec![0, 733, 1466]);
+    }
+
+    #[test]
+    fn progress_is_per_stage() {
+        assert_eq!(
+            stage_label("stack") + &progress_label(128, 3823),
+            "Aligning and stacking · 3%"
+        );
+        assert_eq!(progress_label(1, 0), "");
+        assert_eq!(stage_label("58"), "Downloading · 58%");
+    }
+
+    #[test]
+    fn reopen_requires_both_exports_and_never_replaces_files() {
+        let root = std::env::temp_dir().join(glib::uuid_string_random().as_str());
+        std::fs::create_dir(&root).unwrap();
+        let jpg = root.join("final.jpg");
+        let tif = root.join("final.tif");
+        std::fs::write(&jpg, b"picture").unwrap();
+        assert!(photo(root.clone()).is_err());
+        std::fs::write(&tif, []).unwrap();
+        assert!(photo(root.clone()).is_err());
+        std::fs::write(&tif, b"tiff").unwrap();
+        assert!(photo(root.clone()).is_ok());
+        let file = root.join("Orion nebula – 1.jpg");
+        assert!(export(&jpg, file.clone()).is_ok());
+        assert!(export(&tif, file.clone()).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"picture");
+        std::fs::remove_dir_all(root).unwrap();
+    }
+}

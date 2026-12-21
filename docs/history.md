@@ -421,3 +421,7 @@ Windows CPU denoising now processes one tile per batch to reduce memory use. On 
 ## Desktop Beta 1
 
 [Desktop Beta 1](releases/README.md#combined-release) brings the existing Mac Build 24 and Windows Build 9 installers together. Neither binary changed. The [tutorials](../tutorials/) show the first photograph on each platform.
+
+## Linux desktop preview
+
+The [GTK preview](../linux/) uses the shared Rust workspace helper. On Ubuntu, M81 hit a 4.5 GiB job limit with eight CPU denoise tiles. A single tile completed the same saved colour image. Linux denoise records advance from version 3 to 4 because changing the batch can change rounding. The final M81 TIFF differed from the Mac reference by 0.040 levels on average on a 0–255 scale. That [comparison](releases/linux-engine-validation.md) includes all platform differences. The original Linux run produced no final TIFF for a batch-only comparison.

@@ -50,6 +50,9 @@ jobs:
         run: cargo test --locked
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Build the Linux desktop helper for manual validation
+        if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch'
+        run: cargo build --release --locked --example workspace
       - name: Package archive
         shell: bash
         env:
@@ -62,6 +65,9 @@ jobs:
           PKG="darkroom-${TAG}-${TARGET}"
           mkdir -p "dist/${PKG}"
           cp "target/release/${BIN}" "dist/${PKG}/"
+          if [ "$RUNNER_OS" = Linux ] && [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            cp target/release/examples/workspace "dist/${PKG}/"
+          fi
           # ONNX Runtime's copy-dylibs puts runtime libraries (DirectML.dll on Windows) next to
           # the binary, often as symlinks into its download cache. Copy the files themselves.
           shopt -s nullglob

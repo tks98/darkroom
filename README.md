@@ -1,14 +1,15 @@
-# Darkroom for Mac and Windows
+# Darkroom for Mac, Windows and Linux
 
 Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your computer.
 
 <p align="center">
   <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
   <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.9-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb"><img src="docs/images/button_linux_2026-12-21.svg" width="276" alt="Download Darkroom for Linux (Ubuntu DEB)"></a>
 </p>
 
 <p align="center">
-  Beta 1 · Apple silicon, macOS 14+ · Windows 11 x64<br>
+  Beta 1 · Apple silicon, macOS 14+ · Windows 11 x64 · Ubuntu 24.04 amd64<br>
   <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/desktop-beta.1">Release notes and checksums</a>
 </p>
 
@@ -32,17 +33,17 @@ The Andromeda comparison uses one night in Seestar and three in Darkroom. Both O
 
 ## Your first photograph
 
-1. **Install Darkroom Beta.** Read the [installation guide](docs/install.md) before opening the download. The Mac app is unnotarized and the Windows installer is unsigned.
-2. **Download the processing files.** Allow about 700 MB for models and camera profiles. Stay online for the first colour calibration of a new field. You can skip StarNet.
-3. **Drop in your Seestar folder.** Choose the folder containing the original `Light_*.fit` or `Light_*.fits` exposures. Its name often ends in `_sub`. Start with a single target and exposure length.
+1. **Install Darkroom Beta.** Read the [installation guide](docs/install.md) before opening the download. The Mac app is unnotarized and the Windows and Linux installers are unsigned.
+2. **Download the processing files.** Allow about 750 MB for models and camera profiles. Stay online for the first colour calibration of a new field. You can skip StarNet.
+3. **Open your Seestar folder.** Choose the folder containing the original `Light_*.fit` or `Light_*.fits` exposures. Its name often ends in `_sub`. Start with a single target and exposure length.
 4. **Review and process.** Check the frame count and try the recommended look. Darkroom stacks the exposures, corrects the background, calibrates colour and reduces noise.
 5. **Export your photograph.** Choose JPEG for sharing or 16-bit TIFF for further editing. The Library lets you reopen a finished project or resume interrupted processing.
 
-[**See the illustrated tutorials**](tutorials/) · [Mac walkthrough](tutorials/mac.md) · [Windows walkthrough](tutorials/windows.md)
+[**See the illustrated tutorials**](tutorials/) · [Mac walkthrough](tutorials/mac.md) · [Windows walkthrough](tutorials/windows.md) · [Linux walkthrough](tutorials/linux.md)
 
 ## Command line and automation
 
-The [stable CLI](https://github.com/tks98/darkroom/releases/tag/v2.0.0) runs on macOS, Windows and Linux. Both desktop apps use the same Rust engine. For the latest commands, including `mcp` and `sky`, [build from source](docs/install.md#install-from-source).
+The [stable CLI](https://github.com/tks98/darkroom/releases/tag/v2.0.0) runs on macOS, Windows and Linux. All three desktop apps use the same Rust engine. For the latest commands, including `mcp` and `sky`, [build from source](docs/install.md#install-from-source).
 
 ### Quick start
 
@@ -75,7 +76,7 @@ On an M1 Max, the whole pipeline takes about 30 seconds for two sessions of M81/
 
 ## Limitations
 
-I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and through `finish` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML) with StarNet off. Linux builds and passes the tests in CI, but I have not run the pipeline there. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
+I have run the full pipeline on macOS with Apple Silicon (Metal and CoreML), and through `finish` on Windows 11 with an NVIDIA GPU (Vulkan, with CUDA or DirectML) with StarNet off. The [Ubuntu CPU test](docs/releases/linux-engine-validation.md) also reached `finish` with StarNet off. The [Linux app](linux/) targets Ubuntu 24.04 amd64. The images above and in the gallery come from the Rust version, except M13 (see the [gallery](docs/gallery.md#m13-the-hercules-cluster)). The Rust camera checks include an S30 mosaic of the Heart Nebula and an S50 session on the Eagle Nebula. The ASI294MC Pro runs used the earlier Python version. darkroom does not support mono or LRGB data.
 
 ## Licence
 

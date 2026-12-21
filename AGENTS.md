@@ -5,8 +5,8 @@ This file is for coding agents that read `AGENTS.md`. People should start with t
 ## Choose the right interface
 
 - Use the [agent workflow](docs/agent-workflow.md) for MCP grants, snapshots and shared Mac projects. Check permissions and revisions before proposing edits. For CLI automation, see [agent setup](docs/agents.md). The stable CLI predates MCP.
-- Both desktop apps use the Rust workspace helper under `examples/workspace`. Keep image maths, scan decisions, checkpoint validation and stage reuse in Rust. The Windows helper is private to the app. Use a separate CLI build for shell commands.
-- The Mac editor supports standalone image imports, editing and versions. Windows Beta 1 focuses on Seestar folders, processing, recovery and export. Never assume the two project libraries are interchangeable.
+- The desktop apps use the Rust workspace helper under `examples/workspace`. Keep image maths, scan decisions, checkpoint validation and stage reuse in Rust. The Windows helper is private to the app. Use a separate CLI build for shell commands.
+- The Mac editor supports standalone image imports, editing and versions. Windows and Linux Beta 1 focus on Seestar folders, processing, recovery and export. Never assume project libraries across platforms are interchangeable.
 - Put shared beginner instructions in the README, illustrated walkthroughs in `tutorials/`, requirements and setup in [installation](docs/install.md), and current platform details in the corresponding app guide. Preserve dated benchmarks and release records. Stage new documentation and run `python3 docs/check_links.py` to check local links, images and heading anchors.
 
 ## Processing images
@@ -31,6 +31,7 @@ They apply to any editing tool. Where darkroom has a setting for a fix, they nam
 ## Working on the code
 
 - The SwiftUI app lives in `macos/`. Run `bash macos/test.sh` on Mac. See [Mac build instructions](macos/README.md#build-from-source) and the [release checklist](docs/releases/README.md). Desktop tags use `macos-*` and `windows-*`. The CLI release workflow owns `v*`.
+- The [Linux client](linux/) uses GTK 4 and libadwaita. Build and test its separate crate and the Rust workspace helper together. Check import, cancellation, project recovery and both exports on a Linux desktop. Protect the private XDG library index. Build the Ubuntu package with `bash linux/package-deb.sh`. Review the compiled dependency list and licences before changing `linux/notices.sha256`. Follow the [candidate checklist](docs/releases/README.md#linux-candidate-checklist). Keep CPU validation separate from Vulkan and CUDA claims.
 - The native Windows client lives in `windows/` and uses WinUI 3 and .NET 8. Follow [the build guide](windows/README.md#build-the-installer) and [Windows release checklist](docs/releases/README.md#windows-release-checklist). Test changes to the installed workflow on a Windows desktop. Use `windows/test-recovery.ps1` with a separate test project when changing recovery. Distinguish clean-machine installation checks from hardware GPU benchmarks.
 - Keep Windows recovery records in `%LOCALAPPDATA%\darkroom\library` intact. Never delete the whole cache parent to fix a model download. Never commit credentials, raw test frames, QA disks or app library records.
 - **Rust engine**: darkroom uses a single Rust crate (`Cargo.toml`, MSRV 1.86) with zero Python, Siril, or GraXpert CLI dependencies.
