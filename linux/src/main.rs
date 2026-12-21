@@ -1,4 +1,4 @@
-//! Linux desktop feasibility build. Processing stays in the workspace executable.
+//! Darkroom for Linux. Processing stays in the workspace executable.
 mod library;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -195,6 +195,40 @@ fn export(from: &Path, to: PathBuf) -> Result<Step> {
     Ok(Step::Saved(to))
 }
 
+fn sample_indices(count: usize) -> Vec<usize> {
+    match count {
+        0..=3 => (0..count).collect(),
+        _ => vec![0, count / 2, count - 1],
+    }
+}
+
+// Reuse the small monochrome JPEGs already produced during inspection.
+fn samples(scan: &Value) -> Option<gtk::Box> {
+    let previews = scan["previews"].as_array()?;
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    row.set_halign(gtk::Align::Center);
+    for i in sample_indices(previews.len()) {
+        let Some(encoded) = previews[i].as_str() else {
+            continue;
+        };
+        let bytes = glib::Bytes::from_owned(glib::base64_decode(encoded));
+        let Ok(texture) = gtk::gdk::Texture::from_bytes(&bytes) else {
+            continue;
+        };
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let image = gtk::Picture::for_paintable(&texture);
+        image.set_size_request(90, 140);
+        let caption = format!("Frame {}", i + 1);
+        image.set_alternative_text(Some(&caption));
+        column.append(&image);
+        let label = gtk::Label::new(Some(&caption));
+        label.add_css_class("caption");
+        column.append(&label);
+        row.append(&column);
+    }
+    row.first_child().map(|_| row)
+}
+
 struct Window {
     shell: adw::ApplicationWindow,
     actions: gtk::Box,
@@ -203,6 +237,8 @@ struct Window {
     details: gtk::Label,
     status: gtk::Label,
     busy: gtk::Spinner,
+    progress: gtk::ProgressBar,
+    folder: gtk::Button,
     cancel: gtk::Button,
     child: RefCell<Option<Job>>,
     picture: gtk::Picture,
@@ -224,8 +260,13 @@ impl Window {
         }
         let processing = matches!(message, "Processing" | "Resuming photograph");
         let old_title = self.empty.title();
+        let old_child = self.empty.child();
+        let was_photo = self.picture.is_visible();
         let old_description = self.empty.description();
         if processing {
+            self.picture.set_visible(false);
+            self.empty.set_visible(true);
+            self.empty.set_child(None::<&gtk::Widget>);
             self.empty.set_title("Processing photograph");
             self.empty
                 .set_description(Some("Your originals stay untouched."));
@@ -255,19 +296,32 @@ impl Window {
                         if processing {
                             ui.cancel.set_visible(true);
                         }
+                        ui.progress.set_visible(false);
+                        if processing {
+                            ui.empty.set_title(&s);
+                        }
                         phase = s;
                         percent.clear();
                     }
                     Ok(Event::Progress(done, total)) => {
+                        ui.progress.set_visible(total > 0);
+                        if total > 0 {
+                            ui.progress
+                                .set_fraction(done.min(total) as f64 / total as f64);
+                        }
                         percent = progress_label(done, total);
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     result => {
                         ui.busy.stop();
+                        ui.progress.set_visible(false);
                         ui.child.replace(None);
                         ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
                         if processing {
+                            ui.picture.set_visible(was_photo);
+                            ui.empty.set_visible(!was_photo);
+                            ui.empty.set_child(old_child.as_ref());
                             ui.empty.set_title(&old_title);
                             ui.empty.set_description(old_description.as_deref());
                         }
@@ -301,6 +355,8 @@ impl Window {
             .set_visible(finished || matches!(step, Step::Review(..)));
         self.jpeg.set_visible(finished);
         self.tiff.set_visible(finished);
+        self.folder.set_visible(finished);
+        self.empty.set_child(None::<&gtk::Widget>);
         self.picture.set_visible(finished);
         self.empty.set_visible(!finished);
         self.primary.set_visible(!finished);
@@ -308,10 +364,14 @@ impl Window {
             Step::Check => self.primary.set_label("Check setup"),
             Step::Setup(files, hardware) => {
                 self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
-                self.empty.set_title("Open a Seestar folder");
-                self.empty.set_description(Some(
-                    "Choose one target and exposure length. Your originals stay untouched.",
-                ));
+                self.empty.set_title(if files.is_empty() {
+                    "Open a Seestar folder"
+                } else {
+                    "Set up Darkroom"
+                });
+                self.empty.set_description(Some(if files.is_empty() {
+                    "Choose a Light folder with one target, filter and exposure length. Your originals stay untouched."
+                }else{"Download the background and noise models and colour data once. Existing projects can still be opened."}));
                 self.title.set_label("Start a photograph");
                 let note = if files.is_empty() {
                     "Processing files are ready."
@@ -329,8 +389,13 @@ impl Window {
                 let text = |k: &str| scan[k].as_str().unwrap_or_default();
                 self.title.set_label(text("target"));
                 self.empty.set_title("Ready to process");
-                self.empty
-                    .set_description(Some("Check the exposure count and recommended look."));
+                let frames = samples(scan);
+                self.empty.set_child(frames.as_ref());
+                self.empty.set_description(Some(if frames.is_some() {
+                    "Sample exposures in black and white. Colour appears during processing."
+                } else {
+                    "Check the exposure count and recommended look."
+                }));
                 self.details.set_label(&format!(
                     "{}\n{} frames × {} s\n{} flagged\n\nRecommended look · {}\n{}\n\n{}",
                     text("camera"),
@@ -351,8 +416,7 @@ impl Window {
             }
             Step::Photo(dir) => {
                 self.title.set_label("Finished photograph");
-                self.details
-                    .set_label(&format!("Project saved in\n{}", dir.display()));
+                self.details.set_label("Your project is saved. Choose JPEG for sharing or 16-bit TIFF for further editing.");
                 self.picture.set_filename(Some(dir.join("final.jpg")));
             }
             Step::Saved(_) => unreachable!(),
@@ -507,6 +571,23 @@ impl Window {
         dialog.present();
     }
 
+    fn show_folder(self: &Rc<Self>) {
+        let Step::Photo(dir) = &*self.mode.borrow() else {
+            return;
+        };
+        let status = self.status.clone();
+        gtk::FileLauncher::new(Some(&gio::File::for_path(dir.join("final.jpg"))))
+            .open_containing_folder(
+                Some(&self.shell),
+                None::<&gio::Cancellable>,
+                move |result| {
+                    if let Err(e) = result {
+                        status.set_label(&format!("Could not open the project folder. {e}"));
+                    }
+                },
+            );
+    }
+
     fn save(self: &Rc<Self>, extension: &str) {
         let Step::Photo(dir) = &*self.mode.borrow() else {
             return;
@@ -535,10 +616,11 @@ impl Window {
 fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let shell = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Darkroom · Linux preview")
+        .title("Darkroom · Beta 1")
         .default_width(1040)
         .default_height(720)
         .build();
+    adw::StyleManager::default().set_color_scheme(adw::ColorScheme::PreferDark);
     let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
     let bar = adw::HeaderBar::new();
     content.append(&bar);
@@ -553,6 +635,11 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         .description("Choose one target and exposure length. Your originals stay untouched.")
         .vexpand(true)
         .build();
+    if let Ok(icon) =
+        gtk::gdk::Texture::from_bytes(&glib::Bytes::from_static(include_bytes!("../darkroom.png")))
+    {
+        empty.set_paintable(Some(&icon));
+    }
     canvas.append(&empty);
     let picture = gtk::Picture::builder().vexpand(true).visible(false).build();
     canvas.append(&picture);
@@ -582,6 +669,10 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let details = label();
     let status = label();
     let busy = gtk::Spinner::new();
+    let progress = gtk::ProgressBar::new();
+    progress.set_visible(false);
+    let folder = gtk::Button::with_label("Show project folder");
+    folder.set_visible(false);
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let primary = gtk::Button::with_label("Check setup");
     primary.add_css_class("suggested-action");
@@ -594,7 +685,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     new.set_visible(false);
     let library = gtk::Button::with_label("Project library");
     let open = gtk::Button::with_label("Open project");
-    for b in [&primary, &jpeg, &tiff, &new, &library, &open] {
+    for b in [&primary, &jpeg, &tiff, &folder, &new, &library, &open] {
         actions.append(b);
     }
     side.append(&title);
@@ -603,6 +694,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let cancel = gtk::Button::with_label("Cancel");
     cancel.set_visible(false);
     side.append(&cancel);
+    side.append(&progress);
     side.append(&busy);
     side.append(&status);
     shell.set_content(Some(&content));
@@ -614,6 +706,8 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         details,
         status,
         busy,
+        progress,
+        folder,
         child: RefCell::new(None),
         cancel,
         picture,
@@ -628,6 +722,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         (&new, |ui| ui.run("Checking setup", setup)),
         (&library, |ui| ui.library()),
         (&open, |ui| ui.choose(true)),
+        (&ui.folder, |ui| ui.show_folder()),
         (&ui.jpeg, |ui| ui.save("jpg")),
         (&ui.tiff, |ui| ui.save("tif")),
     ] {
@@ -694,6 +789,15 @@ fn main() -> glib::ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn review_samples_never_repeat_or_exceed_the_scan() {
+        for n in 0..=4 {
+            assert_eq!(sample_indices(n).len(), n.min(3));
+        }
+        assert_eq!(sample_indices(2), vec![0, 1]);
+        assert_eq!(sample_indices(1467), vec![0, 733, 1466]);
+    }
 
     #[test]
     fn progress_is_per_stage() {
