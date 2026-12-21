@@ -8,15 +8,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
 use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
 
 type Result<T> = std::result::Result<T, String>;
 
+// Keep ownership of the child while it can be stopped. Never signal a saved PID.
+type Job = Arc<Mutex<std::process::Child>>;
 enum Event {
+    Started(Job),
     Progress(String),
     Finished(Result<Step>),
 }
 
 enum Step {
+    Check,
     Setup(Vec<String>),
     Review(PathBuf, Value),
     Photo(PathBuf),
@@ -45,8 +50,13 @@ fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Val
     let mut stdin = child.stdin.take().unwrap();
     let send = input.map(|v| stdin.write_all(v.to_string().as_bytes()));
     drop(stdin);
+    let output = child.stdout.take().unwrap();
+    let job = Arc::new(Mutex::new(child));
+    if args == ["--session"] {
+        let _ = tx.send(Event::Started(job.clone()));
+    }
     let mut scan = None;
-    for line in BufReader::new(child.stdout.take().unwrap())
+    for line in BufReader::new(output)
         .lines()
         .map_while(std::result::Result::ok)
     {
@@ -59,8 +69,11 @@ fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Val
             let _ = tx.send(Event::Progress(s.to_owned()));
         }
     }
-    let status = child.wait().map_err(|e| e.to_string())?;
+    let status = job.lock().unwrap().wait().map_err(|e| e.to_string())?;
     let diagnostic = reader.join().ok().flatten();
+    if status.code().is_none() && diagnostic.is_none() {
+        return Err("Processing stopped. Your original files are unchanged.".into());
+    }
     if !status.success() {
         return Err(diagnostic.unwrap_or_else(|| {
             format!("Workspace stopped ({status}). Check memory and disk space.")
@@ -111,7 +124,10 @@ fn review(source: PathBuf, tx: &Sender<Event>) -> Result<Step> {
 }
 
 fn process(source: PathBuf, scan: Value, work: PathBuf, tx: &Sender<Event>) -> Result<Step> {
-    let request = json!({"subs":source,"work":work,"digest":scan["digest"],"group":scan["group"],
+    let output = work
+        .to_str()
+        .ok_or("Choose a Pictures folder with a UTF-8 path.")?;
+    let request = json!({"subs":source,"work":output,"digest":scan["digest"],"group":scan["group"],
         "look":scan["look"],"mode":"recommended","separate":false});
     helper(&["--session"], Some(request), tx)?;
     photo(work)
@@ -119,7 +135,11 @@ fn process(source: PathBuf, scan: Value, work: PathBuf, tx: &Sender<Event>) -> R
 
 fn photo(work: PathBuf) -> Result<Step> {
     for name in ["final.jpg", "final.tif"] {
-        if !work.join(name).is_file() {
+        if !work
+            .join(name)
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() > 0)
+        {
             return Err(format!(
                 "Missing {name}. Choose a finished Darkroom project."
             ));
@@ -148,11 +168,14 @@ struct Window {
     details: gtk::Label,
     status: gtk::Label,
     busy: gtk::Spinner,
+    cancel: gtk::Button,
+    child: RefCell<Option<Job>>,
     picture: gtk::Picture,
     empty: adw::StatusPage,
     primary: gtk::Button,
     jpeg: gtk::Button,
     tiff: gtk::Button,
+    new: gtk::Button,
 }
 
 impl Window {
@@ -178,10 +201,16 @@ impl Window {
         glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
             loop {
                 match rx.try_recv() {
+                    Ok(Event::Started(child)) => {
+                        ui.child.replace(Some(child));
+                        ui.cancel.set_visible(true);
+                    }
                     Ok(Event::Progress(s)) => phase = s,
                     Err(mpsc::TryRecvError::Empty) => break,
                     result => {
                         ui.busy.stop();
+                        ui.child.replace(None);
+                        ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
                         match result {
                             Ok(Event::Finished(Ok(step))) => ui.display(step),
@@ -206,13 +235,21 @@ impl Window {
         }
         self.status.set_label("");
         let finished = matches!(&step, Step::Photo(_));
+        self.new
+            .set_visible(finished || matches!(step, Step::Review(..)));
         self.jpeg.set_visible(finished);
         self.tiff.set_visible(finished);
         self.picture.set_visible(finished);
         self.empty.set_visible(!finished);
         self.primary.set_visible(!finished);
         match &step {
+            Step::Check => self.primary.set_label("Check setup"),
             Step::Setup(files) => {
+                self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+                self.empty.set_title("Open a Seestar folder");
+                self.empty.set_description(Some(
+                    "Choose one target and exposure length. Your originals stay untouched.",
+                ));
                 self.title.set_label("Your first photograph");
                 self.details.set_label(if files.is_empty() {"Processing files are ready."} else {"Download the missing models and colour profiles before opening a folder. Allow up to 700 MB."});
                 self.primary.set_label(if files.is_empty() {
@@ -288,6 +325,7 @@ impl Window {
 
     fn primary(self: &Rc<Self>) {
         match &*self.mode.borrow() {
+            Step::Check => self.run("Checking setup", setup),
             Step::Setup(files) if files.is_empty() => self.choose(false),
             Step::Setup(files) => {
                 let pending = files.clone();
@@ -399,6 +437,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     jpeg.set_visible(false);
     tiff.set_visible(false);
     let new = gtk::Button::with_label("New photograph");
+    new.set_visible(false);
     let open = gtk::Button::with_label("Open project");
     for b in [&primary, &jpeg, &tiff, &new, &open] {
         actions.append(b);
@@ -406,22 +445,28 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     side.append(&title);
     side.append(&details);
     side.append(&actions);
+    let cancel = gtk::Button::with_label("Cancel");
+    cancel.set_visible(false);
+    side.append(&cancel);
     side.append(&busy);
     side.append(&status);
     shell.set_content(Some(&content));
     let ui = Rc::new(Window {
         shell,
         actions,
-        mode: RefCell::new(Step::Setup(vec![])),
+        mode: RefCell::new(Step::Check),
         title,
         details,
         status,
         busy,
+        child: RefCell::new(None),
+        cancel,
         picture,
         empty,
         primary,
         jpeg,
         tiff,
+        new: new.clone(),
     });
     for (button, action) in [
         (&ui.primary, Window::primary as fn(&Rc<Window>)),
@@ -437,6 +482,19 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
             }
         });
     }
+    let weak = Rc::downgrade(&ui);
+    ui.cancel.connect_clicked(move |_| {
+        let Some(ui) = weak.upgrade() else {
+            return;
+        };
+        if let Some(job) = ui.child.borrow().as_ref() {
+            if let Ok(mut child) = job.try_lock() {
+                if let Err(error) = child.kill() {
+                    ui.status.set_label(&error.to_string());
+                }
+            }
+        };
+    });
     ui.shell.connect_close_request({
         let ui = ui.clone();
         move |_| {
@@ -473,4 +531,28 @@ fn main() -> glib::ExitCode {
         }
     });
     app.run_with_args(&["darkroom-linux"])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reopen_requires_both_exports_and_never_replaces_files() {
+        let root = std::env::temp_dir().join(glib::uuid_string_random().as_str());
+        std::fs::create_dir(&root).unwrap();
+        let jpg = root.join("final.jpg");
+        let tif = root.join("final.tif");
+        std::fs::write(&jpg, b"picture").unwrap();
+        assert!(photo(root.clone()).is_err());
+        std::fs::write(&tif, []).unwrap();
+        assert!(photo(root.clone()).is_err());
+        std::fs::write(&tif, b"tiff").unwrap();
+        assert!(photo(root.clone()).is_ok());
+        let file = root.join("Orion nebula – 1.jpg");
+        assert!(export(&jpg, file.clone()).is_ok());
+        assert!(export(&tif, file.clone()).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"picture");
+        std::fs::remove_dir_all(root).unwrap();
+    }
 }
