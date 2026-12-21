@@ -149,7 +149,7 @@ fn checkpoint(work: &Path, identity: &serde_json::Value, resume: bool) -> Result
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn lock_project(work: &Path) -> Result<fs::File> {
     use std::os::fd::AsRawFd;
     let dir = fs::File::open(work)?;
@@ -313,7 +313,7 @@ pub fn execute() -> Result<()> {
         } else {
             fresh_work(&work, &subs, library.as_deref())?
         };
-        #[cfg(any(target_os = "macos", windows))]
+        #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let _lock = lock_project(&work)?;
         let mut identity = json!({"id":q.recovery_id,"digest":digest,"look":look,"separate":separate});
         let subset = if resume {
@@ -453,7 +453,7 @@ mod tests {
         assert!(checkpoint(&root, &json!({"id":"two"}), true).is_err());
         fs::write(config, "modified").unwrap();
         assert!(checkpoint(&root, &id, true).is_err());
-        #[cfg(target_os = "macos")]
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
         {
             let lock = lock_project(&root).unwrap();
             assert!(lock_project(&root).is_err());

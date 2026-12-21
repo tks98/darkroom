@@ -1803,6 +1803,13 @@ mod tests {
         assert_eq!(err.0, "denoise tile worker panicked");
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_denoise_cpu_batch_matches_automatic_session() {
+        assert_eq!(DN_CPU_BATCH, 1);
+        assert_eq!(DN_DEFAULT_BATCH, if cfg!(feature = "cuda") { 8 } else { 1 });
+    }
+
     #[test]
     fn denoise_prediction_cache_checks_input_and_settings() {
         let path = crate::paths::temp_beside(&std::env::temp_dir().join("denoise-prediction"));

@@ -1,0 +1,43 @@
+name: Linux desktop preview
+on:
+  workflow_dispatch:
+  push:
+    branches: [linux-engine-validation]
+    paths: ['linux/**', '.github/workflows/linux-preview.yml', 'src/**']
+permissions:
+  contents: read
+jobs:
+  desktop:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@feae096c835e72fd70e52051fb89a117c412dbc6
+      - name: Install native desktop headers
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libadwaita-1-dev
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            .
+            linux
+          cache-on-failure: true
+      - name: Test the Linux engine and project lock
+        run: cargo test --locked
+      - name: Build the companion
+        run: cargo build --locked --release --example workspace
+      - name: Build the desktop
+        run: |
+          cargo test --manifest-path linux/Cargo.toml --locked
+          cargo build --manifest-path linux/Cargo.toml --release --locked
+          mkdir -p dist/Darkroom
+          cp linux/target/release/darkroom-linux target/release/examples/workspace LICENSE dist/Darkroom/
+          tar -C dist -czf linux-preview.tar.gz Darkroom
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-preview
+          path: linux-preview.tar.gz
+          retention-days: 7
