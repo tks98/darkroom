@@ -95,7 +95,9 @@ fn build_session(
             .map_err(|e| StageError::new(format!("ort session builder: {e}")))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
             .map_err(|e| StageError::new(format!("ort opt level: {e}")))?;
-        if let Some((name, val)) = dim_override {
+        // Windows can still try DirectML. Linux goes straight to CPU.
+        let fallback_dim = if cfg!(target_os = "linux") { cpu_dim } else { dim_override };
+        if let Some((name, val)) = fallback_dim {
             builder = builder
                 .with_dimension_override(name, val)
                 .map_err(|e| StageError::new(format!("ort dim override: {e}")))?;
@@ -491,9 +493,15 @@ pub fn run_bge<F: FnMut(&str)>(
 // ---------------------------------------------------------------- DENOISE
 
 const DN_BATCH: usize = 8;
-// An eight-tile ONNX CPU session can commit 10 GB and page heavily on
-// Windows and exceed a small Linux VM’s RAM. A fallback must use the same batch size as its input tensors.
+// An eight-tile CPU session can commit 10 GB. Keep the session override,
+// tensor shape and cached prediction key in sync, including CPU fallback.
 const DN_CPU_BATCH: usize = if cfg!(any(windows, target_os = "linux")) { 1 } else { DN_BATCH };
+// A standard Linux build has no GPU provider for ONNX inference.
+const DN_DEFAULT_BATCH: usize = if cfg!(all(target_os = "linux", not(feature = "cuda"))) {
+    DN_CPU_BATCH
+} else {
+    DN_BATCH
+};
 const DN_WIN: usize = 256;
 const DN_STRIDE: usize = 128;
 const DN_THR: f32 = 10.0;
@@ -512,7 +520,7 @@ fn denoise_prediction_key(img: &[f32], w: usize, h: usize, stride: usize, cpu: b
     hash.update(std::env::consts::OS);
     hash.update(std::env::consts::ARCH);
     hash.update([cpu as u8, cfg!(feature = "cuda") as u8, cfg!(target_endian = "little") as u8]);
-    for value in [w, h, stride, if cpu { DN_CPU_BATCH } else { DN_BATCH }] {
+    for value in [w, h, stride, if cpu { DN_CPU_BATCH } else { DN_DEFAULT_BATCH }] {
         hash.update((value as u64).to_le_bytes());
     }
     hash.update(bytemuck::cast_slice::<f32, u8>(img));
@@ -714,7 +722,7 @@ fn predict_denoise(
 ) -> Result<(Vec<f32>, &'static str)> {
     let t_load = Instant::now();
     let (mut sess, backend) = build_session(
-        model, cpu, false, Some(("batch_size", DN_BATCH as i64)), Some(DN_CPU_BATCH),
+        model, cpu, false, Some(("batch_size", DN_DEFAULT_BATCH as i64)), Some(DN_CPU_BATCH),
     )?;
     let dn_batch = if backend == "CPU" { DN_CPU_BATCH } else { DN_BATCH };
     log(&format!(
