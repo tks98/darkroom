@@ -375,6 +375,17 @@ fn secondary_temperature_master_is_a_stack_dependency() {
         log.contains("stack: up to date, skipped"),
         "unchanged masters did not skip:\n{log}"
     );
+    // When the lights are offline we must still check the secondary dark.
+    fs::rename(&subs, root.join("offline_lights")).unwrap();
+    assert!(run_stack(&work, &options).contains("verified saved stack"));
+    let saved = fs::read(&stack).unwrap();
+    write_calibration(&cold, 0.03, 10.0);
+    let base = ["run", "--work", work.to_str().unwrap(), "--to", "stack", "--cpu"];
+    let (ok, log) = darkroom(&[&base[..], &options[..]].concat());
+    assert!(!ok && log.contains("dark_library"), "{log}");
+    assert_eq!(fs::read(&stack).unwrap(), saved);
+    write_calibration(&cold, 0.02, 10.0);
+    fs::rename(root.join("offline_lights"), &subs).unwrap();
     fs::rename(&library, root.join("disconnected")).unwrap();
     assert!(run_stack(&work, &options).contains("verified saved stack"));
     let _ = fs::remove_dir_all(&root);
@@ -684,5 +695,139 @@ fn s50_header_selects_camera_sensor_scale_and_filter() {
         assert_eq!(settings.get_f64("color", "focal"), 250.0);
         assert_eq!(settings.get_f64("color", "pixel"), 2.9);
     }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preflight_protects_bias_even_when_only_the_flat_needs_it() {
+    let root = tmp_dir("guard_bias");
+    let work = root.join("work");
+    let subs = root.join("lights");
+    let flats = root.join("flats");
+    let bias = work.join("bias.fit");
+    let dark = root.join("dark.fit");
+    write_lights(&subs, [20.; N_SUBS]);
+    fs::create_dir_all(&flats).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_calibration(&dark, 0.01, 20.);
+    write_calibration(&bias, 0.015625, 20.);
+    write_calibration(&flats.join("flat.fit"), 0.25, 20.);
+    let original = fs::read(&bias).unwrap();
+    for (stem, flags) in [("bias", &[][..]), ("trial", &["--mosaic"][..])] {
+        let supplied = if stem == "bias" { bias.clone() } else { work.join("trial_full.fit") };
+        fs::write(&supplied, &original).unwrap();
+        let args = ["stack", "--work", work.to_str().unwrap(), "--subs", subs.to_str().unwrap(),
+                    "--dark", dark.to_str().unwrap(), "--bias", supplied.to_str().unwrap(),
+                    "--flats", flats.to_str().unwrap(), "--cpu", "--out", stem];
+        let (ok, log) = darkroom(&[&args[..], flags].concat());
+        assert!(!ok && log.contains("overwrite"), "{log}");
+        assert_eq!(fs::read(supplied).unwrap(), original);
+        assert!(!work.join("logs").exists() && !work.join("masters").exists());
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preflight_offline_flat_needs_the_same_bias() {
+    let root = tmp_dir("offline_flat");
+    let work = root.join("work");
+    let subs = root.join("subs");
+    let flats = root.join("flats");
+    let bias = root.join("bias.fit");
+    write_lights(&subs, [20.; N_SUBS]);
+    fs::create_dir_all(&flats).unwrap();
+    write_calibration(&flats.join("flat.fit"), 0.25, 20.);
+    write_calibration(&bias, 0.015625, 20.);
+    let args = ["--subs", subs.to_str().unwrap(), "--no-dark", "--flats",
+                flats.to_str().unwrap(), "--bias", bias.to_str().unwrap()];
+    run_stack(&work, &args);
+    let master = work.join("masters/master_flat.fit");
+    let stack = work.join("stack.fit");
+    let record = work.join("logs/stack.params.json");
+    let before = (fs::read(&stack).unwrap(), fs::read(&record).unwrap());
+    fs::rename(&flats, root.join("unplugged")).unwrap();
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    write_calibration(&bias, 0.03125, 20.);
+    let base = ["run", "--to", "stack", "--cpu", "--work", work.to_str().unwrap()];
+    for options in [&args[..], &args[..5]] {
+        let (ok, log) = darkroom(&[&base[..], options].concat());
+        assert!(!ok && log.contains("flat") && log.contains("bias"), "{log}");
+        assert_eq!(read_fits(&master).unwrap().data[0], 0.234375);
+        assert_eq!(fs::read(&stack).unwrap(), before.0);
+        assert_eq!(fs::read(&record).unwrap(), before.1);
+    }
+    fs::rename(root.join("unplugged"), &flats).unwrap();
+    assert!(run_stack(&work, &args).contains("== stack done"));
+    assert_eq!(read_fits(&master).unwrap().data[0], 0.21875);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn preflight_offline_stack_checks_remaining_calibration() {
+    let root = tmp_dir("offline_other");
+    let work = root.join("work");
+    let subs = root.join("subs");
+    let dark = root.join("dark.fit");
+    let flat = root.join("flat.fit");
+    write_lights(&subs, [20.; N_SUBS]);
+    write_calibration(&dark, 0.01, 20.);
+    write_calibration(&flat, 0.25, 20.);
+    let args = ["--subs", subs.to_str().unwrap(), "--dark", dark.to_str().unwrap(),
+                "--flats", flat.to_str().unwrap()];
+    run_stack(&work, &args);
+    let record = work.join("logs/stack.params.json");
+    let before = fs::read(&record).unwrap();
+    // A legacy combined digest alone cannot establish which master changed.
+    let mut old: serde_json::Value = serde_json::from_slice(&before).unwrap();
+    old["params"].as_object_mut().unwrap().remove("calibration_sources");
+    fs::write(&record, old.to_string()).unwrap();
+    fs::rename(&dark, root.join("offline.fit")).unwrap();
+    let base = ["run", "--to", "stack", "--cpu", "--work", work.to_str().unwrap()];
+    assert!(!darkroom(&[&base[..], &args[..]].concat()).0);
+    fs::rename(root.join("offline.fit"), &dark).unwrap();
+    assert!(run_stack(&work, &args).contains("up to date, skipped"));
+    let upgrade: serde_json::Value = serde_json::from_slice(&fs::read(&record).unwrap()).unwrap();
+    assert_eq!(upgrade, serde_json::from_slice::<serde_json::Value>(&before).unwrap());
+    let before = fs::read(&record).unwrap();
+    fs::rename(&dark, root.join("offline.fit")).unwrap();
+    assert!(run_stack(&work, &args).contains("verified saved stack"));
+    write_calibration(&flat, 0.375, 20.);
+    let (ok, log) = darkroom(&[&base[..], &args[..]].concat());
+    assert!(!ok && log.contains("flat"), "{log}");
+    assert_eq!(fs::read(&record).unwrap(), before);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn preflight_incomplete_scan_preserves_last_stack() {
+    use std::os::unix::fs::symlink;
+    let root = tmp_dir("missing_night");
+    let work = root.join("work");
+    let subs = root.join("subs");
+    let night = subs.join("night1");
+    let other = root.join("external");
+    write_lights(&night, [20.; N_SUBS]);
+    fs::create_dir(&other).unwrap();
+    for i in 4..N_SUBS {
+        let name = format!("Light_{i:03}.fit");
+        fs::rename(night.join(&name), other.join(name)).unwrap();
+    }
+    let link = subs.join("night2");
+    symlink(&other, &link).unwrap();
+    let args = ["--subs", subs.to_str().unwrap(), "--no-dark"];
+    run_stack(&work, &args);
+    let record = work.join("logs/stack.params.json");
+    let before = fs::read(&record).unwrap();
+    let stack = work.join("stack.fit");
+    let original = fs::read(&stack).unwrap();
+    fs::rename(other, root.join("offline")).unwrap();
+    let base = ["run", "--to", "stack", "--cpu", "--work", work.to_str().unwrap()];
+    let (ok, log) = darkroom(&[&base[..], &args[..]].concat());
+    assert!(!ok && log.contains("night2") && log.contains("8 exposures"), "{log}");
+    assert_eq!(fs::read(&stack).unwrap(), original);
+    assert_eq!(fs::read(&record).unwrap(), before);
+    fs::remove_file(link).unwrap();
+    assert!(run_stack(&work, &args).contains("stacked of 4"));
     fs::remove_dir_all(root).unwrap();
 }

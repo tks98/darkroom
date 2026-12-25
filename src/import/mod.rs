@@ -320,7 +320,7 @@ pub fn execute() -> Result<()> {
         let subset = if resume {
             work.join("Exposures").exists() || !q.excluded.is_empty()
         } else {
-            q.parent.is_some() || !q.excluded.is_empty() || pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen
+            q.parent.is_some() || !q.excluded.is_empty() || pipeline::select_subs(&subs, &meta.sub_glob)?.0 != chosen
         };
         if q.mode.is_some() {
             identity["mode"] = json!(mode);
@@ -344,7 +344,7 @@ pub fn execute() -> Result<()> {
             identity["ancestors"] = json!(prior.ancestors);
             identity["added"] = json!(additions.len());
         }
-        if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen {
+        if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob)?.0 != chosen {
             return Err("The source folder changed. Start a new import.".into());
         }
         let inputs = if subset {

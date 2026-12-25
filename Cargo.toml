@@ -50,7 +50,7 @@ sha2 = { version = "0.10", features = ["asm-aarch64"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 ureq = { version = "2.12", default-features = false, features = ["native-tls"] }
-windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }
 ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "download-binaries", "copy-dylibs", "directml"] }
 
 [features]

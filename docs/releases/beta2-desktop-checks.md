@@ -28,3 +28,16 @@ On each platform the stack and background-corrected files kept their SHA-256 has
 The final Linux package was exercised from saved-project open through both exports and damage checks. Processing and cancellation ran on the earlier candidate. Linux compilation overlapped CPU processing, so do not compare elapsed times. Windows can still show the last inference provider in the footer after completion. Use the completion message and export controls to identify a finished run.
 
 Repeat online setup, the public download path, GPU checks and the full workflow on release builds before publishing. The VM checks cover one target and do not establish GPU performance.
+
+## Rust input protection after the VM runs
+
+These checks used disposable synthetic FITS files on macOS. The Windows and Linux installers above predate these fixes. Four CLI regression tests failed against the previous executable and passed after the changes.
+
+| Check | Result |
+| --- | --- |
+| Choose a stack output that would overwrite the supplied bias, including when a dark calibrates the lights | The stacker rejected the collision before writing. The tests also cover the secondary mosaic output. |
+| Change the bias while the raw flats are disconnected | Processing stopped. After reconnection, the test flat rebuilt with a value of 0.21875 instead of the stale 0.234375. |
+| Disconnect one calibration input and change another | The remaining change prevented reuse of the saved stack. |
+| Remove read permission on one of two nights | The previous executable replaced an eight-frame stack with four frames. The updated executable identified the unreadable night and preserved the stack, log and settings record byte for byte. |
+
+Valid eight-frame CPU stacks matched the previous executable byte for byte, both uncalibrated and with a dark, bias and raw flats. The release build, macOS app checks and 146 enabled Rust tests passed. The optional CPU deconvolution comparison also passed separately.

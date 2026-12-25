@@ -55,7 +55,9 @@ Each of `--dark`, `--bias` and `--flats` takes either a master file or a folder 
 
 darkroom then calibrates the lights with the master dark, or with the master bias if there is no dark. It divides them by the master flat. The dark also gives the hot and cold pixels to fix.
 
-darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat. When a raw calibration folder is offline, darkroom can reuse its saved master.
+darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat.
+
+In the Beta 2 source, a saved flat records the bias file and its checksum, or that no bias was used. With the raw flats disconnected, a changed, added or removed bias stops processing. Reconnect the raw flats to rebuild. Older flat records that identify a bias only by path need one rebuild with the originals connected.
 
 Keep your own masters separate from the generated files in `masters/`. If a generated file has changed outside darkroom or lost its record, move it aside before rebuilding. With the raw folders connected, `darkroom run --to stack --force` rebuilds the generated masters and stack.
 
@@ -107,6 +109,8 @@ To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic ne
 
 ## Several nights
 
+In the Beta 2 source, an unreadable night or a broken link to a light stops the scan. Check the folder named in the error, reconnect the drive or restore read permission, then retry. Removing a night folder entirely still counts as a change to the selection. Check the frame count before continuing.
+
 To combine nights, put their subs in one folder, or point `subs` at a folder that holds one subfolder per night. darkroom reads the subfolders when the folder itself holds no FITS files. On the same disk, hard links (`ln`) into one folder take no extra space. Keep the exposure, gain and filter the same on every night. The master dark has to match the exposure and gain. If the dark library has darks at several temperatures, darkroom calibrates each sub with the one nearest to its temperature (see [picking a master dark](configuration.md#picking-a-master-dark)). With `framing = "min"` (the default) the result is cropped to the area that every night covers.
 
 Look at each night's frames before you add them. `darkroom inspect` helps (see [checking the subs](#checking-the-subs)). A night with a bright Moon, or frames taken low in the sky or in twilight, add noise as well as signal. `[stack] keep_fwhm` and `keep_round` drop the blurriest frames of the whole set, but not frames that are merely noisy. Do not put those frames in the folder. The [gallery](gallery.md#two-nights) shows how M31 was combined from a dark night and a moonlit one.
@@ -140,7 +144,7 @@ The stack's record also holds the number of subs and a digest of their paths, si
 
 Each record also holds the version of the stage's algorithm in darkroom. When a new version of darkroom changes how a stage computes its output, that stage and the stages after it run again. The records are the files `<work>/logs/<stage>.params.json`. They also hold the darkroom version, which does not cause a rerun.
 
-`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
+`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. The Beta 2 stacker also checks the main output, mosaic copy, maps, generated masters and logs before writing. Give outputs their own names and keep the log and master directories free of links. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
 
 | Flag | Effect |
 |---|---|
@@ -150,7 +154,7 @@ Each record also holds the version of the stage's algorithm in darkroom. When a 
 
 The stages are `stack`, `bge`, `color`, `denoise`, the optional `deconv`, `stretch`, `starnet` and `finish`. [How it works](pipeline.md) describes each one.
 
-If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
+If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. The Beta 2 source checks each available calibration input independently, including temperature-matched darks. If an older stack record lacks that evidence, reconnect the original drives and run again. A verified, unchanged stack can acquire the new checks without repeating the stack. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
 
 ## Running one stage
 

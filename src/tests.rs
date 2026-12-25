@@ -508,6 +508,7 @@ fn changing_cpu_request_invalidates_stack_and_bge_once() {
     let work = tmp_dir("cpu_skip");
     let subs = work.join("subs");
     std::fs::create_dir(&subs).unwrap();
+    std::fs::write(subs.join("Light_0.fit"), b"input").unwrap();
     for name in ["stack.fit", "bge.fits", "bge_background.fits"] {
         std::fs::write(work.join(name), b"output").unwrap();
     }
@@ -857,7 +858,7 @@ fn test_list_subs_discovers_multi_night_subdirs() {
     std::fs::write(dir.join("darks/Light_dark.fit"), b"x").unwrap();
     std::fs::write(dir.join(".hidden/Light_hid.fit"), b"x").unwrap();
 
-    let found = crate::darks::list_subs(&dir, "Light_*.fit");
+    let found = crate::darks::list_subs(&dir, "Light_*.fit").unwrap();
     assert_eq!(found.len(), 2, "expected 2 night subs, got {found:?}");
     assert!(found.iter().all(|p| !p.to_string_lossy().contains("darks")));
     assert!(found.iter().all(|p| !p.to_string_lossy().contains(".hidden")));
@@ -1122,7 +1123,7 @@ fn unique_lights_check_content_before_dropping_copies() {
     std::fs::write(&last, &data).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&first, root.join("Light_4.fit")).unwrap();
-    let (files, matched) = crate::pipeline::select_subs(&root, "Light_*.fit");
+    let (files, matched) = crate::pipeline::select_subs(&root, "Light_*.fit").unwrap();
     assert!(matched);
     assert_eq!(files, vec![first, last]);
     std::fs::remove_dir_all(root).unwrap();
@@ -1133,6 +1134,7 @@ fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
     let work = tmp_dir("auto_mosaic_skip");
     let subs = work.join("subs");
     std::fs::create_dir(&subs).unwrap();
+    std::fs::write(subs.join("Light_0.fit"), b"input").unwrap();
     std::fs::write(work.join("stack.fit"), b"output").unwrap();
     let mut overrides = HashMap::from([
         (("target".into(), "subs".into()), Val::Str(subs.display().to_string())),

@@ -14,7 +14,7 @@ use crate::get_starnet::{self, GetStarnetArgs};
 use crate::inspect;
 use crate::models::{ensure_spcc_db, fetch_bge_model, fetch_deconv_model, fetch_denoise_model};
 use crate::pipeline::{
-    self, build_stack_table, forget_params, record_params, run_init, run_pipeline,
+    self, forget_params, record_params, run_init, run_pipeline,
     run_stage_bge, run_stage_color, run_stage_deconv, run_stage_denoise, run_stage_finish,
     run_stage_starnet, run_stage_stretch, stage_params, InitArgs, FINAL_BASE,
 };
@@ -607,7 +607,7 @@ fn dispatch(cmd: Cmd) -> Result<()> {
             if report_only {
                 return pipeline::preview_stack(&work, &s, report_frames);
             }
-            let table = build_stack_table(&s, Some(&work), false)?;
+            let table = pipeline::stack_for_output(&s, &work, &out, maps)?;
             let options = report.then_some(crate::stack_report::Report { only: false, frames: report_frames });
             run_single_stage(&work, "stack", &s, Some(&table), out == "stack", || {
                 pipeline::stack_with_report(&work, &table, &out, options, maps)

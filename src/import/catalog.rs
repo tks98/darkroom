@@ -252,7 +252,7 @@ fn nested_groups_and_selection_recovery() {
     fs::write(work.join("Exposures/desktop.ini"), b"metadata").unwrap();
     assert_eq!(resume(&chosen).unwrap(), list);
     assert!(resume(&paths[..2]).is_err());
-    assert_eq!(pipeline::select_subs(&list, "Light_*.fit").0, chosen);
+    assert_eq!(pipeline::select_subs(&list, "Light_*.fit").unwrap().0, chosen);
     assert!(exposures::read(&list, Some(&night)).is_err());
 
     pipeline::run_init(&pipeline::InitArgs {

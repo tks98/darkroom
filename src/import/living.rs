@@ -64,7 +64,7 @@ impl Prior {
         // Alpha 6 stored links for subsets and only a digest for ordinary imports.
         // Never infer an earlier selection from a folder that has since changed.
         if files.is_empty() {
-            files = pipeline::select_subs(&source, "Light_*.fit").0;
+            files = pipeline::select_subs(&source, "Light_*.fit")?.0;
             if m["subset"] == true {
                 files = files
                     .iter()

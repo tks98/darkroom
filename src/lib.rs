@@ -48,6 +48,8 @@ pub mod plan;
 pub mod profile;
 pub mod register;
 pub mod stack;
+mod stack_guard;
+mod stack_sources;
 mod stack_maps;
 mod stack_report;
 pub mod star_reduce;
