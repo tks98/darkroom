@@ -41,7 +41,20 @@ public sealed partial class MainWindow : Window
         Grid.SetRow(Panel, narrow ? 1 : 0);
     }
 
-    private void UpdateStatus() => Activity.Text = $"{phase}  ·  {elapsed.Elapsed:mm\\:ss}";
+    private void CanvasMessage(string title, string hint)
+    {
+        Photo.Source = null;
+        Welcome.Visibility = Visibility.Visible;
+        CanvasTitle.Text = title;
+        CanvasHint.Text = hint;
+    }
+
+    private bool processing;
+    private void UpdateStatus()
+    {
+        Activity.Text = $"{phase}  ·  {elapsed.Elapsed:mm\\:ss}";
+        if (processing) CanvasHint.Text = Activity.Text;
+    }
 
     private void Report(string line)
     {
@@ -69,7 +82,7 @@ public sealed partial class MainWindow : Window
                 {
                     "stack" => "Aligning and stacking", "bge" => "Correcting background",
                     "color" => "Calibrating colour", "denoise" => "Reducing noise",
-                    "stretch" => "Revealing detail", "finish" => "Finishing photograph",
+                    "deconv" => "Sharpening detail", "stretch" => "Revealing detail", "finish" => "Finishing photograph",
                     _ => words[1]
                 };
                 Progress.IsIndeterminate = true;
@@ -210,23 +223,32 @@ public sealed partial class MainWindow : Window
             groupIds.Clear();
         }
         Options.Visibility = Exports.Visibility = Visibility.Collapsed;
-        Photo.Source = null;
-        Welcome.Visibility = Visibility.Visible;
+        CanvasMessage("Checking exposures", Path.GetFileName(path));
         project = null;
         source = path;
         Heading.Text = Path.GetFileName(path);
         Details.Text = "";
-        scan = await Engine.Run(["--session"], new { subs = path, group }, Report, ct);
+        try { scan = await Engine.Run(["--session"], new { subs = path, group }, Report, ct); }
+        catch
+        {
+            CanvasMessage("Drop a Seestar folder here", "Choose the folder with your original Light FITS files.");
+            throw;
+        }
         if (scan.TryGetProperty("groups", out var groups))
         {
             foreach (var g in groups.EnumerateArray())
             {
                 var info = g.GetProperty("info");
                 groupIds.Add(g.GetProperty("id").GetString()!);
-                Groups.Items.Add($"{info.GetProperty("target")} · {info.GetProperty("filter")} · {info.GetProperty("seconds")}s · {g.GetProperty("count")} frames");
+                var gain = info.GetProperty("gain");
+                string value = gain.ValueKind == JsonValueKind.Null ? "unknown" : gain.ToString();
+                Groups.Items.Add($"{info.GetProperty("target")} · {info.GetProperty("filter")} · {g.GetProperty("count")} frames\n" +
+                    $"{info.GetProperty("seconds")} s · Gain {value} · {info.GetProperty("bayer")}\n" +
+                    $"{info.GetProperty("camera")} · {info.GetProperty("width")} × {info.GetProperty("height")}");
             }
             Groups.Visibility = Visibility.Visible;
             Details.Text = "Choose one set of compatible exposures.";
+            CanvasMessage("Choose an exposure group", "Select a group to check the frames and get a recommended look.");
             return;
         }
         Heading.Text = scan.GetProperty("target").GetString();
@@ -239,6 +261,7 @@ public sealed partial class MainWindow : Window
         Look.SelectedIndex = Array.IndexOf(Looks, scan.GetProperty("look").GetString());
         Advice.Text = $"Recommended · {Look.SelectedValue}\n" + scan.GetProperty("reason").GetString();
         Options.Visibility = Visibility.Visible;
+        CanvasMessage(Heading.Text ?? "Photograph", "Choose a look, then select Process photograph.");
     }
 
     private void ResetProviders()
@@ -258,15 +281,18 @@ public sealed partial class MainWindow : Window
 
     private async Task Process(Project item, bool resume, CancellationToken ct)
     {
-        if (resume)
+        await Task.Run(() =>
         {
+            if (!resume) { item.Save(); return; }
             if (Project.Find(item.Work) != item || !item.HasCheckpoint)
                 throw new IOException("This project has changed. Open it again from the library.");
             if (!Directory.Exists(item.Source))
                 throw new IOException("Reconnect the original exposure folder and try again. " + item.Source);
-        }
-        else item.Save();
+        }, ct);
         ResetProviders();
+        CanvasMessage(item.Title, phase);
+        processing = true;
+        UpdateStatus();
         if (resume)
         {
             Resume.Visibility = Visibility.Collapsed;
@@ -275,60 +301,100 @@ public sealed partial class MainWindow : Window
         try
         {
             await Engine.Run(["--session"], item.Request(resume), Report, ct);
-            if (!item.HasFinals) throw new IOException("Processing stopped before both final files were saved.");
-            OpenItem(item with { Finished = true });
+            await OpenItem(item with { Finished = true }, ct);
             Activity.Text = $"Finished in {elapsed.Elapsed:mm\\:ss}";
         }
         catch (Exception ex)
         {
-            if (!closed && item.HasCheckpoint) ShowPending(item);
-            else if (!resume && !item.HasCheckpoint) item.ForgetUnstarted();
+            processing = false;
+            if (await Task.Run(() => item.HasCheckpoint))
+            {
+                if (!closed) ShowPending(item);
+            }
+            else if (!resume)
+            {
+                if (!closed) CanvasMessage(item.Title, "Choose a look, then select Process photograph to try again.");
+                await Task.Run(item.ForgetUnstarted);
+            }
             if (ex.Message.Contains("could not fetch Gaia XP range", StringComparison.OrdinalIgnoreCase))
                 throw new IOException("Colour calibration needs more Gaia star data for this field. Check your internet connection, then choose Resume processing.", ex);
             throw;
         }
+        finally { processing = false; }
     }
 
     private void ShowPending(Project item)
     {
         pending = item;
         project = null;
-        Photo.Source = null;
-        Welcome.Visibility = Options.Visibility = Groups.Visibility = Exports.Visibility = Visibility.Collapsed;
+        CanvasMessage(item.Title, "Resume processing to check saved progress and continue.");
+        Options.Visibility = Groups.Visibility = Exports.Visibility = Visibility.Collapsed;
         Resume.Visibility = Visibility.Visible;
         Heading.Text = item.Title;
         Details.Text = $"Processing interrupted · {item.Look}\nResume to check your originals and reuse completed stages.\n{item.Source}";
     }
 
-    private void OpenItem(Project item)
+    private readonly HashSet<string> failedChecks = new(StringComparer.OrdinalIgnoreCase);
+
+    private async Task ValidateFinals(string work, CancellationToken ct)
+    {
+        phase = "Checking JPEG and TIFF";
+        Progress.IsIndeterminate = true;
+        Progress.Visibility = Visibility.Visible;
+        UpdateStatus();
+        try
+        {
+            var result = await Engine.Run(["--validate-finals"], new { work }, Report, ct);
+            if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("valid", out var valid)
+                || valid.ValueKind != JsonValueKind.True)
+                throw new IOException("The processing engine did not confirm both files.");
+            failedChecks.Remove(work);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            failedChecks.Add(work);
+            if (string.Equals(project, work, StringComparison.OrdinalIgnoreCase))
+            {
+                project = null;
+                Exports.Visibility = Visibility.Collapsed;
+                CanvasMessage("Project files unavailable", "Restore both files and reopen the project.");
+            }
+            throw new IOException("Could not verify final.jpg and final.tif. " + ex.Message, ex);
+        }
+    }
+
+    private async Task OpenItem(Project item, CancellationToken ct)
     {
         if (!item.Finished)
         {
-            if (!item.HasCheckpoint)
+            if (!await Task.Run(() => item.HasCheckpoint, ct))
                 throw new IOException("No saved checkpoint. Reconnect the project drive or open the original folder to start again.");
             ShowPending(item);
             return;
         }
+        await ValidateFinals(item.Work, ct);
+        await Task.Run(item.Save, ct);
+        ct.ThrowIfCancellationRequested();
         Display(item.Work);
         pending = null;
         Resume.Visibility = Visibility.Collapsed;
         Heading.Text = item.Title;
         Details.Text = Path.GetFileName(item.Work);
-        item.Save();
     }
 
     private async void OpenProject(object sender, RoutedEventArgs e) =>
-        await Job("Choose a project", async _ =>
+        await Job("Choose a project", async ct =>
         {
             if (await Folder() is string path)
             {
-                OpenItem(Project.Find(path) ?? new Project(path, Path.GetFileName(path)));
+                var saved = await Task.Run(() => Project.Find(path), ct);
+                await OpenItem(saved ?? new Project(path, Path.GetFileName(path)), ct);
                 ResetProviders();
             }
         }, false);
 
     private async void ShowLibrary(object sender, RoutedEventArgs e) =>
-        await Job("Loading projects", async _ =>
+        await Job("Loading projects", async ct =>
         {
             var entries = await Task.Run(Project.List);
             if (closed) return;
@@ -350,30 +416,36 @@ public sealed partial class MainWindow : Window
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12,
                     Padding = new Thickness(0, 6, 0, 6), Tag = item };
                 var thumbnail = new Image { Width = 68, Height = 68 };
-                if (item.Finished)
-                    thumbnail.Source = new BitmapImage { DecodePixelWidth = 136,
-                        UriSource = new Uri(Path.Combine(item.Work, "final.jpg")) };
+                // Listing is cheap. Verify both files only when the user opens a project.
+                string status = !item.Finished ? "Interrupted" : failedChecks.Contains(item.Work)
+                    ? "Check failed · open to retry" : "Open to verify";
+                if (item.Finished && Uri.TryCreate(Path.Combine(item.Work, "final.jpg"), UriKind.Absolute, out var uri)
+                    && uri.IsFile)
+                    thumbnail.Source = new BitmapImage { DecodePixelWidth = 136, UriSource = uri };
                 row.Children.Add(thumbnail);
                 var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 275 };
                 info.Children.Add(new TextBlock { Text = item.Title, FontSize = 17, TextTrimming = TextTrimming.CharacterEllipsis });
-                info.Children.Add(new TextBlock { Text = item.Finished ? "Finished" : "Interrupted" });
+                info.Children.Add(new TextBlock { Text = status });
                 info.Children.Add(new TextBlock { Text = Path.GetFileName(item.Work), FontSize = 12,
                     TextTrimming = TextTrimming.CharacterEllipsis });
                 row.Children.Add(info);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row,
-                    item.Title + (item.Finished ? ", finished" : ", interrupted"));
+                    item.Title + ", " + status);
                 list.Items.Add(row);
             }
             list.ItemClick += (_, args) => { chosen = (Project)((StackPanel)args.ClickedItem).Tag; dialog.Hide(); };
             await dialog.ShowAsync();
-            if (chosen != null) { OpenItem(chosen); ResetProviders(); }
+            if (chosen != null)
+            {
+                timer.Start();
+                await OpenItem(chosen, ct);
+                ResetProviders();
+            }
         }, false);
 
     private void Display(string path)
     {
         string jpeg = Path.Combine(path, "final.jpg");
-        if (!File.Exists(jpeg) || !File.Exists(Path.Combine(path, "final.tif")))
-            throw new IOException("Choose a completed Darkroom project containing final.jpg and final.tif.");
         project = path;
         Photo.Source = new BitmapImage(new Uri(jpeg));
         Welcome.Visibility = Options.Visibility = Groups.Visibility = Visibility.Collapsed;
@@ -386,14 +458,33 @@ public sealed partial class MainWindow : Window
     private async void Export(object sender, RoutedEventArgs e) =>
         await Job("Choose an export folder", async ct =>
         {
-            var dest = await Folder();
-            if (dest == null) return;
+            // Keep export history separate from the folder of original exposures.
+            var picker = new Windows.Storage.Pickers.FolderPicker
+            {
+                SettingsIdentifier = "DarkroomExport",
+                SuggestedStartLocation = Windows.Storage.Pickers.PickerLocationId.PicturesLibrary,
+                CommitButtonText = "Export here"
+            };
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(this));
+            var folder = await picker.PickSingleFolderAsync();
+            if (folder == null) return;
+            string dest = folder.Path;
+            if (string.IsNullOrEmpty(dest)) throw new IOException("Choose a local or connected export folder.");
             string ext = (string)((Button)sender).Tag;
+            string work = project!;
             var target = Path.Combine(dest, $"Darkroom-{DateTime.Now:yyyyMMdd-HHmmss}.{ext}");
-            await using var input = File.OpenRead(Path.Combine(project!, "final." + ext));
-            await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-            try { await input.CopyToAsync(output, ct); await output.FlushAsync(ct); }
-            catch { await output.DisposeAsync(); File.Delete(target); throw; }
+            // Keep a read handle through validation and copying so the source cannot be replaced.
+            await using var input = await Task.Run(() => File.OpenRead(Path.Combine(work, "final." + ext)), ct);
+            await ValidateFinals(work, ct);
+            phase = "Saving photograph";
+            UpdateStatus();
+            await Task.Run(async () =>
+            {
+                await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                try { await input.CopyToAsync(output, ct); await output.FlushAsync(ct); }
+                catch { await output.DisposeAsync(); File.Delete(target); throw; }
+            }, ct);
             Activity.Text = "Saved " + target;
         }, false);
 

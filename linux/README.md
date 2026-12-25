@@ -4,6 +4,12 @@ Linux Beta 1 targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, l
 
 ![Finished Orion photograph and export controls in Linux Beta 1](../docs/images/linux_orion_final_beta1_2026-12-21.png)
 
+## Beta 2 source candidate
+
+The published download above is Beta 1. Build the Beta 2 client and workspace helper together. If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
+
+**Saved** in the project library means a processing run completed. Darkroom checks both output files when you open the project and again before export. See [final-file checks](../docs/pipeline.md#final-file-checks).
+
 ## Build from source
 
 Start in the repository root with rustup installed. The engine and the desktop have separate lockfiles so CLI builds need no GTK development packages.

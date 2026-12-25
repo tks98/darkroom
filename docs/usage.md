@@ -186,18 +186,18 @@ To compare versions of the look before you choose, see [comparing variants](tuni
 
 ## Sharing results
 
-FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Logs and `darkroom.toml` hold your local paths. Before you share or publish anything, obey these rules:
+FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Logs, `darkroom.toml`, recovery records and the Windows project’s `Exposures` list can reveal local paths. Keep the project folder private. Before you share or publish anything, obey these rules:
 
 - Share JPG or PNG files rebuilt from the pixels, with no EXIF, XMP or ICC metadata.
 - Do not put FITS files, TIFF files, logs or `darkroom.toml` in public places or in a repository.
 
 ## What has not been tested
 
-I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. The [Windows 11 GPU comparison](releases/windows-gpu-benchmark.md) ran M31, M42 and M81 through export with CUDA and DirectML on an RTX 3080 Ti. The [earlier tests](benchmarks.md) stopped at stretch. On Linux darkroom builds and passes the tests in CI, but I have not run the pipeline.
+I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. The [Windows 11 GPU comparison](releases/windows-gpu-benchmark.md) ran M31, M42 and M81 through export with CUDA and DirectML on an RTX 3080 Ti. The [earlier tests](benchmarks.md) stopped at stretch. The [Ubuntu validation](releases/linux-engine-validation.md) covers processing through export on the CPU and records the separate desktop checks.
 
 Not run with the Rust version yet:
 
-- StarNet on Windows and a full Linux pipeline.
+- StarNet on Windows or Linux.
 - M13 from raw subs (the subs are gone; the gallery image starts from the Python version's background-extracted stack).
 - The two original S30 mosaics from the Python runs and two ZWO ASI294MC Pro targets with raw darks, bias frames and flats.
 - Frame-selection percentages other than 90.

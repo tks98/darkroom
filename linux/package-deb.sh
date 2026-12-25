@@ -30,7 +30,7 @@ Categories=Graphics;Photography;
 DESKTOP
 cat >"$pkg/DEBIAN/control" <<CONTROL
 Package: darkroom-preview
-Version: 0.1.0~beta1+${GITHUB_RUN_NUMBER:-0}
+Version: 0.1.0~beta2+${GITHUB_RUN_NUMBER:-0}
 Architecture: amd64
 Maintainer: Darkroom contributors <noreply@github.com>
 Depends: libadwaita-1-0 (>= 1.4), libgtk-4-1 (>= 4.10), libc6 (>= 2.39), libssl3t64, libstdc++6, libgcc-s1, ca-certificates

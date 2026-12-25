@@ -29,6 +29,7 @@ mod deconv_model;
 pub mod doctor;
 pub mod error;
 pub mod framestore;
+pub mod finals;
 pub mod finish;
 pub mod fits;
 pub mod gaia_xp;

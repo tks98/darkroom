@@ -478,7 +478,7 @@ fn run_single_stage<F: FnOnce() -> Result<()>>(
 ) -> Result<()> {
     let params = stage_params(stage, s, table);
     if record {
-        forget_params(work, stage);
+        forget_params(work, stage)?;
     }
     println!("== {stage}");
     let t0 = Instant::now();

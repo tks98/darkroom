@@ -1,5 +1,5 @@
 //! Private index. Only the workspace helper validates and resumes checkpoints.
-use super::{glib, json, photo, Path, PathBuf, Result, Value};
+use super::{glib, json, Path, PathBuf, Result, Value};
 use std::{
     fs,
     io::Write,
@@ -20,11 +20,17 @@ pub struct Entry {
 }
 
 impl Entry {
-    pub fn new(source: PathBuf, scan: &Value, pictures: &Path, index: &Path) -> Result<Self> {
+    pub fn new(
+        source: PathBuf,
+        scan: &Value,
+        skip_dark: bool,
+        pictures: &Path,
+        index: &Path,
+    ) -> Result<Self> {
         let id = glib::uuid_string_random().to_string();
         let work = pictures.join("Darkroom").join(format!("Session-{id}"));
         let request = json!({"recovery_id":id,"subs":source,"digest":scan["digest"],"group":scan["group"],
-            "look":scan["look"],"mode":"recommended","separate":false,"work":work});
+            "skip_dark":skip_dark,"look":scan["look"],"mode":"recommended","separate":false,"work":work});
         let label = format!(
             "{} · {} frames",
             scan["target"].as_str().unwrap_or("Photograph"),
@@ -116,11 +122,11 @@ impl Entry {
         Ok(r)
     }
 
-    pub fn open(&self) -> Result<super::Step> {
+    pub fn finished_work(&self) -> Result<PathBuf> {
         if !self.complete || self.work.is_symlink() {
             return Err("Choose the original finished project.".into());
         }
-        photo(self.work.clone())
+        Ok(self.work.clone())
     }
 }
 
@@ -149,6 +155,7 @@ mod tests {
         let e = Entry::new(
             source.clone(),
             &json!({"target":"M 42","count":12,"digest":"fixed","look":"nebula"}),
+            true,
             &dir,
             &index,
         )
@@ -170,15 +177,13 @@ mod tests {
         fs::create_dir(&source).unwrap();
         let r = restored.resume_request().unwrap();
         assert_eq!(r["resume"], true);
+        assert_eq!(r["skip_dark"], true);
         assert_eq!(r["recovery_id"], e.request["recovery_id"]);
         assert_eq!(r["digest"], "fixed");
-        for name in ["final.jpg", "final.tif"] {
-            fs::write(e.work.join(name), "partial").unwrap();
-        }
-        assert!(restored.open().is_err());
+        assert!(restored.finished_work().is_err());
         e.save(true).unwrap();
         let done = list(&index).unwrap().remove(0);
-        assert!(done.open().is_ok());
+        assert_eq!(done.finished_work().unwrap(), e.work);
         assert!(done.resume_request().is_err());
         fs::remove_dir_all(dir).unwrap();
     }

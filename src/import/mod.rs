@@ -2,6 +2,7 @@ use crate::{config::{self, Val}, darks, fits, inspect, paths, pipeline, starnet}
 use serde::Deserialize;
 #[path = "catalog.rs"]
 mod catalog;
+pub(crate) mod exposures;
 mod single;
 #[path = "living.rs"]
 mod living;
@@ -332,9 +333,9 @@ pub fn execute() -> Result<()> {
         let legacy = resume && fs::read(work.join(".darkroom-import.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|saved| saved["import"]["files"].is_null());
+        let mut roots = prior.roots;
+        if !roots.contains(&subs) { roots.push(subs.clone()); }
         if !legacy {
-            let mut roots = prior.roots;
-            if !roots.contains(&subs) { roots.push(subs.clone()); }
             let mut excluded = prior.excluded;
             excluded.extend(q.excluded.iter().map(|&i| files[i].clone()));
             identity["files"] = json!(chosen);
@@ -346,7 +347,19 @@ pub fn execute() -> Result<()> {
         if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen {
             return Err("The source folder changed. Start a new import.".into());
         }
-        let inputs = if subset { catalog::links(&work, &chosen, resume)? } else { subs };
+        let inputs = if subset {
+            #[cfg(windows)]
+            let use_list = !resume || !work.join("Exposures").join("Light_00000000.fit").is_symlink();
+            #[cfg(windows)]
+            let path = if use_list {
+                exposures::prepare(&work, &roots, &chosen, resume)?
+            } else {
+                catalog::links(&work, &chosen, true)?
+            };
+            #[cfg(not(windows))]
+            let path = catalog::links(&work, &chosen, resume)?;
+            path
+        } else { subs };
         if !resume {
             let mut settings = recipe(&look, object, filter, separate);
             if let Some((width,round)) = cuts {
@@ -354,7 +367,7 @@ pub fn execute() -> Result<()> {
                 settings.insert(("stack".into(),"keep_round".into()),Val::Float(round));
             }
             pipeline::run_init_with_recipe(&pipeline::InitArgs {
-                work: work.clone(), subs:inputs, no_dark: dark.is_none(), dark, dark_library: None,
+                work: work.clone(), subs:inputs.clone(), no_dark: dark.is_none(), dark, dark_library: None,
                 bias: None, flats: None, camera: Some(camera), look, name: None, force: false,
             }, settings)?;
         }
@@ -362,6 +375,9 @@ pub fn execute() -> Result<()> {
             checkpoint(&work, &identity, resume)?;
         }
         let resolved = config::resolve(&work, None, &HashMap::new(), true)?;
+        if resume && subset && resolved.get_str("target", "subs").map(Path::new) != Some(inputs.as_path()) {
+            return Err("The project exposure source changed. Start a new import.".into());
+        }
         pipeline::set_progress_observer(|unit, done, total| {
             println!("@progress {unit} {done} {total}");
         });

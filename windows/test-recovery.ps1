@@ -9,10 +9,10 @@ $Engine = (Resolve-Path -LiteralPath $Engine).Path
 $Subs = (Resolve-Path -LiteralPath $Subs).Path
 $id = [guid]::NewGuid().ToString("N")
 $work = Join-Path $env:TEMP "Darkroom recovery $id"
-function Invoke-Session($request, [switch]$Reject) {
+function Invoke-Session($request, [switch]$Reject, [switch]$Validate) {
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $Engine
-    $start.Arguments = "--session"
+    $start.Arguments = if ($Validate) { "--validate-finals" } else { "--session" }
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
@@ -25,8 +25,8 @@ function Invoke-Session($request, [switch]$Reject) {
         $output = $proc.StandardOutput.ReadToEnd()
         $proc.WaitForExit()
         if ($Reject) {
-            if (!$proc.ExitCode -or $errors.Result -notmatch 'changed|lock this project') {
-                throw "Unexpected result for unsafe resume. $($errors.Result)"
+            if (!$proc.ExitCode -or (!$Validate -and $errors.Result -notmatch 'changed|lock this project')) {
+                throw "Unexpected result for $($start.Arguments). $($errors.Result)"
             }
         } elseif ($proc.ExitCode) { throw $errors.Result }
         return $output
@@ -54,3 +54,18 @@ $null = Invoke-Session $request
 if ((Get-Item "$work\stack.fit").LastWriteTimeUtc -ne $stack) { throw 'Stack was rebuilt' }
 if ((Get-FileHash "$work\final.tif").Hash -ne $hash) { throw 'Recovered TIFF differs' }
 Write-Output 'Passed wrong ID, concurrent use, stack reuse and byte-identical TIFF recovery.'
+# Keep the valid project untouched and truncate only a disposable copy.
+$valid = Invoke-Session @{work=$work} -Validate
+if (!($valid -match '(?m)^@scan (.+)$') -or ($Matches[1] | ConvertFrom-Json).valid -ne $true) {
+    throw 'Completed project did not pass final file validation.'
+}
+$damaged = New-Item -ItemType Directory -Path "$work\damaged"
+Copy-Item -LiteralPath "$work\final.jpg" -Destination $damaged.FullName
+$source = [IO.File]::OpenRead("$work\final.tif")
+try {
+    $header = New-Object byte[] 128
+    if ($source.Read($header, 0, $header.Length) -ne 128) { throw 'Missing TIFF header' }
+    [IO.File]::WriteAllBytes((Join-Path $damaged.FullName "final.tif"), $header)
+} finally { $source.Dispose() }
+$null = Invoke-Session @{work=$damaged.FullName} -Validate -Reject
+Write-Output 'Rejected a truncated TIFF alongside a valid JPEG.'

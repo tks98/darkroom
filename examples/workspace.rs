@@ -50,6 +50,14 @@ fn workspace() -> Result<(), Box<dyn std::error::Error>> {
     if work == std::path::Path::new("--setup") {
         return setup::execute(args.next().and_then(|s| s.into_string().ok()).as_deref());
     }
+    if work == std::path::Path::new("--validate-finals") {
+        #[derive(serde::Deserialize)]
+        struct Project { work: PathBuf }
+        let request: Project = serde_json::from_reader(std::io::stdin().lock())?;
+        darkroom::finals::validate(&request.work)?;
+        println!("@scan {}", serde_json::json!({"valid":true}));
+        return Ok(());
+    }
     if work == std::path::Path::new("--session") {
         // Isolate optional child processes (StarNet) for whole-job cancellation.
         #[cfg(target_os = "macos")]

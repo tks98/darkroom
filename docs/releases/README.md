@@ -8,6 +8,8 @@ For a combined release, verify each installer against its platform checksum, com
 
 ## Platform builds
 
+[Local Beta 2 desktop checks](beta2-desktop-checks.md) cover recovery, selection, export integrity and uninstall on Windows and Ubuntu.
+
 [Windows Beta 1, Build 9](windows-0.1.0-beta.1-build.9.md) · [Windows build and test instructions](../../windows/README.md)
 
 ## Linux candidate checklist
