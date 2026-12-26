@@ -65,7 +65,6 @@ extension Library {
         guard let item = current else { return }
         closeLooks()
         before = nil
-        display()
         showingLooks = true
         projects.looks = true
         persistProjects()
@@ -109,11 +108,11 @@ extension Library {
         if full == item.initial { cropImage = item.image; return }
         busy = true
         previewQueue.async {
-            let result = Result { try Engine.render(item.id, edits:full) }
+            let result = Result { try PreviewFrame(Engine.render(item.id, edits:full)) }
             DispatchQueue.main.async {
                 self.busy = false
                 guard self.current?.id == item.id else { return }
-                do { self.cropImage = pixelImage(try result.get()) }
+                do { self.cropImage = try result.get().image }
                 catch { self.error = error.localizedDescription }
             }
         }

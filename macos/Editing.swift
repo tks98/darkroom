@@ -268,6 +268,13 @@ extension Library {
         catch { self.error = "Could not save edit history. " + error.localizedDescription }
     }
 
+    // Slider events still coalesce while dragging. On release, submit the
+    // pending frame now, leaving an already running final render alone.
+    func endSliderGesture() {
+        finishGesture()
+        if pending != nil { render() }
+    }
+
     func finishGesture() {
         dragging = false
         guard let item = current, item.values != item.history.values else { return }
@@ -297,13 +304,11 @@ extension Library {
         before = nil
         if item.values == item.initial {
             stopPreview()
-            current?.preview = nil
+            current?.frame = nil
             current?.rendered = nil
             updateThumbnail()
-            display()
         } else if item.values == item.rendered {
             stopPreview()
-            display()
         } else {
             schedulePreview()
             let base = item.rendered ?? item.initial
@@ -355,7 +360,11 @@ extension Library {
         let work = item.id, settings = item.values
         previewQueue.async {
             guard !handle.cancelled else { return }
-            let result = Result { try Engine.render(work, edits:settings, handle:handle) }
+            let result = Result {
+                let pixels = try Engine.render(work, edits:settings, handle:handle)
+                guard !handle.cancelled else { throw CancellationError() }
+                return try PreviewFrame(pixels)
+            }
             DispatchQueue.main.async {
                 guard self.previewHandle === handle, self.current?.id == work,
                       self.current?.values == settings else { return }
@@ -363,11 +372,10 @@ extension Library {
                 self.previewHandle = nil
                 self.previewing = false
                 do {
-                    let pixels = try result.get()
-                    self.current?.preview = pixels
+                    let frame = try result.get()
+                    self.current?.frame = frame
                     self.current?.rendered = settings
                     self.updateThumbnail()
-                    self.display()
                 } catch { self.error = error.localizedDescription }
             }
         }

@@ -239,7 +239,6 @@ extension Library {
         stopPreview()
         closeLooks()
         current = nil
-        shown = nil
         before = nil
         projects.active = nil
         projects.looks = false
@@ -262,7 +261,6 @@ extension Library {
         current = item
         if let notice = item.history.notice { error = notice }
         before = nil
-        display()
         unavailable.remove(item.id)
         projects.visit(item)
         persistProjects()

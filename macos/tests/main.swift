@@ -83,7 +83,9 @@ for i in 1...11 {
     values["sat"] = Double(i) / 10
     library.edit(values)
 }
-library.finishGesture()
+precondition(library.pending != nil)
+library.endSliderGesture()
+precondition(library.pending == nil && library.previewHandle != nil)
 precondition(library.current!.history.index == 1)
 values["sat"] = 1.95
 library.edit(values)
@@ -93,6 +95,21 @@ wait { !library.previewing }
 precondition(library.draft == nil)
 let direct = try Engine.render(work, edits:values)
 precondition(library.current?.preview == direct)
+// Display the 16-bit helper TIFF without changing its channel order, pixel
+// dimensions or exported bytes. Compare histogram samples to the AppKit path.
+let oldDisplay = pixelImage(direct)!
+let firstDisplay = library.shown!
+precondition(oldDisplay.size == firstDisplay.size)
+let cgBefore = oldDisplay.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+let cgAfter = firstDisplay.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+precondition(cgBefore.bitsPerComponent == 16 && cgAfter.bitsPerComponent == 16)
+let channels = Histogram.bins(cgAfter)
+precondition(channels.count == 3 && channels.allSatisfy { $0.count == 128 && $0.reduce(0,+) == 256*256 })
+precondition(channels == Histogram.bins(cgBefore))
+library.refresh()
+precondition(library.shown === firstDisplay && !library.previewing)
+precondition((try? PreviewFrame(Data())) == nil)
+print("Prepared preview and histogram checks passed")
 library.step(-1)
 library.step(-1)
 precondition(library.current!.values == session.initial && library.current!.preview == nil)
@@ -571,7 +588,6 @@ camera.magnify(100,at:.zero,image:photoSize,viewport:viewport,scale:2)
 precondition(camera.zoom == 8)
 let versions = Library()
 versions.current = try fixtureSession(cropped)
-versions.display()
 versions.refresh()
 wait { versions.canFrame }
 precondition(versions.saveVersion("  Portrait  "))
@@ -645,10 +661,13 @@ testLibrary.current = try fixtureSession(session)
 let proposed = session.initial.merging(["hdr":0.3]) { _, new in new }
 let provisional = try Engine.render(work, edits:proposed)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
-testLibrary.acceptPreview(provisional,settings:proposed,source:session)
+let prepared = try PreviewFrame(provisional)
+testLibrary.acceptPreview(prepared,settings:proposed,source:session)
+precondition(testLibrary.shown === prepared.image)
 precondition(testLibrary.current?.preview == provisional && !testLibrary.previewing)
 precondition(testLibrary.current?.history.index == 1)
-testLibrary.acceptPreview(original,settings:gentle,source:session)
+testLibrary.acceptPreview(try PreviewFrame(original),settings:gentle,source:session)
+precondition(testLibrary.shown === prepared.image)
 precondition(testLibrary.current?.preview == provisional && testLibrary.current?.values == proposed)
 testLibrary.step(-1)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
@@ -713,7 +732,6 @@ print("Revision navigation and source protection passed")
 // A scoped edit can travel through the CLI without disclosing the project path.
 let agentLibrary = Library()
 agentLibrary.current = try fixtureSession(cropped)
-agentLibrary.display()
 agentLibrary.refresh()
 wait { agentLibrary.canExport }
 let snap = try AgentSnapshot(cropped)

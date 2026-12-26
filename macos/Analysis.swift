@@ -62,10 +62,10 @@ struct Analysis: Decodable {
 }
 
 extension Library {
-    func acceptPreview(_ pixels: Data, settings: Settings, source: Session) {
+    func acceptPreview(_ frame: PreviewFrame, settings: Settings, source: Session) {
         guard canFrame, current?.id == source.id, current?.values == source.values,
               settings != source.values else { return }
-        current?.preview = pixels
+        current?.frame = frame
         current?.rendered = settings
         edit(settings)
         updateThumbnail()
@@ -79,8 +79,8 @@ struct AnalysisSheet: View {
     @State private var report: Analysis?
     @State private var operation: OperationHandle?
     @State private var proposal: Settings = [:]
-    @State private var result: Data?
-    @State private var image: NSImage?
+    @State private var result: PreviewFrame?
+    private var image: NSImage? { result?.image }
     @State private var failure: String?
     @State private var split = 0.5
     @State private var comparison = 0
@@ -326,7 +326,6 @@ struct AnalysisSheet: View {
     private func preview(_ choice: Suggestion) {
         operation?.cancel()
         result = nil
-        image = nil
         failure = nil
         selected = choice
         measured = nil
@@ -339,19 +338,20 @@ struct AnalysisSheet: View {
             let response = Result {
                 let data = try Engine.render(work,edits:settings,handle:handle)
                 guard !handle.cancelled else { throw CancellationError() }
-                return (data,try Engine.analyze(data,handle:handle))
+                let metrics = try Engine.analyze(data,handle:handle)
+                guard !handle.cancelled else { throw CancellationError() }
+                return (try PreviewFrame(data),metrics)
             }
             DispatchQueue.main.async {
                 guard !handle.cancelled else { return }
                 operation = nil
                 do {
-                    let (data,metrics) = try response.get()
-                    guard let frame = pixelImage(data), frame.size == base.size else {
+                    let (frame,metrics) = try response.get()
+                    guard frame.image.size == base.size else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                     measured = metrics
-                    image = frame
-                    result = data
+                    result = frame
                 } catch { failure = "Couldn’t preview this change. " + error.localizedDescription }
             }
         }
