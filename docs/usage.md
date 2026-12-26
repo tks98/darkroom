@@ -93,7 +93,7 @@ The Seestar's mosaic mode moves the mount between frames. It takes a couple of f
 
 1. calibrates the frames as usual.
 2. fetches the Gaia star spectra for the whole field into darkroom's local catalogue, if they are not there yet. It needs the network only for this.
-3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration.
+3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration. In the Beta 2 source, check `logs/stack.log` for rejected exposures and the reason for each rejection. If too few frames register, check the pointing, focal length and pixel size before trying again.
 4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap.
 5. finds a wide rectangle with data throughout, turning the image if that saves enough sky. By default, `mosaic_crop = "auto"` then trims edges covered by very few exposures. It keeps at least 70% of that rectangle, moves the plate solution with the crop and saves the original canvas as `stack_full.fit` when it crops.
 
@@ -130,7 +130,7 @@ To see exactly which subs survive registration and the quality cuts, run `darkro
 
 ## Re-running
 
-**Upgrading from stack algorithm 3 or earlier** requires one restack. Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+**In the Beta 2 source, stack algorithm 6 requires one restack for projects processed with version 5 or earlier.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
 
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 

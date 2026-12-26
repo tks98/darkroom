@@ -1154,9 +1154,13 @@ fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
     record_params(&work, "stack", &wide).unwrap();
     let path = work.join("logs/stack.params.json");
     let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    record["algorithm"] = 4.into();
-    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
     assert!(up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
+    for version in [4, 5] {
+        record["algorithm"] = version.into();
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(!up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
+    }
+    record_params(&work, "stack", &wide).unwrap();
     assert!(!up_to_date(&work, "stack", &settings, Some(&table), &auto).0);
     record_params(&work, "stack", &auto).unwrap();
     assert!(up_to_date(&work, "stack", &settings, Some(&table), &auto).0);
@@ -1226,4 +1230,53 @@ fn finish_requires_a_valid_pair_for_reuse_and_export() {
     std::fs::write(&tif, [0; 128]).unwrap();
     assert!(!reusable());
     std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn dual_stretch_keeps_fits_and_display_aligned_and_preserves_unrelated_files() {
+    use crate::image_io::read_tiff_rgb;
+    use std::fs;
+    let work = tmp_dir("dual_stretch");
+    let settings = resolve(&work, None, &HashMap::from([
+        (("denoise".into(), "sky_strength".into()), Val::Float(0.8)),
+        (("deconv".into(), "strength".into()), Val::Float(0.)),
+    ]), false).unwrap();
+    let (w, h) = (96usize, 75usize);
+    let (mut target, mut sky) = (Vec::new(), Vec::new());
+    for i in 0..w * h {
+        let base = 0.012 + (i % 37) as f32 * 0.0001;
+        let star = if (i % w).abs_diff(30usize) < 8 && i / w < 16 { 0.17 } else { 0. };
+        target.extend([base + star, base + star * 0.8, base]);
+        sky.extend([base, base + star, base + star * 0.5]);
+    }
+    let protected = ["stretched_target.fit", "stretched_target.tif", "stretched_sky.fit", "stretched_sky.tif"];
+    for name in protected {
+        fs::write(work.join(name), b"preserve").unwrap();
+    }
+    for order in ["TOP-DOWN", "BOTTOM-UP"] {
+        let mut hdr = FitsHeader::default();
+        hdr.set_str("ROWORDER", order);
+        for (file, pixels) in [("denoised.fits", &target), ("denoised_sky.fits", &sky)] {
+            write_hwc_f32_fits(&work.join(file), w, h, pixels, Some(&hdr), &[]).unwrap();
+        }
+        crate::pipeline::run_stage_stretch(&work, &settings).unwrap();
+        let fits = read_fits(&work.join("stretched.fit")).unwrap();
+        assert_eq!(fits.header.get_str("ROWORDER"), Some(order));
+        let disp = read_tiff_rgb(&work.join("stretched.tif")).unwrap();
+        let pixels = fits.to_hwc().unwrap();
+        for y in 0..h {
+            let row = if order == "TOP-DOWN" { y } else { h - 1 - y };
+            for x in 0..w * 3 {
+                let v = pixels[row * w * 3 + x].clamp(0., 1.);
+                assert!((v - disp.data[y * w * 3 + x]).abs() <= 1. / 65535.);
+            }
+        }
+        for name in protected {
+            assert_eq!(fs::read(work.join(name)).unwrap(), b"preserve");
+        }
+        for preview in ["target", "sky", "mask"] {
+            assert!(work.join(format!("stretched_{preview}.jpg")).is_file());
+        }
+    }
+    fs::remove_dir_all(work).unwrap();
 }

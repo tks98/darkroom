@@ -41,3 +41,18 @@ These checks used disposable synthetic FITS files on macOS. The Windows and Linu
 | Remove read permission on one of two nights | The previous executable replaced an eight-frame stack with four frames. The updated executable identified the unreadable night and preserved the stack, log and settings record byte for byte. |
 
 Valid eight-frame CPU stacks matched the previous executable byte for byte, both uncalibrated and with a dark, bias and raw flats. The release build, macOS app checks and 146 enabled Rust tests passed. The optional CPU deconvolution comparison also passed separately.
+
+## Stack algorithm 6 and output memory
+
+These source checks also postdate the VM installers. On the M1 Max, the release build, 160 enabled Rust tests, optional CPU deconvolution comparison and macOS app checks passed. See [image changes](../history.md#beta-2-source--stack-algorithm-6) and [measurements](../performance.md#beta-2-engine-measurements).
+
+| Scenario | Check |
+| --- | --- |
+| Rejection | A spike against a flat background was rejected on CPU, both Metal RGB upload paths and 2× Bayer drizzle. The tests include unequal weights, near-constant channels and diagnostic counts. |
+| FITS coordinates and duration | The test rejected a 90-second first frame, followed the chosen reference and verified sky-to-pixel round trips on three grids, including drizzle. |
+| Mosaic registration | Tests covered a six-star fit, duplicate matches, failed refinement and invalid geometry. Nine real exposures from each of M31 and M42 registered in mosaic mode. |
+| GPU memory limits | Forced one, two and eight RGB slots on Metal, then compared all pixels and four maps on a rotated fixture. |
+| Image publication | A nonfinite sample in the last chunk left an existing FITS intact. Both FITS row orders matched the displayed TIFF. Dual stretch left unrelated files under the old temporary names untouched. |
+| Strength changes | Zero strengths bypassed inference. Nonzero sky strength reused the correct prediction when the target strength was zero. |
+
+Before distributing this engine, rebuild the Windows and Linux packages and repeat installation, recovery, export and GPU checks. Include a real sparse multi-pointing mosaic and verify upgrade with and without the original drive connected. The first new stack needs the originals.

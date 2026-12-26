@@ -37,6 +37,8 @@ The optional [`stack --maps`](tuning.md#coverage-and-rejection-maps) output reco
 
 With [`crop_coverage`](tuning.md#crop-by-measured-coverage) enabled, the stacker measures the weakest colour at every pixel as it reads the strips. It crops the normalised canvas in place and shifts the FITS reference pixel. This works without saving diagnostic files.
 
+In the Beta 2 source, the stack inherits sky coordinates from the registration reference. Darkroom adjusts the reference pixel for the canvas offset and crop, and the angular scale for drizzle. It drops incomplete or unsupported solutions. A later colour solve can supply a new solution. `LIVETIME` sums the retained exposures when every duration is known. Mixed durations have no common `EXPTIME`. When every retained exposure has a standard FITS timestamp, `DATE-OBS` gives the earliest start.
+
 ### What to check after stack
 
 With calibration frames, check the masters before or after the first `stack`:
@@ -79,6 +81,8 @@ Read the SPCC lines in `logs/color.log`. They give how many stars darkroom used 
 ## denoise
 
 This stage runs GraXpert's AI denoise model (version 3.0.2) on the linear image, with ONNX Runtime. darkroom reimplements GraXpert's tiling and blending around the model. A GPU run is much faster than a CPU run. `--cpu` forces the CPU.
+
+In the Beta 2 source, setting both strengths to zero skips model loading and inference. Darkroom still checks the input and writes the linear image clipped to the usual 0–1 range. A positive sky strength still needs a prediction even if the target strength is zero. An eligible strength-only rerun checks the saved prediction before trying to fetch the model.
 
 ### What to check after denoise
 

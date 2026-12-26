@@ -383,6 +383,10 @@ struct PixelMaps {
 }
 @group(0) @binding(6) var<storage, read_write> maps: array<PixelMaps>;
 
+// Match winsorized_weighted_mean. A spread that collapses during clipping
+// still defines cuts, with a floor for rounding of the plateau centre.
+const MIN_SIGMA: f32 = 1e-7;
+
 fn frame_counts(count: vec3<u32>, low: vec3<u32>, high: vec3<u32>,
                 sum: vec3<f32>, sum2: vec3<f32>) -> PixelMaps {
     let accepted = vec3<f32>(count - low - high);
@@ -469,7 +473,8 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
     let mean_d = sum_d * inv_n;
     var center = v0 + mean_d;
     var sigma = sqrt(max((sum_d2 - sum_d * mean_d) * inv_n, vec3<f32>(0.0)));
-    var done = (sigma < vec3<f32>(1e-7));
+    let keep_all = (sigma < vec3<f32>(MIN_SIGMA));
+    var done = keep_all;
 
     for (var it: u32 = 0u; it < sp.max_iters; it = it + 1u) {
         if (all(done)) {
@@ -496,12 +501,12 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
         let conv = abs(new_sigma - sigma) <= 1e-5 * max(sigma, vec3<f32>(1e-6));
         center = select(new_center, center, done);
         sigma = select(new_sigma, sigma, done);
-        done = done | conv | (sigma < vec3<f32>(1e-7));
+        done = done | conv | (sigma < vec3<f32>(MIN_SIGMA));
     }
 
-    let lo_cut = center - sp.sigma_low * sigma;
-    let hi_cut = center + sp.sigma_high * sigma;
-    let flat = (sigma < vec3<f32>(1e-7));
+    let spread = max(sigma, vec3<f32>(MIN_SIGMA));
+    let lo_cut = center - sp.sigma_low * spread;
+    let hi_cut = center + sp.sigma_high * spread;
     var low = vec3<u32>(0u);
     var high = vec3<u32>(0u);
     var w2 = vec3<f32>(0.0);
@@ -513,7 +518,7 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
         if (ba.y > 0.0) {
             let rg = unpack2x16float(p.x);
             let v = vec3<f32>(rg.x, rg.y, ba.x);
-            let keep = flat | ((v >= lo_cut) & (v <= hi_cut));
+            let keep = keep_all | ((v >= lo_cut) & (v <= hi_cut));
             let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f] * ba.y), keep);
             if (collect) {
                 low += select(vec3<u32>(0u), vec3<u32>(1u), !keep & (v < lo_cut));
@@ -721,7 +726,8 @@ fn reduce_drizzle(pix: u32, collect: bool) -> PixelMaps {
     let mean_d = sum_d * inv_n;
     var center = v0 + mean_d;
     var sigma = sqrt(max((sum_d2 - sum_d * mean_d) * inv_n, vec3<f32>(0.0)));
-    var done = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+    let keep_all = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(MIN_SIGMA));
+    var done = keep_all;
 
     for (var it: u32 = 0u; it < dz_sp.max_iters; it = it + 1u) {
         if (all(done)) {
@@ -749,12 +755,12 @@ fn reduce_drizzle(pix: u32, collect: bool) -> PixelMaps {
         let conv = abs(new_sigma - sigma) <= 1e-5 * max(sigma, vec3<f32>(1e-6));
         center = select(new_center, center, done);
         sigma = select(new_sigma, sigma, done);
-        done = done | conv | (sigma < vec3<f32>(1e-7));
+        done = done | conv | (sigma < vec3<f32>(MIN_SIGMA));
     }
 
-    let lo_cut = center - dz_sp.sigma_low * sigma;
-    let hi_cut = center + dz_sp.sigma_high * sigma;
-    let keep_all = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+    let spread = max(sigma, vec3<f32>(MIN_SIGMA));
+    let lo_cut = center - dz_sp.sigma_low * spread;
+    let hi_cut = center + dz_sp.sigma_high * spread;
     var low = vec3<u32>(0u);
     var high = vec3<u32>(0u);
     var w2 = vec3<f32>(0.0);

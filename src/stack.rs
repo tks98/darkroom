@@ -428,9 +428,13 @@ fn winsorized_weighted_mean(
         center += d / (k + 1) as f32;
         m2 += d * (v - center);
     }
+    // Match both shader reductions. Only an initially flat sample set skips
+    // rejection. A plateau reached by clipping still excludes its outliers.
+    const MIN_SIGMA: f32 = 1e-7;
     let mut sigma = (m2 * inv_n).max(0.0).sqrt();
+    let initially_flat = sigma < MIN_SIGMA;
     for _ in 0..10 {
-        if sigma < 1e-7 {
+        if sigma < MIN_SIGMA {
             break;
         }
         let lo = center - 1.5 * sigma;
@@ -451,12 +455,13 @@ fn winsorized_weighted_mean(
             break;
         }
     }
-    if sigma < 1e-7 {
-        record(f32::NEG_INFINITY, f32::INFINITY);
-        return center;
-    }
-    let lo = center - sigma_low * sigma;
-    let hi = center + sigma_high * sigma;
+    let (lo, hi) = if initially_flat {
+        (f32::NEG_INFINITY, f32::INFINITY)
+    } else {
+        // Allow for rounding of the centre when the final spread vanishes.
+        let spread = sigma.max(MIN_SIGMA);
+        (center - sigma_low * spread, center + sigma_high * spread)
+    };
     record(lo, hi);
     let mut ws = 0.0f32;
     let mut vs = 0.0f32;
@@ -642,6 +647,7 @@ struct MeasuredFrame {
     packed: Option<Vec<u16>>,
     source: FitsFrameSource,
     exposure: Option<f64>,
+    observed: Option<chrono::NaiveDateTime>,
 }
 
 pub(crate) fn frame_weight(m: &FrameMetrics) -> f32 {
@@ -684,7 +690,8 @@ pub(crate) fn run_stack_mode(
                 cfg.subs[0].display()
             ))
         })?;
-    let ref_header: FitsHeader = first.header.clone();
+
+    drop(first);
 
     let bias_data = match &cfg.bias {
         Some(p) => Some(read_fits(p)?.data),
@@ -824,8 +831,11 @@ pub(crate) fn run_stack_mode(
         if cfg.bayer_override.is_none() {
             bayer.check_header(&hdr, path)?;
         }
-        let exposure = report.and_then(|_| crate::darks::exposure_of(&hdr))
+        let exposure = crate::darks::exposure_of(&hdr)
             .filter(|s| s.is_finite() && *s > 0.0);
+        let observed = hdr.get_str("DATE-OBS").and_then(|s| {
+            chrono::NaiveDateTime::parse_from_str(s.trim_end_matches('Z'), "%Y-%m-%dT%H:%M:%S%.f").ok()
+        });
         let c_idx = pick_calib_idx(&hdr);
         let src = FitsFrameSource {
             path: path.clone(),
@@ -845,7 +855,7 @@ pub(crate) fn run_stack_mode(
                 analyze_cfa_with_count(data_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, count_limit, lum_buf)
             });
             let packed = if want_packed { Some(crate::profile::time(&crate::profile::P1_PACK, || pack_cfa_f16(data_buf))) } else { None };
-            return Ok(MeasuredFrame { metrics: m, packed, source: src, exposure });
+            return Ok(MeasuredFrame { metrics: m, packed, source: src, exposure, observed });
         }
         let mut packed = if want_packed { Some(vec![0u16; w * h]) } else { None };
         let (med, mad) = crate::profile::time(&crate::profile::P1_BLOCKS, || {
@@ -854,7 +864,7 @@ pub(crate) fn run_stack_mode(
         let m = crate::profile::time(&crate::profile::P1_STARS, || {
             analyze_lum_with_count(lum_buf, w / 2, h / 2, med, mad, REGISTRATION_STAR_LIMIT, count_limit)
         });
-        Ok(MeasuredFrame { metrics: m, packed, source: src, exposure })
+        Ok(MeasuredFrame { metrics: m, packed, source: src, exposure, observed })
     };
 
     // Pass 1: parallel read + calibrate + star detection (+ f16 CFA cache when in RAM).
@@ -921,9 +931,8 @@ pub(crate) fn run_stack_mode(
                 .collect()
         };
 
-    let exposures = report.map(|_| {
-        pass1.iter().map(|r| r.as_ref().ok().and_then(|m| m.exposure)).collect::<Vec<_>>()
-    });
+    let (exposures, observed): (Vec<_>, Vec<_>) = pass1.iter()
+        .map(|r| r.as_ref().map(|m| (m.exposure, m.observed)).unwrap_or_default()).unzip();
     let mut metrics = Vec::with_capacity(cfg.subs.len());
     let mut store = if let Some(st) = disk_store {
         for res in pass1 {
@@ -1028,33 +1037,54 @@ pub(crate) fn run_stack_mode(
             (wf * 0.5, hf * 0.5),
         ];
 
-        cfg.subs
+        let panels: Vec<Result<Registration>> = cfg.subs
             .par_iter()
             .enumerate()
             .map(|(i, path)| {
-                let hdr = crate::fits::read_header(path).ok()?;
-                let ra0 = hdr.get_f64("RA")?;
-                let dec0 = hdr.get_f64("DEC")?;
+                let hdr = crate::fits::read_header(path)?;
+                let ra0 = hdr.get_f64("RA").filter(|v| v.is_finite())
+                    .ok_or_else(|| StageError::new("missing or invalid RA"))?;
+                let dec0 = hdr.get_f64("DEC").filter(|v| (-90.0..=90.0).contains(v))
+                    .ok_or_else(|| StageError::new("missing or invalid DEC"))?;
                 let xy: Vec<(f64, f64)> = metrics[i].stars.iter().map(|s| (s.x, s.y)).collect();
                 let (fwcs, inliers, rms_px) =
-                    crate::color::plate_solve(&xy, &cat, ra0, dec0, w, h, cfg.focal, cfg.pixel)
-                        .ok()?;
+                    crate::color::solve_panel(&xy, &cat, ra0, dec0, w, h, cfg.focal, cfg.pixel)?;
                 let mut pairs = Vec::with_capacity(sample_pts.len());
                 for &(sx, sy) in &sample_pts {
                     let (ra, dec) = fwcs.pixel_to_sky(sx, sy);
-                    let (rx, ry) = ref_wcs.sky_to_pixel(ra, dec)?;
+                    let (rx, ry) = ref_wcs.sky_to_pixel(ra, dec)
+                        .filter(|(x, y)| x.is_finite() && y.is_finite())
+                        .ok_or_else(|| StageError::new("cannot project panel onto mosaic"))?;
                     pairs.push((rx, ry, sx, sy));
                 }
-                let ref_to_src = crate::register::fit_homography(&pairs)?;
-                let src_to_ref = ref_to_src.invert()?;
-                Some(Registration {
+                let ref_to_src = crate::register::fit_homography(&pairs)
+                    .ok_or_else(|| StageError::new("cannot fit panel transform"))?;
+                let src_to_ref = ref_to_src.invert()
+                    .ok_or_else(|| StageError::new("singular panel transform"))?;
+                Ok(Registration {
                     ref_to_src,
                     src_to_ref,
                     inliers,
                     rms_px,
                 })
             })
-            .collect()
+            .collect();
+        let mut accepted = 0;
+        let mut regs = Vec::with_capacity(panels.len());
+        for (i, panel) in panels.into_iter().enumerate() {
+            match &panel {
+                Ok(_) => accepted += 1,
+                Err(reason) => log(&format!("mosaic: rejected sub #{}: {reason}", i + 1)),
+            }
+            regs.push(panel.ok());
+        }
+        if accepted < cfg.subs.len().min(2) {
+            return Err(StageError::new(format!(
+                "mosaic: registered {accepted} of {} subs. Check the rejection log, pointing and camera scale.",
+                cfg.subs.len()
+            )));
+        }
+        regs
     } else {
         let ref_index = RefIndex::new(&metrics[ref_idx_num].stars);
         // Register anchor frames (every 16th) in parallel first, then register all remaining
@@ -1193,7 +1223,7 @@ pub(crate) fn run_stack_mode(
         }
         _ => compute_canvas(w, h, &kept_regs, cfg.framing),
     };
-    if let (Some(options), Some(cuts), Some(exposures), Some(plan)) = (report, cuts, exposures, plan) {
+    if let (Some(options), Some(cuts), Some(plan)) = (report, cuts, plan) {
         crate::stack_report::show(
             options, cfg, w, h, &metrics, &regs, &kept_indices, &cuts, &exposures,
             canvas.as_ref().ok().copied(), &plan, &mut log,
@@ -1274,6 +1304,13 @@ pub(crate) fn run_stack_mode(
     let mut maps = MapWriter::for_stack(
         &cfg.out, out_w, out_h, weights.len(), write_maps, crop_coverage > 0 || mosaic_depth.is_some(),
     )?;
+    let gpu = gpu.filter(|g| {
+        if let Err(e) = g.check_capacity(w, h, canvas, drizzle, &homographies, maps.is_some()) {
+            log(&format!("stack: {e}. Falling back to Rayon CPU"));
+            return false;
+        }
+        true
+    });
     crate::pipeline::progress("rows", 0, out_h);
     let (backend, mut out_r, mut out_g, mut out_b) = if let Some(gpu) = gpu {
         let label = gpu.label();
@@ -1397,6 +1434,8 @@ pub(crate) fn run_stack_mode(
         ("Rayon CPU".to_string(), r, g, b)
     };
 
+    drop(store);
+
     // Output normalization matching Siril `-output_norm`: rescale [min, max] of populated
     // pixels into [0, 1] so downstream BGE / SPCC / stretch see the exact same dynamic range.
     let out_npix = out_w * out_h;
@@ -1438,26 +1477,15 @@ pub(crate) fn run_stack_mode(
     log(&format!("stack phase done in {:.2}s", stack_secs));
     crate::profile::report(|m| log(m));
 
-    let mut out_hdr = if crop_coverage > 0 && !cfg.mosaic {
-        // The full canvas is expressed in the registration reference's pixel grid.
-        let mut header = crate::fits::read_header(&cfg.subs[ref_idx_num])?;
-        let scale = drizzle as f64;
-        for (key, offset) in [("CRPIX1", canvas.ox), ("CRPIX2", canvas.oy)] {
-            if let Some(v) = header.get_f64(key) {
-                header.set_f64(key, (v - offset as f64 - 0.5) * scale + 0.5);
-            }
-        }
-        if drizzle > 1 {
-            for key in ["CD1_1", "CD1_2", "CD2_1", "CD2_2", "CDELT1", "CDELT2"] {
-                if let Some(v) = header.get_f64(key) {
-                    header.set_f64(key, v / scale);
-                }
-            }
-        }
-        header
-    } else {
-        ref_header.clone()
-    };
+    // The canvas uses the chosen reference grid even when selection later cuts that sub.
+    let mut out_hdr = crate::fits::read_header(&cfg.subs[ref_idx_num])?;
+    out_hdr.set_stack_exposures(kept_indices.iter().map(|&i| exposures[i]));
+    // The sharpest frame can be from the last night. Only claim a start
+    // time when all retained exposures have comparable FITS timestamps.
+    out_hdr.remove("DATE-OBS");
+    if let Some(Some(start)) = kept_indices.iter().map(|&i| observed[i]).min() {
+        out_hdr.set_str("DATE-OBS", start.format("%Y-%m-%dT%H:%M:%S%.f").to_string());
+    }
     if drizzle > 1 {
         let df = drizzle as f64;
         out_hdr.set_f64("DRIZZLE", df);
@@ -1469,21 +1497,23 @@ pub(crate) fn run_stack_mode(
         }
     }
     if let Some(mwcs) = mosaic_wcs {
-        let df = drizzle as f64;
+        out_hdr.clear_wcs();
         out_hdr.set_str("CTYPE1", "RA---TAN");
         out_hdr.set_str("CTYPE2", "DEC--TAN");
         out_hdr.set_f64("EQUINOX", 2000.0);
         out_hdr.set_f64("CRVAL1", mwcs.crval1);
         out_hdr.set_f64("CRVAL2", mwcs.crval2);
-        out_hdr.set_f64("CRPIX1", (mwcs.crpix1 - canvas.ox as f64 - 0.5) * df + 0.5);
-        out_hdr.set_f64("CRPIX2", (mwcs.crpix2 - canvas.oy as f64 - 0.5) * df + 0.5);
-        out_hdr.set_f64("CD1_1", mwcs.cd[0][0] / df);
-        out_hdr.set_f64("CD1_2", mwcs.cd[0][1] / df);
-        out_hdr.set_f64("CD2_1", mwcs.cd[1][0] / df);
-        out_hdr.set_f64("CD2_2", mwcs.cd[1][1] / df);
+        out_hdr.set_f64("CRPIX1", mwcs.crpix1);
+        out_hdr.set_f64("CRPIX2", mwcs.crpix2);
+        out_hdr.set_f64("CD1_1", mwcs.cd[0][0]);
+        out_hdr.set_f64("CD1_2", mwcs.cd[0][1]);
+        out_hdr.set_f64("CD2_1", mwcs.cd[1][0]);
+        out_hdr.set_f64("CD2_2", mwcs.cd[1][1]);
         out_hdr.set_f64("RA", mwcs.crval1);
         out_hdr.set_f64("DEC", mwcs.crval2);
     }
+
+    out_hdr.transform_wcs(canvas.ox, canvas.oy, drizzle);
 
     let method_str = if drizzle > 1 {
         format!("{drizzle}x CFA Bayer Drizzle pixfrac={:.2}", cfg.pixfrac)
@@ -1797,6 +1827,88 @@ mod tests {
     }
 
     #[test]
+    fn collapsed_spread_keeps_plateau_weights_and_rejects_spikes() {
+        for n in [16, 64, 128, 256] {
+            let mut weights = vec![1.; n];
+            weights[0] = 3.;
+            weights[n - 1] = 8.;
+            for (level, spike, low, high) in [(0., 1., 0., 1.), (0.5, 0., 1., 0.)] {
+                let mut values = vec![level; n];
+                values[n - 1] = spike;
+                let mut counts = [0.; 4];
+                let value = winsorized_weighted_mean(&values, &weights, 3., 3., Some(&mut counts));
+                assert_eq!(value, level);
+                assert_eq!(value, winsorized_weighted_mean(&values, &weights, 3., 3., None));
+                let kept = (n - 1) as f32;
+                assert_eq!(counts, [kept, low, high, (kept + 2.).powi(2) / (kept + 8.)]);
+            }
+        }
+        // Initially near-flat values still use all weights, even with tight cuts.
+        let mut counts = [0.; 4];
+        let value = winsorized_weighted_mean(&[0., 0., 1e-7], &[1., 1., 2.], 1., 1., Some(&mut counts));
+        assert_eq!(value, 5e-8);
+        assert_eq!(counts, [3., 0., 0., 16. / 6.]);
+    }
+
+    #[test]
+    fn gpu_collapsed_spread_matches_cpu_for_rgb_and_drizzle() {
+        let Ok(gpu) = GpuStacker::try_new() else { return };
+        eprintln!("Testing clipping on {} ({})", gpu.adapter_name, gpu.backend_name);
+        let (w, h, n) = (48, 36, 64);
+        let frames = vec![pack_cfa_f16(&vec![0.; w * h]); n];
+        let dir = std::env::temp_dir();
+        let store = store_of(&frames, w, h, true, &dir);
+        let canvas = Canvas { ox: 0, oy: 0, width: w, height: h };
+        let homs = vec![Homography::identity(); n];
+        let scales = vec![[1.; 3]; n];
+        // Green varies by one f16 step above the smallest normal value.
+        // Red and blue have isolated spikes in opposite directions.
+        let green = 1. / 16384.;
+        let mut offsets = vec![[0., green, 0.5]; n];
+        offsets[n - 1] = [1., green + 1. / 16777216., 0.];
+        let mut weights = vec![1.; n];
+        weights[0] = 3.;
+        weights[n - 1] = 8.;
+        let mut expected = [[0.; 4]; 3];
+        let values: [f32; 3] = std::array::from_fn(|c| {
+            let samples: Vec<_> = offsets.iter().map(|rgb| rgb[c]).collect();
+            winsorized_weighted_mean(&samples, &weights, 3., 3., Some(&mut expected[c]))
+        });
+        for (scale, shared) in [(1, false), (1, true), (2, false)] {
+            let (ow, oh) = (w * scale, h * scale);
+            let path = crate::paths::temp_beside(&dir.join("clip-test.fit"));
+            let mut writer = MapWriter::new(&path, ow, oh, n).unwrap();
+            let (r, g, b) = if scale == 1 {
+                gpu.stack_with_upload(
+                    &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs,
+                    &scales, &offsets, &weights, 3., 3., 0., shared, Some(&mut writer), &mut |_| {},
+                )
+            } else {
+                gpu.stack_drizzle_with_maps(
+                    &store, w, h, BayerPattern::Grbg, scale, 1., 0., canvas, &homs,
+                    &scales, &offsets, &weights, 3., 3., Some(&mut writer),
+                )
+            }.unwrap();
+            // With identity drizzle, sample each colour at its own GRBG site.
+            let pixels = [(25, 18), (24, 18), (24, 19)].map(|(x, y)| scale * (y * ow + x));
+            for (c, plane) in [&r, &g, &b].iter().enumerate() {
+                assert!((plane[pixels[c]] - values[c]).abs() < 1e-9, "scale {scale}, channel {c}");
+            }
+            write_rgb_f32_fits(&path, ow, oh, &r, &g, &b, None, Some(n), &[]).unwrap();
+            let maps = writer.finish(&path).unwrap();
+            for (k, name) in ["coverage", "rejected_low", "rejected_high", "effective"].iter().enumerate() {
+                let data = read_fits(&maps.join(format!("{name}.fit"))).unwrap().data;
+                for c in 0..3 {
+                    let actual = data[c * ow * oh + pixels[c]];
+                    assert!((actual - expected[c][k]).abs() < 1e-4, "scale {scale}, {name}[{c}] = {actual}");
+                }
+            }
+            std::fs::remove_file(path).unwrap();
+            std::fs::remove_dir_all(maps).unwrap();
+        }
+    }
+
+    #[test]
     fn gpu_maps_count_clips_per_channel_and_exclude_missing_samples() {
         let Ok(gpu) = GpuStacker::try_new() else { return };
         let (w, h, n) = (48, 36, 43);
@@ -1901,6 +2013,46 @@ mod tests {
             assert!(mean_diff < 1e-5, "wgpu vs CPU mean diff = {mean_diff}");
             assert!(g.iter().any(|&v| v > 0.2), "GPU stack lost the stars");
         }
+    }
+
+    #[test]
+    fn rotated_gpu_batches_preserve_pixels_and_maps() {
+        let Ok(mut gpu) = GpuStacker::try_new() else { return };
+        let (w, h, n) = (96, 96, 10);
+        let frames = synthetic_frames(n, w, h);
+        let dir = std::env::temp_dir();
+        let store = store_of(&frames, w, h, true, &dir);
+        let mut homs = turned(n, w, h);
+        homs[0].m = [0., -1., 95., 1., 0., 0., 0., 0., 1.];
+        let canvas = Canvas { ox: 0, oy: 0, width: w, height: h };
+        let make = |gpu: &GpuStacker| {
+            gpu.check_capacity(w, h, canvas, 1, &homs, true).unwrap();
+            let path = crate::paths::temp_beside(&dir.join("rotated-bands.fit"));
+            let mut maps = MapWriter::new(&path, w, h, n).unwrap();
+            let (r, g, b) = gpu.stack_with_upload(
+                &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &homs,
+                &[[1.; 3]; 10], &[[0.; 3]; 10], &[1.; 10], 3., 3., 0., true,
+                Some(&mut maps), &mut |_| {},
+            ).unwrap();
+            write_rgb_f32_fits(&path, w, h, &r, &g, &b, None, None, &[]).unwrap();
+            let folder = maps.finish(&path).unwrap();
+            let values = ["coverage", "rejected_low", "rejected_high", "effective"].map(|name| {
+                std::fs::read(folder.join(format!("{name}.fit"))).unwrap()
+            });
+            std::fs::remove_dir_all(folder).unwrap();
+            std::fs::remove_file(path).unwrap();
+            (r, g, b, values)
+        };
+        let slot = (w * h * 8) as u64;
+        gpu.max_storage_binding = 8 * slot;
+        let reference = make(&gpu);
+        for count in [2, 1] {
+            gpu.max_storage_binding = count * slot;
+            assert!(make(&gpu) == reference, "changed pixels or maps at {count} slots");
+        }
+        gpu.max_storage_binding = slot - 1;
+        assert!(gpu.check_capacity(w, h, canvas, 1, &homs, true).is_err());
+        assert!(gpu.check_capacity(w, h, canvas, 2, &homs, true).is_ok());
     }
 
     #[test]

@@ -425,3 +425,15 @@ Windows CPU denoising now processes one tile per batch to reduce memory use. On 
 ## Linux desktop preview
 
 The [GTK preview](../linux/) uses the shared Rust workspace helper. On Ubuntu, M81 hit a 4.5 GiB job limit with eight CPU denoise tiles. A single tile completed the same saved colour image. Linux denoise records advance from version 3 to 4 because changing the batch can change rounding. The final M81 TIFF differed from the Mac reference by 0.040 levels on average on a 0–255 scale. That [comparison](releases/linux-engine-validation.md) includes all platform differences. The original Linux run produced no final TIFF for a batch-only comparison.
+
+## Beta 2 source · stack algorithm 6
+
+An isolated bright sample could return to an otherwise flat stack after sigma clipping converged. In a 64-frame test, both Metal upload paths returned 0.015625 for a red pixel whose accepted samples were all zero. They now return zero. CPU, GPU and Bayer drizzle use the same final thresholds for the pixel and rejection maps. An initially constant channel keeps all its samples.
+
+The stack header now follows the registration reference, including canvas offset, crop and drizzle. In a 2× test the scale changed from 0.001 to 0.0005 degrees per pixel. A mixed-duration test rejected the first 90-second frame and recorded the remaining 150 seconds. The earliest retained timestamp supplies the start time when every retained light has a comparable timestamp.
+
+Two full single-field runs used 1,178 of 1,467 M31 and 703 of 816 M42 exposures. All 33,013,449 RGB samples matched the previous build exactly at stack, background extraction and colour calibration. The FITS headers changed. Earlier stacks need one rebuild with the original drives connected.
+
+Mosaics now require six distinct image stars at each of three refinement steps, a measured residual of at most 1.5 pixels RMS and a plausible final plate scale and skew. Rejections name the sub and reason in the log. Two nine-exposure samples taken across the same M31 and M42 sessions retained all 18 frames in mosaic mode. Mean fit residuals changed from 0.361 to 0.349 pixels on M31 and from 0.417 to 0.384 on M42. With cropping off, the M31 canvas lost one row at the top. M42 kept its dimensions. Comparing common canvas coordinates on a 0–1 scale, the mean absolute RGB changes were 0.000021 and 0.000149 respectively, with maxima of 0.054 and 0.130. These are changes in resampling on overlapping single-field observations. A sparse multi-pointing mosaic still needs field testing.
+
+See [engine measurements](performance.md#beta-2-engine-measurements) for the memory and timing checks.

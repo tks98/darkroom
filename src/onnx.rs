@@ -14,7 +14,7 @@ use ort::value::TensorRef;
 use rayon::prelude::*;
 
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, read_header, write_hwc_f32_fits, FitsHeader};
+use crate::fits::{read_fits, read_header, write_computed_rgb_fits, write_hwc_f32_fits, FitsHeader};
 use crate::image_io::{
     bilinear_resize_hwc, check_finite, gaussian_blur_2d, gaussian_blur_hwc3, maximum_filter_box,
     median_f32, median_filter_3x3, BorderMode,
@@ -625,16 +625,30 @@ pub fn run_denoise<F: FnMut(&str)>(
     let img_fits = read_fits(src)?;
     let w = img_fits.header.width;
     let h = img_fits.header.height;
-    let img = img_fits.to_hwc()?;
-    if w.min(h) < dn_stride / 2 {
+    if img_fits.header.channels != 3 {
+        return Err(StageError::new("denoise requires a 3-channel RGB FITS"));
+    }
+    if tile_axis(w, DN_WIN, dn_stride).is_none() || tile_axis(h, DN_WIN, dn_stride).is_none() {
         return Err(StageError::new(format!(
-            "{}: the image is {w}x{h}; denoise needs at least {} pixels on each side",
-            src.display(),
-            dn_stride / 2
+            "{}: the image is {w}x{h}; too small for denoise at stride {dn_stride}",
+            src.display()
         )));
     }
-
-    let model = fetch_denoise_model(&mut log)?;
+    if strength == 0.0 && sky.is_none_or(|(_, k)| k == 0.0) {
+        check_finite(&img_fits.data, "denoise")?;
+        let write_input = |path: &Path| {
+            write_computed_rgb_fits(path, &img_fits.header, &["darkroom denoise strength 0 (no inference)".into()],
+                |c, i| img_fits.data[c * w * h + i].clamp(0.0, 1.0))
+        };
+        write_input(dst)?;
+        if let Some((path, _)) = sky {
+            write_input(path)?;
+        }
+        log("denoise: zero strength, skipped inference");
+        return Ok(());
+    }
+    let img = img_fits.to_hwc()?;
+    drop(img_fits.data);
     let cache_path = dst.with_file_name(".denoise-prediction.bin");
     let key = denoise_prediction_key(&img, w, h, dn_stride, cpu);
     let cache_cpu = cpu || !cfg!(any(target_os = "macos", target_os = "windows", feature = "cuda"));
@@ -650,6 +664,7 @@ pub fn run_denoise<F: FnMut(&str)>(
             (blend, backend, false)
         }
         None => {
+            let model = fetch_denoise_model(&mut log)?;
             let (blend, backend) = predict_denoise(&img, w, h, &model, dn_stride, cpu, &mut log)?;
             (blend, backend, cache_cpu || backend != "CPU")
         }
@@ -657,24 +672,15 @@ pub fn run_denoise<F: FnMut(&str)>(
     let write_one = |out_path: &Path, k: f64| -> Result<()> {
         let kf = k as f32;
         let inv_k = 1.0 - kf;
-        let mut out = vec![0.0f32; blend.len()];
-        out.par_iter_mut()
-            .zip(blend.par_iter())
-            .zip(img.par_iter())
-            .for_each(|((o, &bv), &iv)| {
-                let v = bv * kf + iv * inv_k;
-                *o = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
-            });
-        check_finite(&out, "denoise")?;
-        write_hwc_f32_fits(
+        write_computed_rgb_fits(
             out_path,
-            w,
-            h,
-            &out,
-            Some(&img_fits.header),
-            &[format!(
-                "GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}"
-            )],
+            &img_fits.header,
+            &[format!("GraXpert denoise {DENOISE_VERSION} strength {k} via ort {backend}")],
+            |c, i| {
+                let j = i * 3 + c;
+                let v = blend[j] * kf + img[j] * inv_k;
+                if v.is_finite() { v.clamp(0.0, 1.0) } else { v }
+            },
         )
     };
     if let Some((sp, sk)) = sky {
@@ -944,6 +950,8 @@ fn predict_denoise(
             });
     }
 
+    // Release tile scratch before allocating the full-size prediction.
+    drop((pt.data, weight_pad, batch_in, next_batch_in, raw_tiles, next_raw_tiles));
     // Crop back to H x W and apply upper-threshold blend (parallelized over rows)
     let thr = [
         DN_THR * out_scale[0] + med[0],
@@ -1808,6 +1816,35 @@ mod tests {
     fn linux_denoise_cpu_batch_matches_automatic_session() {
         assert_eq!(DN_CPU_BATCH, 1);
         assert_eq!(DN_DEFAULT_BATCH, if cfg!(feature = "cuda") { 8 } else { 1 });
+    }
+
+    #[test]
+    fn zero_strength_bypasses_model_but_nonzero_sky_uses_prediction() {
+        let dir = crate::paths::temp_beside(&std::env::temp_dir().join("denoise-zero"));
+        std::fs::create_dir(&dir).unwrap();
+        let (src, dst, sky) = (dir.join("input.fit"), dir.join("target.fit"), dir.join("sky.fit"));
+        let path = dir.join(".denoise-prediction.bin");
+        let (w, h) = (128, 129);
+        let input = [-0.5, 0.5, 1.5].repeat(w * h);
+        let mut header = FitsHeader::default();
+        header.set_str("ROWORDER", "TOP-DOWN");
+        write_hwc_f32_fits(&src, w, h, &input, Some(&header), &[]).unwrap();
+        let key = denoise_prediction_key(&input, w, h, 192, true);
+        write_denoise_prediction(&path, &key, &vec![0.25; input.len()], "CPU").unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let mut messages = Vec::new();
+        run_denoise(&src, &dst, 0., 192, true, None, false, |m| messages.push(m.to_owned())).unwrap();
+        assert!(messages.iter().any(|s| s.contains("skipped inference")));
+        let output = read_fits(&dst).unwrap();
+        assert!(output.header.is_top_down());
+        assert!(output.to_hwc().unwrap() == [0., 0.5, 1.].repeat(w * h));
+        assert!(std::fs::read(&path).unwrap() == original);
+        messages.clear();
+        run_denoise(&src, &dst, 0., 192, true, Some((&sky, 0.5)), true, |m| messages.push(m.into())).unwrap();
+        assert!(messages.iter().any(|s| s.contains("reused CPU")));
+        assert!(read_fits(&dst).unwrap().data == output.data);
+        assert!(read_fits(&sky).unwrap().to_hwc().unwrap() == [0., 0.375, 0.875].repeat(w * h));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

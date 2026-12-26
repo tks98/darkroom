@@ -80,6 +80,29 @@ pub fn scale_arcsec(focal_mm: f64, pixel_um: f64) -> f64 {
     ARCSEC_PER_RAD * pixel_um * 1e-3 / focal_mm
 }
 
+/// Called only after all three fits succeeded with at least six distinct stars.
+/// Use the final matching radius as the RMS limit. A measured zero is valid.
+pub(crate) fn validate_panel(wcs: &crate::color::TanWcs, rms: f64, scale_deg: f64) -> Result<()> {
+    if !(0.0..=1.5).contains(&rms) {
+        return Err(StageError::new(format!("invalid plate RMS {rms:.3} px (limit 1.5 px)")));
+    }
+    // Apply the triangle search's scale and orthogonality bounds again after
+    // refinement. Invert CD to compare in the same catalogue-to-image direction.
+    let [[a, b], [c, d]] = wcs.cd;
+    let factor = scale_deg / (a * d - b * c).abs();
+    let sx = d.hypot(c) * factor;
+    let sy = b.hypot(a) * factor;
+    let skew = (d * b + c * a).abs() / (d.hypot(c) * b.hypot(a));
+    if !(0.94..=1.06).contains(&sx) || !(0.94..=1.06).contains(&sy)
+        || !(0.0..=0.04).contains(&skew)
+    {
+        return Err(StageError::new(format!(
+            "implausible plate geometry (relative scales {sx:.3}, {sy:.3}, skew {skew:.3})"
+        )));
+    }
+    Ok(())
+}
+
 pub fn mean_pointing(pts: &[(f64, f64)]) -> (f64, f64) {
     let n = pts.len().max(1) as f64;
     let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
@@ -730,6 +753,69 @@ pub(crate) fn crop_to_data_with_depth(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn sparse_panel(xy: &[(f64, f64)]) -> (crate::color::TanWcs, Vec<crate::gaia_xp::GaiaXpStar>) {
+        let scale = scale_arcsec(250.0, 2.9) / 3600.0;
+        let wcs = crate::color::TanWcs {
+            crval1: 20.0, crval2: 35.0, crpix1: 256.5, crpix2: 256.5,
+            cd: [[-scale, 0.0], [0.0, scale]],
+        };
+        let cat = xy.iter().map(|&(x, y)| {
+            let (ra, dec) = wcs.pixel_to_sky(x, y);
+            crate::gaia_xp::GaiaXpStar { ra, dec, mag: 8.0, flux: [0.0; 343] }
+        }).collect();
+        (wcs, cat)
+    }
+
+    const FIELD: [(f64, f64); 6] = [
+        (58.0, 99.0), (426.0, 66.0), (180.0, 300.0),
+        (478.0, 430.0), (63.0, 398.0), (286.0, 202.0),
+    ];
+
+    #[test]
+    fn sparse_panel_with_six_measured_matches_survives() {
+        let (_, cat) = sparse_panel(&FIELD);
+        let mut xy = FIELD;
+        xy[5].0 += 0.4;
+        let (fit, n, rms) = crate::color::solve_panel(&xy, &cat, 20.0, 35.0, 512, 512, 250.0, 2.9).unwrap();
+        assert_eq!(n, 6);
+        assert!(rms > 0.0 && rms < 0.2);
+        let (x, y) = fit.sky_to_pixel(20.0, 35.0).unwrap();
+        assert!((x - 255.5).hypot(y - 255.5) < 0.2);
+    }
+
+    #[test]
+    fn panel_rejects_unrefined_triangle_and_duplicate_matches() {
+        let mut xy = FIELD;
+        xy[5].0 = 2.0; // Counted in the triangle search, outside the refinement margin.
+        let (_, mut cat) = sparse_panel(&xy);
+        let solve = |cat: &[_]| crate::color::solve_panel(&xy, cat, 20.0, 35.0, 512, 512, 250.0, 2.9);
+        assert!(solve(&cat).unwrap_err().0.contains("5 distinct"));
+        cat.push(cat[0].clone());
+        assert!(solve(&cat).unwrap_err().0.contains("5 distinct"));
+    }
+
+    #[test]
+    fn panel_rejects_failed_late_refinement() {
+        let (_, cat) = sparse_panel(&FIELD);
+        let mut xy = FIELD;
+        xy[5].0 += 3.5;
+        let err = crate::color::solve_panel(&xy, &cat, 20.0, 35.0, 512, 512, 250.0, 2.9).unwrap_err();
+        assert!(err.0.contains("2.5 px refinement") || err.0.contains("1.5 px refinement"), "{err}");
+    }
+
+    #[test]
+    fn panel_checks_measured_residual_and_both_axes() {
+        let (mut wcs, _) = sparse_panel(&FIELD);
+        let scale = wcs.cd[1][1];
+        for rms in [f64::NAN, f64::INFINITY, 1.51] {
+            assert!(validate_panel(&wcs, rms, scale).is_err());
+        }
+        wcs.cd = [[-2.0 * scale, 0.0], [0.0, 0.5 * scale]];
+        assert!(validate_panel(&wcs, 0.1, scale).is_err());
+        wcs.cd = [[-scale, 0.05 * scale], [0.0, scale]];
+        assert!(validate_panel(&wcs, 0.1, scale).is_err());
+    }
 
     #[test]
     fn automatic_crop_trims_a_populated_edge_and_shifts_the_solution() {

@@ -365,3 +365,35 @@ These are single runs. Compilation overlapped both runs, so the timings do not e
 On the [Ubuntu test VM](releases/linux-engine-validation.md), the eight-tile M81 denoise process hit the 4.5 GiB job limit on the first batch. One tile per batch let the same saved colour result finish. Denoising took 580.1 s for 220 tiles, including model setup. The resumed job peaked at about 2.37 GiB in the memory controller. This does not include stacking. The failure gives a lower bound on the original memory requirement and no completed runtime for a speed comparison.
 
 Linux uses the single-tile CPU shape for automatic CPU selection, explicit CPU selection and the fallback after CUDA fails to initialise. Successful CUDA sessions retain eight tiles. The [Intel Vulkan stack test](releases/linux-engine-validation.md#intel-vulkan) covers real exposures. The [WSL 2 test](releases/linux-engine-validation.md#cuda) exercised NVIDIA inference with CPU stacking.
+
+## Beta 2 engine measurements
+
+The local comparison used release builds on a 32 GiB M1 Max against the preceding input-protection build (`8212a4f`). Each command ran in a separate process. Memory is the peak process footprint from macOS `/usr/bin/time -l`, in MiB. It does not isolate GPU allocations.
+
+### Denoise and stretch
+
+The same saved linear colour image went to both builds for each target. These are independent stage checks, separate from the full-session stacks below. A first CoreML run at stride 192 populated the prediction cache. The table gives medians of three alternating runs per build with target strength 0.6, sky strength 0.85 and deconvolution off.
+
+| Target and operation | Previous time | Beta 2 time | Previous peak | Beta 2 peak |
+| --- | ---: | ---: | ---: | ---: |
+| M31 cached denoise | 0.45 s | 0.19 s | 514.1 | 150.5 |
+| M42 cached denoise | 0.43 s | 0.18 s | 461.9 | 140.3 |
+| M31 dual stretch | 0.74 s | 0.53 s | 481.5 | 330.7 |
+| M42 dual stretch | 0.66 s | 0.48 s | 552.0 | 298.1 |
+
+Denoise checks the prediction before fetching the model, releases the input planes after conversion and streams the blends into the atomic FITS writer. Each writer converts at most 1,048,576 samples at a time. The first inference still dominates memory. Single uncached runs peaked at 4,054 and 3,902 MiB on M31 and 3,954 and 3,890 MiB on M42, previous and updated builds respectively.
+
+Dual stretch keeps two display images, blends into the target and preserves FITS row order on output. It skips two intermediate float FITS and two 16-bit TIFF files. The denoised target and sky files, stretched FITS, TIFF, JPEG, mask and both previews matched byte for byte. Both final JPEG and TIFF exports also matched with `--stars keep`. At zero strengths, pixels matched exactly and the history now records that inference was skipped.
+
+### Stack memory
+
+The two-slot Metal upload ring remains unchanged. Debayer scratch now uses up to eight frames per dispatch according to the largest required band and the device binding limit. A 3840 × 2160 full-height band needs 63.28 MiB per slot. A 128 MiB binding fits two. A rotated synthetic Metal test forced eight, two and one slot with identical pixels and all four diagnostic maps. The engine selects CPU before processing strips if even one band or output row cannot fit. I/O failures still surface as errors.
+
+Three alternating runs per release executable used the same multi-night S30 Pro lights, standard quality cuts, 1× minimum framing, automatic RAM budgeting, Metal shared uploads, profiling and a fresh work directory. Each repeat matched its own build's stack file byte for byte. The table gives median wall time and process footprint.
+
+| Field | Retained | Previous wall | Beta 2 wall | Previous peak (MiB) | Beta 2 peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M31 | 1,178 / 1,467 | 15.65 s | 15.25 s | 8,447 | 8,412 |
+| M42 | 703 / 816 | 8.51 s | 8.49 s | 8,594 | 8,549 |
+
+The M31 runs ranged from 15.22 to 16.95 seconds across builds. These small differences do not establish a stacking speedup. The main measured savings came during strength changes and stretching. Both builds used the same available 30-second dark. It was 9.4 °C warmer than the median M31 exposure and 11.9 °C warmer for M42. The comparison checks engine consistency with fixed calibration.

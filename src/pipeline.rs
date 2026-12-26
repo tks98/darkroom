@@ -47,8 +47,8 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
-        // 5: automatic mosaic crops exclude shallow edges. Other stacks still use v4.
-        "stack" => 5,
+        // 6: consistent clipping, validated mosaics and corrected WCS and exposure times.
+        "stack" => 6,
         // Retry weak Gaia solutions before SPCC.
         "color" => 3,
         // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.
@@ -694,14 +694,6 @@ pub fn forget_params(work: &Path, stage: &str) -> Result<()> {
     Ok(())
 }
 
-// Only the new auto mosaic crop changes pixels in v5. Still compare the full
-// request and parameters, including the previous explicit crop mode.
-fn same_algorithm(stage: &str, previous: u64, params: &serde_json::Value) -> bool {
-    let current = u64::from(algorithm_version(stage));
-    previous == current || (stage == "stack" && previous == 4 && current == 5
-        && params["mosaic_crop"] != "auto")
-}
-
 pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Result<()> {
     let p = params_file(work, stage)?;
     let mut rec = serde_json::json!({
@@ -778,7 +770,7 @@ fn offline_stack(work: &Path, s: &Settings) -> Result<bool> {
     let Ok(bytes) = fs::read(work.join("logs/stack.params.json")) else { return Ok(false) };
     let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Ok(false) };
     let params = &record["params"];
-    if !same_algorithm("stack", record["algorithm"].as_u64().unwrap_or(1), params)
+    if record["algorithm"].as_u64() != Some(u64::from(algorithm_version("stack")))
         || params["request"] != request {
         return Ok(false);
     }
@@ -1101,7 +1093,7 @@ pub fn up_to_date(
         return (false, "unreadable parameter record".into());
     };
     let was_alg = rec.get("algorithm").and_then(|v| v.as_u64()).unwrap_or(1);
-    if !same_algorithm(stage, was_alg, params) {
+    if was_alg != u64::from(algorithm_version(stage)) {
         let now_alg = algorithm_version(stage);
         return (
             false,

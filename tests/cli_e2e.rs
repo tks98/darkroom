@@ -133,6 +133,75 @@ fn run_stack(work: &Path, options: &[&str]) -> String {
 }
 
 #[test]
+fn stacked_wcs_and_exposures_follow_the_registration_grid_and_kept_subs() {
+    use darkroom::color::TanWcs;
+    let root = tmp_dir("stack_wcs");
+    let subs = root.join("subs");
+    let work = root.join("work");
+    write_lights(&subs, [5.; N_SUBS]);
+    for i in 0..N_SUBS {
+        let path = subs.join(format!("Light_{i:03}.fit"));
+        let mut sub = read_fits(&path).unwrap();
+        if i == 0 {
+            sub.data.fill(0.05); // Fails registration. Its 90 seconds must not count.
+        }
+        let hdr = &mut sub.header;
+        hdr.set_str("DATE-OBS", format!("2026-12-01T21:00:{i:02}.125"));
+        hdr.set_f64("EXPTIME", if i == 0 { 90. } else if i < 4 { 10. } else { 30. });
+        hdr.set_str("CTYPE1", "RA---TAN");
+        hdr.set_str("CTYPE2", "DEC--TAN");
+        hdr.set_f64("CRVAL1", 80. + i as f64);
+        hdr.set_f64("CRVAL2", 12.);
+        hdr.set_f64("CRPIX1", 160.25);
+        hdr.set_f64("CRPIX2", 120.75);
+        hdr.set_f64("CD1_1", -0.001);
+        hdr.set_f64("CD1_2", 0.0002);
+        hdr.set_f64("CD2_1", 0.0002);
+        hdr.set_f64("CD2_2", 0.001);
+        write_mono_f32_fits(&path, W, H, &sub.data, Some(hdr), None, &[]).unwrap();
+    }
+    let solution = |h: &FitsHeader| {
+        let get = |k| h.get_f64(k).unwrap();
+        TanWcs {
+            crval1: get("CRVAL1"), crval2: get("CRVAL2"),
+            crpix1: get("CRPIX1"), crpix2: get("CRPIX2"),
+            cd: [[get("CD1_1"), get("CD1_2")], [get("CD2_1"), get("CD2_2")]],
+        }
+    };
+    for (scale, flags) in [(1., &[][..]), (1., &["--report", "--framing", "max"][..]),
+        (2., &["--drizzle", "2"][..])] {
+        let mut args = vec!["stack", "--cpu", "--work", work.to_str().unwrap(),
+            "--subs", subs.to_str().unwrap(), "--no-dark", "--keep-round", "100", "--keep-fwhm", "100"];
+        args.extend_from_slice(flags);
+        let (ok, log) = darkroom(&args);
+        assert!(ok, "{log}");
+        let log = fs::read_to_string(work.join("logs/stack.log")).unwrap();
+        let reference = log.split_once("(ref #").unwrap().1.split(',').next().unwrap();
+        assert_ne!(reference, "0");
+        let path = subs.join(format!("Light_{reference:0>3}.fit"));
+        let input = solution(&read_fits(&path).unwrap().header);
+        let offsets = log.split_once("(offset ").unwrap().1.split(')').next().unwrap();
+        let (ox, oy) = offsets.split_once(", ").unwrap();
+        let (ox, oy) = (ox.parse::<f64>().unwrap(), oy.parse::<f64>().unwrap());
+        assert!(ox != 0. || oy != 0.);
+        let hdr = read_fits(&work.join("stack.fit")).unwrap().header;
+        assert_eq!(hdr.get_f64("STACKCNT"), Some(7.), "{log}");
+        assert_eq!(hdr.get_f64("LIVETIME"), Some(150.));
+        assert_eq!(hdr.get_str("DATE-OBS"), Some("2026-12-01T21:00:01.125"));
+        assert_eq!(hdr.get_f64("EXPTIME"), None);
+        let output = solution(&hdr);
+        assert_eq!(output.cd[0][0], -0.001 / scale);
+        for (x, y) in [(14., 17.), (210., 183.)] {
+            let (ra, dec) = input.pixel_to_sky(x, y);
+            let (u, v) = output.sky_to_pixel(ra, dec).unwrap();
+            assert!((u - ((x - ox + 0.5) * scale - 0.5)).abs() < 1e-6);
+            assert!((v - ((y - oy + 0.5) * scale - 0.5)).abs() < 1e-6);
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn init_and_stack_synthetic_subs_then_skip() {
     let root = tmp_dir("stack");
     let subs = root.join("subs");
@@ -429,11 +498,14 @@ fn offline_stack_requires_same_request_and_verified_output() {
     fs::rename(&subs, root.join("offline")).unwrap();
     assert!(run_stack(&work, &args).contains("verified saved stack"));
     let base = ["run", "--to", "stack", "--cpu", "--work", w, "--subs", s, "--no-dark"];
-    for extra in [&["--framing", "max"][..], &["--force"][..]] {
+    let saved = fs::read(work.join("stack.fit")).unwrap();
+    for extra in [&["--drizzle", "2"][..], &["--force"][..]] {
         // Restore the record after a forced attempt invalidates it.
         let path = work.join("logs/stack.params.json");
         let rec = fs::read(&path).unwrap();
-        assert!(!darkroom(&[base.as_slice(), extra].concat()).0);
+        let (ok, log) = darkroom(&[base.as_slice(), extra].concat());
+        assert!(!ok && log.contains("cannot scan") && log.contains("subs"), "{log}");
+        assert!(fs::read(work.join("stack.fit")).unwrap() == saved);
         fs::write(path, rec).unwrap();
     }
     fs::write(work.join("stack.fit"), b"truncated").unwrap();
@@ -622,13 +694,14 @@ fn coverage_crop_uses_the_full_canvas_and_preserves_default_records() {
     let record = work.join("logs/stack.params.json");
     let params = || serde_json::from_slice::<serde_json::Value>(&fs::read(&record).unwrap()).unwrap();
     assert!(params()["params"]["request"].get("crop_coverage").is_none());
-    // A v4 single field recorded the unused default as rotate, even offline.
+    // Rebuild a pre-v6 stack once even when no crop was requested.
     let mut old = params();
     old["algorithm"] = 4.into();
     old["params"]["request"]["mosaic_crop"] = "rotate".into();
     fs::write(&record, serde_json::to_vec(&old).unwrap()).unwrap();
     let set = |p| fs::write(&config, format!("[stack]\ncrop_coverage = {p}\n")).unwrap();
     set(0);
+    assert!(run_stack(&work, &args).contains("== stack done"));
     assert!(run_stack(&work, &args).contains("up to date, skipped"));
     set(80);
     let log = run_stack(&work, &args);
