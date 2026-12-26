@@ -4,6 +4,7 @@ use std::{
     fs,
     io::Write,
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
+    time::SystemTime,
 };
 
 pub fn root() -> PathBuf {
@@ -12,7 +13,7 @@ pub fn root() -> PathBuf {
 
 #[derive(Clone)]
 pub struct Entry {
-    pub file: PathBuf,
+    file: PathBuf,
     pub request: Value,
     pub label: String,
     pub work: PathBuf,
@@ -74,7 +75,7 @@ impl Entry {
             })
     }
 
-    fn read(file: PathBuf) -> Option<Self> {
+    fn read(file: PathBuf) -> Option<(SystemTime, Self)> {
         let id = file.file_stem()?.to_str()?;
         if !glib::uuid_string_is_valid(id) || file.extension()? != "json" {
             return None;
@@ -95,13 +96,14 @@ impl Entry {
         {
             return None;
         }
-        Some(Self {
+        let entry = Self {
             file,
             request: r.clone(),
             label: data["label"].as_str()?.to_owned(),
             work,
             complete: data["complete"].as_bool()?,
-        })
+        };
+        Some((m.modified().ok()?, entry))
     }
 
     pub fn resume_request(&self) -> Result<Value> {
@@ -130,7 +132,7 @@ impl Entry {
     }
 }
 
-pub fn list(dir: &Path) -> Result<Vec<Entry>> {
+pub fn list(dir: &Path) -> Result<Vec<(SystemTime, Entry)>> {
     let files = match fs::read_dir(dir) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(vec![]),
@@ -138,10 +140,10 @@ pub fn list(dir: &Path) -> Result<Vec<Entry>> {
     };
     let mut entries: Vec<_> = files
         .flatten()
-        .filter_map(|f| Some((f.metadata().ok()?.modified().ok()?, Entry::read(f.path())?)))
+        .filter_map(|f| Entry::read(f.path()))
         .collect();
     entries.sort_by_key(|(t, _)| std::cmp::Reverse(*t));
-    Ok(entries.into_iter().map(|(_, e)| e).collect())
+    Ok(entries)
 }
 
 #[cfg(test)]
@@ -166,7 +168,8 @@ mod tests {
         let file = index.join(format!("{id}.json"));
         let record = json!({"version":1, "request":request, "label":"M 42", "complete":false});
         fs::write(&file, record.to_string()).unwrap();
-        let interrupted = list(&index).unwrap().remove(0);
+        let (modified, interrupted) = list(&index).unwrap().remove(0);
+        assert_eq!(modified, file.metadata().unwrap().modified().unwrap());
         assert!(interrupted
             .resume_request()
             .unwrap_err()
@@ -178,7 +181,7 @@ mod tests {
         assert_eq!(interrupted.resume_request().unwrap(), expected);
         interrupted.save(true).unwrap();
         fs::remove_dir(&source).unwrap();
-        let saved = list(&index).unwrap().remove(0);
+        let (_, saved) = list(&index).unwrap().remove(0);
         assert_eq!(saved.finished_work().unwrap(), work);
         assert_eq!(saved.request, request);
         fs::remove_dir_all(dir).unwrap();
@@ -203,7 +206,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list(&index).unwrap().len(), 1);
-        let restored = list(&index).unwrap().remove(0);
+        let (_, restored) = list(&index).unwrap().remove(0);
         assert!(restored.resume_request().is_err());
         fs::create_dir_all(&e.work).unwrap();
         fs::write(e.work.join(".darkroom-import.json"), "{}").unwrap();
@@ -219,7 +222,7 @@ mod tests {
         assert_eq!(r["digest"], "fixed");
         assert!(restored.finished_work().is_err());
         e.save(true).unwrap();
-        let done = list(&index).unwrap().remove(0);
+        let (_, done) = list(&index).unwrap().remove(0);
         assert_eq!(done.finished_work().unwrap(), e.work);
         assert!(done.resume_request().is_err());
         fs::remove_dir_all(dir).unwrap();

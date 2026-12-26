@@ -32,11 +32,12 @@ function Invoke-Session($request, [switch]$Reject, [switch]$Validate) {
         return $output
     } finally { $proc.Dispose() }
 }
-$summary = Invoke-Session @{subs=$Subs}
+$summary = Invoke-Session @{subs=$Subs;scan_detail='summary'}
 $scan = ($summary -split [char]10 | Where-Object { $_.StartsWith('@scan ') } | Select-Object -Last 1)
 if (!$scan) { throw 'Missing scan' }
 $data = $scan.Substring(6) | ConvertFrom-Json
 if (!$data.digest) { throw 'Choose a single compatible group.' }
+if ($data.frames.Count -or $data.previews.Count) { throw 'Summary scan included per-frame data.' }
 $request = @{subs=$Subs;work=$work;group=$data.group;digest=$data.digest;look=$data.look;
              separate=$false;mode='recommended';recovery_id=$id;resume=$false}
 Write-Output "Testing in $work"

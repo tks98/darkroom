@@ -19,7 +19,6 @@ enum Event {
     Started(Job),
     Stage(String),
     Progress(u64, u64),
-    Finished(Result<Step>),
 }
 
 enum Step {
@@ -27,7 +26,8 @@ enum Step {
     Setup(Vec<String>, String),
     DarkIssue(PathBuf, String),
     Review(PathBuf, Value, bool),
-    Photo(PathBuf),
+    Photo(PathBuf, gtk::gdk::Texture),
+    Library(Vec<(std::time::SystemTime, library::Entry)>),
     InvalidPhoto(String),
     Saved(PathBuf),
 }
@@ -165,7 +165,7 @@ fn review(source: PathBuf, skip_dark: bool, tx: &Sender<Event>) -> Result<Step> 
         .ok_or("Choose a folder with a UTF-8 path.")?;
     let scan = helper(
         &["--session"],
-        Some(json!({"subs":path,"skip_dark":skip_dark})),
+        Some(json!({"subs":path,"skip_dark":skip_dark,"scan_detail":"samples"})),
         tx,
     )?;
     review_scan(source, scan, skip_dark)
@@ -216,7 +216,10 @@ fn check_validation(response: &Value) -> Result<()> {
 
 fn photo(work: PathBuf, tx: &Sender<Event>) -> Result<Step> {
     validate_finals(&work, tx)?;
-    Ok(Step::Photo(work))
+    // GDK textures are immutable. Decode on the worker, then hand GTK a ready paintable.
+    let texture = gtk::gdk::Texture::from_filename(work.join("final.jpg"))
+        .map_err(|e| format!("Could not display the finished photograph. {e}"))?;
+    Ok(Step::Photo(work, texture))
 }
 
 fn export(from: &Path, to: PathBuf, tx: &Sender<Event>) -> Result<Step> {
@@ -353,69 +356,37 @@ impl Window {
         self.actions.set_sensitive(false);
         self.busy.start();
         let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let result = task(&tx);
-            let _ = tx.send(Event::Finished(result));
-        });
+        let worker = gio::spawn_blocking(move || task(&tx));
         let ui = self.clone();
         let start = std::time::Instant::now();
         let mut phase = message.to_owned();
         let mut percent = String::new();
-        glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
-            loop {
-                match rx.try_recv() {
-                    Ok(Event::Started(child)) => {
+        // Only progress needs throttling. Finish immediately on the main context,
+        // even if the entire job took less than one timer interval.
+        let timer = glib::timeout_add_local(std::time::Duration::from_millis(200), move || {
+            for event in rx.try_iter() {
+                match event {
+                    Event::Started(child) => {
                         ui.child.replace(Some(child));
                         // The first stage starts after the durable project checkpoint.
                         ui.cancel.set_visible(!processing);
                     }
-                    Ok(Event::Stage(s)) => {
+                    Event::Stage(s) => {
                         if processing {
                             ui.cancel.set_visible(true);
-                        }
-                        ui.progress.set_visible(false);
-                        if processing {
                             ui.empty.set_title(&s);
                         }
+                        ui.progress.set_visible(false);
                         phase = s;
                         percent.clear();
                     }
-                    Ok(Event::Progress(done, total)) => {
+                    Event::Progress(done, total) => {
                         ui.progress.set_visible(total > 0);
                         if total > 0 {
                             ui.progress
                                 .set_fraction(done.min(total) as f64 / total as f64);
                         }
                         percent = progress_label(done, total);
-                    }
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    result => {
-                        ui.busy.stop();
-                        ui.progress.set_visible(false);
-                        ui.child.replace(None);
-                        ui.cancel.set_visible(false);
-                        ui.actions.set_sensitive(true);
-                        if resuming {
-                            ui.details.set_label(&old_details);
-                            ui.actions.set_visible(true);
-                        }
-                        if processing {
-                            ui.title.set_label(&old_heading);
-                            ui.picture.set_visible(was_photo);
-                            ui.empty.set_visible(!was_photo);
-                            ui.empty.set_child(old_child.as_ref());
-                            ui.empty.set_title(&old_title);
-                            ui.empty.set_description(old_description.as_deref());
-                        }
-                        match result {
-                            Ok(Event::Finished(Err(_))) if !ui.cancel.is_sensitive() => ui
-                                .status
-                                .set_label(if processing {"Cancelled. Open Project library to resume. Your originals are unchanged."} else {"Inspection cancelled. Your originals are unchanged."}),
-                            Ok(Event::Finished(Ok(step))) => ui.display(step),
-                            Ok(Event::Finished(Err(e))) => ui.status.set_label(&e),
-                            _ => ui.status.set_label("The job stopped unexpectedly."),
-                        }
-                        return glib::ControlFlow::Break;
                     }
                 }
             }
@@ -424,15 +395,52 @@ impl Window {
                 .set_label(&format!("{phase}{percent}  ·  {}:{:02}", s / 60, s % 60));
             glib::ControlFlow::Continue
         });
+        let ui = self.clone();
+        glib::spawn_future_local(async move {
+            let result = worker.await;
+            timer.remove();
+            ui.busy.stop();
+            ui.progress.set_visible(false);
+            ui.child.replace(None);
+            ui.cancel.set_visible(false);
+            ui.actions.set_sensitive(true);
+            if resuming {
+                ui.details.set_label(&old_details);
+                ui.actions.set_visible(true);
+            }
+            if processing {
+                ui.title.set_label(&old_heading);
+                ui.picture.set_visible(was_photo);
+                ui.empty.set_visible(!was_photo);
+                ui.empty.set_child(old_child.as_ref());
+                ui.empty.set_title(&old_title);
+                ui.empty.set_description(old_description.as_deref());
+            }
+            match result {
+                Ok(Err(_)) if !ui.cancel.is_sensitive() => ui.status.set_label(if processing {
+                    "Cancelled. Open Project library to resume. Your originals are unchanged."
+                } else {
+                    "Inspection cancelled. Your originals are unchanged."
+                }),
+                Ok(Ok(step)) => ui.display(step),
+                Ok(Err(e)) => ui.status.set_label(&e),
+                Err(_) => ui.status.set_label("The job stopped unexpectedly."),
+            }
+        });
     }
 
-    fn display(&self, step: Step) {
+    fn display(self: &Rc<Self>, step: Step) {
+        if let Step::Library(entries) = step {
+            self.status.set_label("");
+            self.library(entries);
+            return;
+        }
         if let Step::Saved(file) = step {
             self.status.set_label(&format!("Saved {}", file.display()));
             return;
         }
         self.status.set_label("");
-        let finished = matches!(&step, Step::Photo(_));
+        let finished = matches!(&step, Step::Photo(..));
         self.new
             .set_visible(finished || matches!(step, Step::Review(..) | Step::DarkIssue(..)));
         self.jpeg.set_visible(finished);
@@ -520,12 +528,12 @@ impl Window {
                 self.primary.set_visible(false);
                 self.new.set_visible(true);
             }
-            Step::Photo(dir) => {
+            Step::Photo(_, texture) => {
                 self.title.set_label("Finished photograph");
                 self.details.set_label("Your project is saved. Choose JPEG for sharing or 16-bit TIFF for further editing.");
-                self.picture.set_filename(Some(dir.join("final.jpg")));
+                self.picture.set_paintable(Some(texture));
             }
-            Step::Saved(_) => unreachable!(),
+            Step::Saved(_) | Step::Library(_) => unreachable!(),
         }
         self.mode.replace(step);
     }
@@ -598,14 +606,7 @@ impl Window {
         }
     }
 
-    fn library(self: &Rc<Self>) {
-        let entries = match library::list(&library::root()) {
-            Ok(entries) => entries,
-            Err(e) => {
-                self.status.set_label(&e);
-                return;
-            }
-        };
+    fn library(self: &Rc<Self>, entries: Vec<(std::time::SystemTime, library::Entry)>) {
         let dialog = gtk::Window::builder()
             .transient_for(&self.shell)
             .modal(true)
@@ -621,7 +622,7 @@ impl Window {
         if entries.is_empty() {
             list.append(&adw::StatusPage::builder().title("No projects yet").description("Start a photograph to save it here. Use Open project for older photographs.").icon_name("folder-pictures-symbolic").build());
         }
-        for entry in entries {
+        for (modified, entry) in entries {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
             text.set_hexpand(true);
@@ -633,12 +634,9 @@ impl Window {
                 .build();
             title.add_css_class("heading");
             text.append(&title);
-            let name = entry
-                .file
-                .metadata()
-                .and_then(|m| m.modified())
+            let name = modified
+                .duration_since(std::time::UNIX_EPOCH)
                 .ok()
-                .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
                 .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok())
                 .and_then(|dt| dt.format("%x  %H:%M").ok())
                 .map(|v| v.to_string())
@@ -684,7 +682,7 @@ impl Window {
     }
 
     fn show_folder(self: &Rc<Self>) {
-        let Step::Photo(dir) = &*self.mode.borrow() else {
+        let Step::Photo(dir, _) = &*self.mode.borrow() else {
             return;
         };
         let status = self.status.clone();
@@ -701,7 +699,7 @@ impl Window {
     }
 
     fn save(self: &Rc<Self>, extension: &str) {
-        let Step::Photo(dir) = &*self.mode.borrow() else {
+        let Step::Photo(dir, _) = &*self.mode.borrow() else {
             return;
         };
         let from = dir.join(format!("final.{extension}"));
@@ -832,7 +830,11 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     for (button, action) in [
         (&ui.primary, Window::primary as fn(&Rc<Window>)),
         (&new, |ui| ui.run("Checking setup", setup)),
-        (&library, |ui| ui.library()),
+        (&library, |ui| {
+            ui.run("Loading projects", |_| {
+                library::list(&library::root()).map(Step::Library)
+            })
+        }),
         (&open, |ui| ui.choose(true)),
         (&ui.folder, |ui| ui.show_folder()),
         (&ui.jpeg, |ui| ui.save("jpg")),

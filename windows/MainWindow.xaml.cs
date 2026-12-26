@@ -85,6 +85,9 @@ public sealed partial class MainWindow : Window
                     _ => words[1]
                 };
                 Progress.IsIndeterminate = true;
+                // The timer owns elapsed time. Only a new phase needs an immediate
+                // text update, otherwise every progress tick rewrites the live region.
+                UpdateStatus();
             }
         }
         else if (words.Length == 4 && int.TryParse(words[2], out int n)
@@ -93,7 +96,6 @@ public sealed partial class MainWindow : Window
             Progress.IsIndeterminate = false;
             Progress.Value = 100.0 * n / total;
         }
-        UpdateStatus();
     }
 
     private async Task Job(string label, Func<CancellationToken, Task> work, bool cancel = true)
@@ -226,7 +228,8 @@ public sealed partial class MainWindow : Window
         source = path;
         Heading.Text = Path.GetFileName(path);
         Details.Text = "";
-        try { scan = await Engine.Run(["--session"], new { subs = path, group }, Report, ct); }
+        // Review shows aggregate counts. Keep per-frame reports and JPEGs out of the UI process.
+        try { scan = await Engine.Run(["--session"], new { subs = path, group, scan_detail = "summary" }, Report, ct); }
         catch
         {
             CanvasMessage("Drop a Seestar folder here", "Choose the folder with your original Light FITS files.");
@@ -415,9 +418,19 @@ public sealed partial class MainWindow : Window
                 // Listing is cheap. Verify both files only when the user opens a project.
                 string status = !item.Finished ? "Interrupted" : failedChecks.Contains(item.Work)
                     ? "Check failed · open to retry" : "Open to verify";
-                if (item.Finished && Uri.TryCreate(Path.Combine(item.Work, "final.jpg"), UriKind.Absolute, out var uri)
-                    && uri.IsFile)
-                    thumbnail.Source = new BitmapImage { DecodePixelWidth = 136, UriSource = uri };
+                // Defer remote file access and decoding until ListView realizes this row.
+                if (item.Finished)
+                {
+                    thumbnail.Tag = item.Work;
+                    thumbnail.Loaded += static (sender, _) =>
+                    {
+                        var image = (Image)sender;
+                        if (Uri.TryCreate(Path.Combine((string)image.Tag, "final.jpg"), UriKind.Absolute, out var uri)
+                            && uri.IsFile)
+                            image.Source = new BitmapImage { DecodePixelWidth = 136, UriSource = uri };
+                    };
+                    thumbnail.Unloaded += static (sender, _) => ((Image)sender).Source = null;
+                }
                 row.Children.Add(thumbnail);
                 var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 275 };
                 info.Children.Add(new TextBlock { Text = item.Title, FontSize = 17, TextTrimming = TextTrimming.CharacterEllipsis });
