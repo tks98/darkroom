@@ -331,6 +331,8 @@ Recovery is available for jobs started by this version of the app once initializ
 
 For an exposure folder, **Resume processing** checks completed stages as described above. For a single image, **Restart processing** reads the original and runs the whole job again.
 
+In the development build after Build 25, Darkroom automatically retries once if Core ML stops with a specific tensor shape error during noise reduction. It checks the saved exposure project before continuing. If the retry fails, the project stays in the library. Cancelling processing stops the retry too.
+
 If you see **Recover your library**, close other copies of Darkroom. Check that you can access the folder under **Show library folder**, then choose **Retry**. If the index is damaged, compare the project and import counts under **Restore backup** and **Keep readable entries**. Choose the list you want to use. **Start an empty library** appears only when neither list is available. Darkroom keeps the old index files in a private `Recovery-…` folder under Application Support → Darkroom. Your project folders and edit histories stay in place.
 
 If you rename a project and later move it back, Darkroom follows the latest edits when it can establish which history is newer. If the histories conflict, it keeps both and explains how to reopen either one. Agent sharing stays tied to the original path. If Darkroom says your edits were saved but the recovery copy failed, keep the primary history file. Check free space and folder permissions, then reopen to retry the backup.

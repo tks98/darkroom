@@ -343,6 +343,63 @@ precondition(retry.error?.contains("source is unavailable") == true && retry.job
 precondition(retry.error?.contains(missing.path) == true)
 try FileManager.default.createDirectory(at:missing,withIntermediateDirectories:false)
 try interrupted.checkRecoveryFiles()
+// Inject a helper failure without crashing the test process. A retry must
+// preserve the complete request and use the same validated recovery path.
+precondition(DenoiseAbort.matches("MPSGraphTensorData.mm:266: shape.count = 0 != strides.count = 4"))
+precondition(!DenoiseAbort.matches("MPSGraphTensorData.mm: another error"))
+precondition(!DenoiseAbort.matches("shape.count = 0 != strides.count = 4"))
+do {
+    var attempts = [ImportRequest]()
+    var retries = 0
+    try interrupted.process(resume:false, handle:OperationHandle(), onRetry:{ retries += 1 }) { payload in
+        attempts.append(payload)
+        if attempts.count == 1 { throw DenoiseAbort() }
+    }
+    precondition(retries == 1 && attempts.count == 2)
+    precondition(attempts[0].resume == false && attempts[1].resume == true)
+    var expected = request
+    expected.resume = true
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let actualBytes = try encoder.encode(attempts[1])
+    let expectedBytes = try encoder.encode(expected)
+    precondition(actualBytes == expectedBytes)
+
+    attempts.removeAll()
+    do {
+        try interrupted.process(resume:true, handle:OperationHandle(), onRetry:{}) { payload in
+            attempts.append(payload)
+            throw DenoiseAbort()
+        }
+        preconditionFailure("Repeated failure hidden")
+    } catch is DenoiseAbort { precondition(attempts.count == 2) }
+
+    let cancelled = OperationHandle()
+    do {
+        try interrupted.process(resume:false, handle:cancelled, onRetry:{ preconditionFailure() }) { _ in
+            cancelled.cancel()
+            throw DenoiseAbort()
+        }
+        preconditionFailure("Cancelled operation restarted")
+    } catch is CancellationError {}
+    do {
+        try interrupted.process(resume:false, handle:OperationHandle(), onRetry:{ preconditionFailure() }) { _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        preconditionFailure("Disk error hidden")
+    } catch let error as CocoaError { precondition(error.code == .fileWriteOutOfSpace) }
+
+    var singleRequest = request
+    singleRequest.image_mode = "linear"
+    let single = InterruptedImport(id:token, folder:work, request:singleRequest, scan:scan)
+    do {
+        try single.process(resume:false, handle:OperationHandle(), onRetry:{ preconditionFailure() }) { _ in
+            throw DenoiseAbort()
+        }
+        preconditionFailure("Single-image import restarted")
+    } catch is DenoiseAbort {}
+    print("Bounded Core ML recovery and cancellation passed")
+}
 func recoveryWithDark(skip: Bool) -> InterruptedImport {
     var payload = request
     payload.library = root.appendingPathComponent("Missing darks").path

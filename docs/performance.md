@@ -458,10 +458,18 @@ Full CLI runs used the galaxy and nebula presets with stars kept, Metal stacking
 
 Before those repeats, one optimized M42 process aborted inside Apple MPSGraph during its first Core ML prediction with a shape and stride rank assertion. Resuming from the saved colour stage succeeded and reproduced the files. The inference code, model and batch shapes were unchanged. The cause is unresolved. A recurrence warrants comparing the same input on both builds with a separate, fresh Core ML cache.
 
+On the M1 Max, six fresh helper processes replayed denoise from the same nine-exposure M42 colour result, alternating the regular cache and a separate initially empty model cache. Each run removed the saved prediction before inference (stride 192, batch 8). All six denoised FITS files matched byte for byte. None reproduced the abort.
+
+The Mac app now retries once in a fresh helper after a denoise-stage SIGABRT with the specific MPSGraphTensorData rank assertion. This uses the normal exposure-project resume checks. It does not change CLI inference or retry single-image imports. A separate test injected that signal and diagnostic at the denoise stage, then ran the real helper again. Stacking and colour calibration each ran once. All 14 FITS, TIFF and JPEG files matched an uninterrupted run byte for byte. This tests recovery, not the cause of the original abort.
+
 ### Desktop behavior
 
 - The Mac submits a queued render on slider release instead of waiting out the 180 ms coalescing interval. It decodes ordinary preview TIFFs on the render queue and reuses the image on Apply. TIFFs larger than 96 MiB keep lazy decoding. The histogram samples off the main thread and reuses its bins across redraws. A synthetic 2,000 × 3,773 RGB16 test measured about 26 ms of image preparation and sampling moved off the UI thread. This is component time, not a frame rate.
 - Windows loads library thumbnails when their rows appear. Elapsed text updates on timer ticks and phase changes while the progress bar still follows individual updates.
 - Linux reads library records and decodes finished photos on a worker. The main loop receives completion directly instead of waiting for the next 200 ms progress tick. In a GLib harness on Mac, the median wait after 11 synthetic jobs fell from about 103 ms to under 1 ms.
 
-The Windows and Linux desktop changes still need native checks with the updated helper. Exercise a long library, a disconnected drive, cancellation and recovery, then open and export both formats. The [candidate checks](releases/beta2-desktop-checks.md) describe the earlier builds.
+On 26 December 2026, [Linux Build 17](https://github.com/tks98/darkroom/actions/runs/51971841862) from `a526b77` passed an installed desktop test on an offline Ubuntu 24.04 x86-64 VM. The installed client and helper matched the build artifacts. This was a CPU test with models and colour data staged in advance. It used nine 1024 × 1280 central crops of 30-second S30 Pro M42 exposures, without a master dark or StarNet.
+
+After cancellation, Resume requested the disconnected exposure folder. Reconnecting it resumed at colour calibration with an unchanged stack. Both exports matched the project's JPEG and 16-bit TIFF byte for byte. With the source offline again, the app reopened the saved photograph after relaunch from a library containing the real project and 200 synthetic entries. The library directory and record had permissions 0700 and 0600. Removing the package preserved the original crops, stack, project marker, finished files, exports and library record.
+
+Windows still needs the same installed desktop checks with the updated helper. The [candidate checks](releases/beta2-desktop-checks.md) describe the earlier builds.
