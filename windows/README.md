@@ -4,7 +4,7 @@ This first Windows desktop build uses WinUI 3 and the same Rust workspace helper
 
 ## Beta 2 source candidate
 
-Build 13 is the [Beta 2 candidate](../docs/releases/desktop-beta.2.md). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
+Build 13 is the [Beta 2 candidate](../docs/releases/desktop-beta.2.md). The packaging script on this branch defaults to Build 16 for [performance testing](../docs/performance.md#desktop-behavior). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
 
 **Upgrading from Beta 1.** Close Darkroom and install the newer MSI under the same Windows account. Keep the projects and [library records](#continue-an-interrupted-session). You can open and export a finished photo while the originals are disconnected. Before resuming an interrupted project, reconnect the originals at the same drive letter and path. The stacking algorithm changed, so the first resume can rebuild the stack and take as long as a new run.
 
@@ -45,6 +45,8 @@ The output lives under `target\windows-preview`. Use a new MSI version for each 
 Run `windows\test-recovery.ps1 -Subs $folder` with a small compatible light folder after installing the preview and its models. It creates a separate temporary project, checks rejection of a wrong recovery identifier and concurrent access, then regenerates a missing TIFF and compares the bytes and stack modification time.
 
 To check the footer, open one Darkroom window on the Windows desktop and wait for setup to finish. Start `.\windows\test-status.ps1` in PowerShell and leave it running. Process a photograph with denoising enabled. Wait for the script to report a pass before exporting. It reads the live footer through Windows UI Automation and checks that the original hardware summary returns after denoising. To test recovery, start the script just before resuming an interrupted job that still needs denoising.
+
+To check library thumbnails, use a test library longer than the window. Put a finished project at each end and include a disposable project with a damaged preview. Restart Darkroom with the original exposures offline. In **Library**, press **End** and then **Home**. Check that both finished thumbnails appear when their rows come into view, that the damaged preview stays blank and that the valid projects still open.
 
 The optional [CUDA CLI](../docs/install.md#cuda-on-an-nvidia-gpu-windows-or-linux) uses a separate target directory. To test registration and the missing-DLL case on an NVIDIA PC, put CUDA 12 and cuDNN 9 on the test process PATH, then run the following with an existing stack and config.
 

@@ -1,6 +1,6 @@
 # Build a per-user DirectML MSI. Requires Python 3, .NET 8 SDK, WiX 4 plus UI
 # and Visual Studio 2022 Build Tools.
-param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.13",
+param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.16",
       [string]$Python = "python")
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
@@ -10,8 +10,20 @@ $app = Join-Path $stage 'app'
 $engine = Join-Path $app 'engine'
 New-Item -Type Directory -Path $stage | Out-Null
 $messages = Join-Path $stage 'cargo.jsonl'
-$process = Start-Process cargo -ArgumentList "build --release --locked --target-dir `"$RustTarget`" --bin darkroom --example workspace --message-format=json-render-diagnostics" -RedirectStandardOutput $messages -NoNewWindow -Wait -PassThru
-if ($process.ExitCode) { throw 'Rust build failed' }
+# Wait for Cargo itself. Start-Process -Wait also waits for background
+# processes started by the MSVC tools, even after the build has finished.
+$build = [Diagnostics.ProcessStartInfo]::new('cargo', "build --release --locked --target-dir `"$RustTarget`" --bin darkroom --example workspace --message-format=json-render-diagnostics")
+$build.WorkingDirectory = $PWD.Path
+$build.UseShellExecute = $false
+$build.RedirectStandardOutput = $true
+$process = [Diagnostics.Process]::Start($build)
+try {
+    $output = [IO.File]::Create($messages)
+    try { $process.StandardOutput.BaseStream.CopyTo($output) }
+    finally { $output.Dispose() }
+    $process.WaitForExit()
+    if ($process.ExitCode) { throw 'Rust build failed' }
+} finally { $process.Dispose() }
 dotnet publish windows\Darkroom.csproj -c Release -o $app
 if ($LASTEXITCODE) { throw 'WinUI build failed' }
 # Unpackaged publish can omit the local resource index and compiled XAML.

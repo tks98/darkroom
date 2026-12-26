@@ -392,6 +392,27 @@ public sealed partial class MainWindow : Window
             }
         }, false);
 
+    private static async Task LoadThumbnail(Image image, string work)
+    {
+        // Give each realization its own bitmap. Scrolling away can detach it
+        // while a slow project drive is still opening the file.
+        var bitmap = new BitmapImage { DecodePixelWidth = 136 };
+        image.Source = bitmap;
+        try
+        {
+            var file = await StorageFile.GetFileFromPathAsync(Path.Combine(work, "final.jpg"));
+            if (image.Source != bitmap) return;
+            using var stream = await file.OpenReadAsync();
+            if (image.Source == bitmap) await bitmap.SetSourceAsync(stream);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or OperationCanceledException
+            or System.Runtime.InteropServices.COMException)
+        {
+            // Missing or damaged previews must not prevent opening another project.
+            if (image.Source == bitmap) image.Source = null;
+        }
+    }
+
     private async void ShowLibrary(object sender, RoutedEventArgs e) =>
         await Job("Loading projects", async ct =>
         {
@@ -418,18 +439,18 @@ public sealed partial class MainWindow : Window
                 // Listing is cheap. Verify both files only when the user opens a project.
                 string status = !item.Finished ? "Interrupted" : failedChecks.Contains(item.Work)
                     ? "Check failed · open to retry" : "Open to verify";
-                // Defer remote file access and decoding until ListView realizes this row.
+                // Load from the row lifecycle, even when the image has no source yet.
                 if (item.Finished)
                 {
-                    thumbnail.Tag = item.Work;
-                    thumbnail.Loaded += static (sender, _) =>
+                    // WinUI also uses the first row for layout. Its unload event
+                    // can clear the preview while that row is still visible.
+                    if (list.Items.Count == 0)
+                        dialog.Opened += async (_, _) => await LoadThumbnail(thumbnail, item.Work);
+                    else
                     {
-                        var image = (Image)sender;
-                        if (Uri.TryCreate(Path.Combine((string)image.Tag, "final.jpg"), UriKind.Absolute, out var uri)
-                            && uri.IsFile)
-                            image.Source = new BitmapImage { DecodePixelWidth = 136, UriSource = uri };
-                    };
-                    thumbnail.Unloaded += static (sender, _) => ((Image)sender).Source = null;
+                        row.Loaded += async (_, _) => await LoadThumbnail(thumbnail, item.Work);
+                        row.Unloaded += (_, _) => thumbnail.Source = null;
+                    }
                 }
                 row.Children.Add(thumbnail);
                 var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 275 };
