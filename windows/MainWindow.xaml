@@ -1,4 +1,4 @@
-<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Beta 1"
+<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Beta 2"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" AllowDrop="True"
@@ -18,8 +18,8 @@
     <Image x:Name="Photo" Stretch="Uniform" AutomationProperties.Name="Finished photograph"/>
     <StackPanel x:Name="Welcome" Spacing="12" VerticalAlignment="Center" Padding="24">
      <FontIcon Glyph="&#xE8B9;" FontSize="42" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
-     <TextBlock Text="Drop a Seestar folder here" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Center"/>
-     <TextBlock Text="Choose the folder with your original Light FITS files." TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+     <TextBlock x:Name="CanvasTitle" Text="Drop a Seestar folder here" Style="{StaticResource TitleTextBlockStyle}" TextWrapping="Wrap" TextAlignment="Center"/>
+     <TextBlock x:Name="CanvasHint" Text="Choose the folder with your original Light FITS files." TextWrapping="Wrap" TextAlignment="Center" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
     </StackPanel>
    </Grid>
    <ScrollViewer x:Name="Panel" Grid.Column="1">
@@ -54,6 +54,6 @@
     </StackPanel>
    </ScrollViewer>
   </Grid>
-  <TextBlock x:Name="Hardware" Grid.Row="2" Padding="20,9" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+  <TextBlock x:Name="Hardware" AutomationProperties.AutomationId="HardwareStatus" Grid.Row="2" Padding="20,9" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
  </Grid>
 </Window>

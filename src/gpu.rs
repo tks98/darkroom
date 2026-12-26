@@ -2,8 +2,8 @@
 //!
 //! Architecture:
 //! - Fused shared-memory RCD debayer (`rcd_debayer_batch`) in 3D batches of `BATCH_FRAMES`,
-//!   writing f16-packed RGB (`8 B/px`) with zero intermediate `green_band` buffer.
-//! - Batched 3D homography warp (`warp_rgb_batch`) writing f16-packed SIMDgroup-tiled AoSoA
+//!   writing shared-exponent RGB (`8 B/px`) with zero intermediate `green_band` buffer.
+//! - Batched 3D homography warp (`warp_rgb_batch`) writing packed SIMDgroup-tiled AoSoA
 //!   `strip_all` (`8 B/px`, 32-pixel tiles) so all `n_frames` for a 32-pixel SIMDgroup stay
 //!   L2-cache resident across all Winsorized sigma-clipping iterations.
 //! - Single storage buffer per group for all `DebayerParams`/`WarpParams` + dynamic uniform
@@ -55,8 +55,8 @@ struct WarpParams {
     oy: i32,
     frame_idx: u32,
     n_frames: u32,
-    h00: f32, h01: f32, h02: f32, _p1: f32,
-    h10: f32, h11: f32, h12: f32, _p2: f32,
+    h00_delta: f32, h01: f32, h02: f32, _p1: f32,
+    h10: f32, h11_delta: f32, h12: f32, _p2: f32,
     h20: f32, h21: f32, h22: f32, _p3: f32,
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
     offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
@@ -121,6 +121,28 @@ fn gpu_strip_height(width: usize, frames: usize, pixel_bytes: usize, target: usi
         return Err(StageError::new(format!("GPU cannot bind a strip of {width} columns and {frames} frames, reduce framing or use --cpu")));
     }
     Ok(height)
+}
+
+// Each RGB slot holds a debayered band in packed RGBA16. A rotated frame
+// may need all its rows even for a one-row output strip.
+fn rgb_batch_frames(stride: usize, frames: usize, limit: u64) -> Result<usize> {
+    let bytes = (stride as u64).checked_mul(8).filter(|&n| n != 0)
+        .ok_or_else(|| StageError::new("invalid GPU RGB band dimensions"))?;
+    let slots = (limit / bytes).min(BATCH_FRAMES as u64) as usize;
+    if slots == 0 {
+        return Err(StageError::new("one GPU RGB band exceeds the device binding limit"));
+    }
+    Ok(slots.min(frames))
+}
+
+#[test]
+fn rotated_rgb_bands_respect_binding_limits() {
+    let stride = 3840 * 2160;
+    for (mib, expected) in [(64, 1), (128, 2), (512, 8)] {
+        assert_eq!(rgb_batch_frames(stride, 1500, mib << 20).unwrap(), expected);
+    }
+    assert_eq!(rgb_batch_frames(stride, 3, 512 << 20).unwrap(), 3);
+    assert!(rgb_batch_frames(stride, 1500, 63 << 20).is_err());
 }
 
 #[test]
@@ -407,6 +429,52 @@ impl GpuStacker {
         Ok((height.min(rows as usize), stride))
     }
 
+    fn strip_layout(&self, width: usize, height: usize, frames: usize, pixel_bytes: usize, maps: bool)
+        -> Result<(usize, u64)>
+    {
+        let target = (1usize << 30)
+            .min(self.max_storage_binding as usize / 2)
+            .min(self.max_buffer as usize);
+        let rows = gpu_strip_height(width, frames, pixel_bytes, target,
+            self.max_storage_binding.min(self.max_buffer))?;
+        self.map_layout(rows.min(height), width, maps)
+    }
+
+    /// Only deterministic device limits permit CPU fallback. Never retry
+    /// failed reads, map writes or arbitrary device errors on the CPU.
+    pub(crate) fn check_capacity(
+        &self, src_w: usize, src_h: usize, canvas: Canvas, scale: usize,
+        homographies: &[Homography], maps: bool,
+    ) -> Result<()> {
+        let (width, height) = (canvas.width * scale, canvas.height * scale);
+        let (rows, _) = self.strip_layout(width, height, homographies.len(),
+            if scale > 1 { 16 } else { 8 }, maps)?;
+        let limit = self.max_storage_binding.min(self.max_buffer);
+        let full_bytes = (src_w as u64).saturating_mul(src_h as u64)
+            .saturating_mul(if scale > 1 { 2 } else { 8 });
+        if full_bytes <= limit {
+            return Ok(());
+        }
+        // On small adapters, check actual bands before rejecting a large
+        // sensor. This also accounts for the extra CFA rows used by RCD.
+        for y in (0..height).step_by(rows) {
+            let n = rows.min(height - y);
+            for h in homographies {
+                let cfa_rows = if scale > 1 {
+                    source_band_for_strip_scaled(src_h, canvas, scale, y, n, h).1
+                } else {
+                    let (first, band) = source_band_for_strip(src_h, canvas, y, n, h);
+                    rgb_batch_frames(src_w * band, homographies.len(), limit)?;
+                    (first + band + CFA_MARGIN).min(src_h) - first.saturating_sub(CFA_MARGIN)
+                };
+                if (src_w * cfa_rows * 2).next_multiple_of(4) as u64 > limit {
+                    return Err(StageError::new("one GPU CFA band exceeds the device binding limit"));
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The optional fourth output shares the blue plane's staging buffer and
     /// map_async callback. The normal entry points do not bind or store any maps.
     fn reduction(
@@ -548,20 +616,14 @@ impl GpuStacker {
         let out_h = canvas.height;
         let npix_total = out_w * out_h;
 
-        // strip_all_buf holds f16-packed RGB+valid (8 B/px) in 32-pixel SIMDgroup tiles:
+        // strip_all_buf holds packed RGB+weight (8 B/px) in 32-pixel SIMDgroup tiles:
         // half the memory of vec4<f32>, so strips are twice as tall and debayer overlap drops.
-        let max_strip_bytes = (1usize << 30)
-            .min(self.max_storage_binding as usize / 2)
-            .min(self.max_buffer as usize);
-        let strip_h_max = gpu_strip_height(out_w, n_frames, 8, max_strip_bytes,
-            self.max_storage_binding.min(self.max_buffer))?.min(out_h);
-
-        let (strip_h_max, map_stride) = self.map_layout(strip_h_max, out_w, maps.is_some())?;
+        let (strip_h_max, map_stride) = self.strip_layout(out_w, out_h, n_frames, 8, maps.is_some())?;
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
         let strip_all_bytes = (max_tiles * 32 * n_frames * 8) as u64;
         let strip_all_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("strip_all_f16_tiled"),
+            label: Some("strip_all_rgb_tiled"),
             size: strip_all_bytes,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
@@ -732,12 +794,13 @@ impl GpuStacker {
 
         let band_cap_rows = max_bh_all.max(1).min(src_h);
         let rgb_stride = src_w * band_cap_rows;
-        if (BATCH_FRAMES * rgb_stride * 8) as u64 > self.max_storage_binding.min(self.max_buffer) {
-            return Err(StageError::new("GPU RGB band exceeds storage binding limit, use --cpu").into());
+        let batch_frames = rgb_batch_frames(rgb_stride, n_frames, self.max_storage_binding.min(self.max_buffer))?;
+        if batch_frames < BATCH_FRAMES.min(n_frames) {
+            log(&format!("stack: using {batch_frames} RGB slots within GPU binding limits"));
         }
         let rgb_batch_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rgb_batch_f16"),
-            size: (BATCH_FRAMES * rgb_stride * 8) as u64,
+            label: Some("rgb_batch_packed"),
+            size: (batch_frames * rgb_stride * 8) as u64,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
         });
@@ -756,7 +819,7 @@ impl GpuStacker {
             mapped_at_creation: false,
         });
         let u_stride = self.uniform_align.max(std::mem::size_of::<BatchUniform>() as u64);
-        let max_batches = n_frames.div_ceil(BATCH_FRAMES).max(1);
+        let max_batches = n_frames.div_ceil(batch_frames).max(1);
         let bu_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("batch_uniforms"),
             size: (max_batches as u64) * u_stride,
@@ -1034,8 +1097,9 @@ impl GpuStacker {
                         oy: canvas.oy,
                         frame_idx: f as u32,
                         n_frames: n_frames as u32,
-                        h00: h[0] as f32, h01: h[1] as f32, h02: h[2] as f32, _p1: 0.0,
-                        h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
+                        // Subtract the identity component in f64 before narrowing.
+                        h00_delta: (h[0] - h[8]) as f32, h01: h[1] as f32, h02: h[2] as f32, _p1: 0.0,
+                        h10: h[3] as f32, h11_delta: (h[4] - h[8]) as f32, h12: h[5] as f32, _p2: 0.0,
                         h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
                         scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
                         offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], feather_px,
@@ -1045,11 +1109,11 @@ impl GpuStacker {
                 self.queue.write_buffer(&wp_buf, 0, bytemuck::cast_slice(&wp_cpu));
 
                 let g_len = group.frames.len();
-                let n_batches = g_len.div_ceil(BATCH_FRAMES);
+                let n_batches = g_len.div_ceil(batch_frames);
                 let mut batch_max_bh: Vec<(u32, u32)> = Vec::with_capacity(n_batches);
                 for b_idx in 0..n_batches {
-                    let b_start = b_idx * BATCH_FRAMES;
-                    let b_len = (g_len - b_start).min(BATCH_FRAMES);
+                    let b_start = b_idx * batch_frames;
+                    let b_len = (g_len - b_start).min(batch_frames);
                     let max_bh = dp_cpu[b_start..b_start + b_len]
                         .iter()
                         .map(|d| d.band_h)
@@ -1259,13 +1323,7 @@ impl GpuStacker {
         let inv_scale = 1.0_f32 / (scale as f32);
 
         // strip_drizzle_buf holds vec4<u32> (16 B/px: per-channel f16 val+weight) in 32-px tiles
-        let max_strip_bytes = (1usize << 30)
-            .min(self.max_storage_binding as usize / 2)
-            .min(self.max_buffer as usize);
-        let strip_h_max = gpu_strip_height(out_w, n_frames, 16, max_strip_bytes,
-            self.max_storage_binding.min(self.max_buffer))?.min(out_h);
-
-        let (strip_h_max, map_stride) = self.map_layout(strip_h_max, out_w, maps.is_some())?;
+        let (strip_h_max, map_stride) = self.strip_layout(out_w, out_h, n_frames, 16, maps.is_some())?;
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
         let strip_drizzle_buf = self.device.create_buffer(&wgpu::BufferDescriptor {

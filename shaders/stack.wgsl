@@ -1,15 +1,52 @@
 // Cross-platform WebGPU (WGSL) compute shaders for darkroom stacking:
 //   1. rcd_debayer_batch:      Fused 2-pass RCD debayering in threadgroup shared memory
 //                              (16x16 workgroup, 22x22 CFA + 18x18 green tile), batched in 3D,
-//                              writing f16-packed RGB (8 B/px).
+//                              writing shared-exponent RGB (8 B/px).
 //   2. warp_rgb_batch:         Batched 3D clamped Catmull-Rom bicubic (or bilinear) homography
-//                              warp + add+scale norm, writing f16-packed SIMDgroup-tiled AoSoA
+//                              warp + add+scale norm, writing packed SIMDgroup-tiled AoSoA
 //                              strip_all (8 B/px, 32-pixel tiles for L2-resident stacking).
 //   3. winsorized_stack_strip: Weighted Winsorized sigma-clipped stacking in full 32-bit float
 //                              over L2-cache-resident 32-pixel tiles.
 //
-// Uses standard WGSL `pack2x16float` / `unpack2x16float` (zero optional shader extensions across
-// Metal on macOS, DirectX 12 on Windows, and Vulkan on Windows/Linux).
+// RGB intermediates share one exponent. Rounding each component to binary16
+// after both demosaicing and warping was enough to flip borderline sigma cuts.
+// Layout, low bit first: signed R/G/B (19 bits each), exponent (6), tag (1).
+// The top bit is free in the old layout because the feather weight is nonnegative.
+fn pack_rgb(c: vec3<f32>) -> vec2<u32> {
+    let a = abs(c);
+    let peak = max(a.r, max(a.g, a.b));
+    // A very bright channel can consume the precision needed by another.
+    // Keep separate exponents if a component would have fewer than ten
+    // fraction bits. The explicit weight is one for these samples.
+    if (min(a.r, min(a.g, a.b)) < peak / 128.0 && peak <= 65504.0) {
+        return vec2<u32>(pack2x16float(c.rg), pack2x16float(vec2<f32>(c.b, 1.0)));
+    }
+    // The six exponent bits cover powers of two from -31 through 32.
+    // Scaling by 2^(17 - (e - 127)) places the leading bit at bit 17.
+    let e = clamp(bitcast<u32>(peak) >> 23u, 96u, 159u);
+    let scale = bitcast<f32>((127u + 17u + 127u - e) << 23u);
+    // At the top of a binade rounding can carry into the sign bit.
+    let bounded = clamp(round(c * scale), vec3<f32>(-262143.0), vec3<f32>(262143.0));
+    let bits = vec3<u32>(vec3<i32>(bounded)) & vec3<u32>(0x7ffffu);
+    return vec2<u32>(bits.r | (bits.g << 19u),
+                     (bits.g >> 13u) | (bits.b << 6u) | ((e - 96u) << 25u) | 0x80000000u);
+}
+
+fn unpack_rgb(p: vec2<u32>) -> vec3<f32> {
+    let bits = vec3<u32>(p.x, (p.x >> 19u) | (p.y << 13u), p.y >> 6u);
+    // Move bit 18 to the sign position, then sign-extend all three channels.
+    let values = bitcast<vec3<i32>>(bits << vec3<u32>(13u)) >> vec3<u32>(13u);
+    let e = 96u + ((p.y >> 25u) & 63u);
+    return vec3<f32>(values) * bitcast<f32>((e - 17u) << 23u);
+}
+
+fn unpack_sample(p: vec2<u32>) -> vec4<f32> {
+    if ((p.y & 0x80000000u) != 0u) {
+        return vec4<f32>(unpack_rgb(p), 1.0);
+    }
+    // Missing pixels and feathered borders still store an explicit weight.
+    return vec4<f32>(unpack2x16float(p.x), unpack2x16float(p.y));
+}
 
 struct DebayerParams {
     src_w: u32,
@@ -36,8 +73,8 @@ struct WarpParams {
     frame_idx: u32,
     n_frames: u32,
     // Inverse homography H: reference (rx, ry) -> source (sx, sy)
-    h00: f32, h01: f32, h02: f32, _p1: f32,
-    h10: f32, h11: f32, h12: f32, _p2: f32,
+    h00_delta: f32, h01: f32, h02: f32, _p1: f32,
+    h10: f32, h11_delta: f32, h12: f32, _p2: f32,
     h20: f32, h21: f32, h22: f32, _p3: f32,
     // Per-channel add+scale normalization: out_c = raw_c * scale_c + offset_c
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
@@ -240,13 +277,10 @@ fn rcd_debayer_batch(
     }
 
     let out_idx = batch_slot * bu_d.rgb_stride + gid.y * dp.src_w + gid.x;
-    rgb_batch_out[out_idx] = vec2<u32>(
-        pack2x16float(vec2<f32>(r, g)),
-        pack2x16float(vec2<f32>(b, 1.0)),
-    );
+    rgb_batch_out[out_idx] = pack_rgb(vec3<f32>(r, g, b));
 }
 
-// ---------- Kernel 2: Batched 3D homography warp -> tiled f16 strip_all ----------
+// ---------- Kernel 2: Batched 3D homography warp -> tiled RGB strip_all ----------
 
 @group(0) @binding(0) var<storage, read> rgb_batch_in: array<vec2<u32>>;
 @group(0) @binding(1) var<storage, read_write> strip_all_w: array<vec2<u32>>;
@@ -268,9 +302,7 @@ fn sample_rgb_batch(slot_base: u32, x: i32, y: i32, w: i32, band_y0: i32, band_h
     let cx = clamp(x, 0, w - 1);
     let cy = clamp(y - band_y0, 0, band_h - 1);
     let p = rgb_batch_in[slot_base + u32(cy * w + cx)];
-    let rg = unpack2x16float(p.x);
-    let ba = unpack2x16float(p.y);
-    return vec3<f32>(rg.x, rg.y, ba.x);
+    return unpack_sample(p).xyz;
 }
 
 @compute @workgroup_size(32, 8, 1)
@@ -293,25 +325,28 @@ fn warp_rgb_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
     let rx = f32(i32(gid.x) + wp.ox);
     let ry = f32(i32(wp.y0 + gid.y) + wp.oy);
 
-    let denom = wp.h20 * rx + wp.h21 * ry + wp.h22;
+    // Interpolate using the displacement from the integer canvas position.
+    // Adding a small fraction to a large f32 coordinate first would lose it.
+    let perspective = wp.h20 * rx + wp.h21 * ry;
+    let denom = perspective + wp.h22;
     if (abs(denom) < 1e-8) {
         strip_all_w[out_idx] = vec2<u32>(0u, 0u);
         return;
     }
-    let sx = (wp.h00 * rx + wp.h01 * ry + wp.h02) / denom;
-    let sy = (wp.h10 * rx + wp.h11 * ry + wp.h12) / denom;
-
+    let dx = (wp.h00_delta * rx + wp.h01 * ry + wp.h02 - rx * perspective) / denom;
+    let dy = (wp.h10 * rx + wp.h11_delta * ry + wp.h12 - ry * perspective) / denom;
+    let sx = rx + dx;
+    let sy = ry + dy;
     let w = i32(wp.src_w);
     let h = i32(wp.src_h);
-    if (sx < 0.0 || sy < 0.0 || sx > f32(w - 1) || sy > f32(h - 1)) {
+    if (dx < -rx || dy < -ry || dx > f32(w - 1) - rx || dy > f32(h - 1) - ry) {
         strip_all_w[out_idx] = vec2<u32>(0u, 0u);
         return;
     }
-
-    let x0 = i32(floor(sx));
-    let y0 = i32(floor(sy));
-    let fx = sx - f32(x0);
-    let fy = sy - f32(y0);
+    let x0 = i32(rx) + i32(floor(dx));
+    let y0 = i32(ry) + i32(floor(dy));
+    let fx = fract(dx);
+    let fy = fract(dy);
     let by0 = i32(wp.band_y0);
     let bh = i32(wp.band_h);
     let slot_base = batch_slot * bu_w.rgb_stride;
@@ -359,6 +394,10 @@ fn warp_rgb_batch(@builtin(global_invocation_id) gid: vec3<u32>) {
         let t = clamp(edge_d / wp.feather_px, 0.0, 1.0);
         fw = max(1e-3, t * t * (3.0 - 2.0 * t));
     }
+    if (fw == 1.0) {
+        strip_all_w[out_idx] = pack_rgb(rgb);
+        return;
+    }
     strip_all_w[out_idx] = vec2<u32>(
         pack2x16float(vec2<f32>(rgb.x, rgb.y)),
         pack2x16float(vec2<f32>(rgb.z, fw)),
@@ -382,6 +421,10 @@ struct PixelMaps {
     b: vec4<f32>,
 }
 @group(0) @binding(6) var<storage, read_write> maps: array<PixelMaps>;
+
+// Match winsorized_weighted_mean. A spread that collapses during clipping
+// still defines cuts, with a floor for rounding of the plateau centre.
+const MIN_SIGMA: f32 = 1e-7;
 
 fn frame_counts(count: vec3<u32>, low: vec3<u32>, high: vec3<u32>,
                 sum: vec3<f32>, sum2: vec3<f32>) -> PixelMaps {
@@ -420,10 +463,9 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
     var sum_d2 = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
         let p = strip_all_s[tile_base + f * 32u];
-        let ba = unpack2x16float(p.y);
-        if (ba.y > 0.0) {
-            let rg = unpack2x16float(p.x);
-            let v = vec3<f32>(rg.x, rg.y, ba.x);
+        let sample4 = unpack_sample(p);
+        if (sample4.w > 0.0) {
+            let v = sample4.xyz;
             if (count == 0u) {
                 v0 = v;
             }
@@ -445,11 +487,10 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
         var vsum = vec3<f32>(0.0);
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
             let p = strip_all_s[tile_base + f * 32u];
-            let ba = unpack2x16float(p.y);
-            if (ba.y > 0.0) {
-                let rg = unpack2x16float(p.x);
-                let w = weights_s[f] * ba.y;
-                vsum = vsum + vec3<f32>(rg.x, rg.y, ba.x) * w;
+            let sample4 = unpack_sample(p);
+            if (sample4.w > 0.0) {
+                let w = weights_s[f] * sample4.w;
+                vsum = vsum + sample4.xyz * w;
                 wsum = wsum + w;
                 if (collect) { w2 += w * w; }
             }
@@ -469,7 +510,8 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
     let mean_d = sum_d * inv_n;
     var center = v0 + mean_d;
     var sigma = sqrt(max((sum_d2 - sum_d * mean_d) * inv_n, vec3<f32>(0.0)));
-    var done = (sigma < vec3<f32>(1e-7));
+    let keep_all = (sigma < vec3<f32>(MIN_SIGMA));
+    var done = keep_all;
 
     for (var it: u32 = 0u; it < sp.max_iters; it = it + 1u) {
         if (all(done)) {
@@ -481,10 +523,9 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
         var w_sum2 = vec3<f32>(0.0);
         for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
             let p = strip_all_s[tile_base + f * 32u];
-            let ba = unpack2x16float(p.y);
-            if (ba.y > 0.0) {
-                let rg = unpack2x16float(p.x);
-                let vc = clamp(vec3<f32>(rg.x, rg.y, ba.x), lo, hi);
+            let sample4 = unpack_sample(p);
+            if (sample4.w > 0.0) {
+                let vc = clamp(sample4.xyz, lo, hi);
                 let d = vc - center;
                 w_sum = w_sum + d;
                 w_sum2 = w_sum2 + d * d;
@@ -496,12 +537,12 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
         let conv = abs(new_sigma - sigma) <= 1e-5 * max(sigma, vec3<f32>(1e-6));
         center = select(new_center, center, done);
         sigma = select(new_sigma, sigma, done);
-        done = done | conv | (sigma < vec3<f32>(1e-7));
+        done = done | conv | (sigma < vec3<f32>(MIN_SIGMA));
     }
 
-    let lo_cut = center - sp.sigma_low * sigma;
-    let hi_cut = center + sp.sigma_high * sigma;
-    let flat = (sigma < vec3<f32>(1e-7));
+    let spread = max(sigma, vec3<f32>(MIN_SIGMA));
+    let lo_cut = center - sp.sigma_low * spread;
+    let hi_cut = center + sp.sigma_high * spread;
     var low = vec3<u32>(0u);
     var high = vec3<u32>(0u);
     var w2 = vec3<f32>(0.0);
@@ -509,12 +550,11 @@ fn reduce_rgb(pix: u32, collect: bool) -> PixelMaps {
     var vsum = vec3<f32>(0.0);
     for (var f: u32 = 0u; f < sp.n_frames; f = f + 1u) {
         let p = strip_all_s[tile_base + f * 32u];
-        let ba = unpack2x16float(p.y);
-        if (ba.y > 0.0) {
-            let rg = unpack2x16float(p.x);
-            let v = vec3<f32>(rg.x, rg.y, ba.x);
-            let keep = flat | ((v >= lo_cut) & (v <= hi_cut));
-            let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f] * ba.y), keep);
+        let sample4 = unpack_sample(p);
+        if (sample4.w > 0.0) {
+            let v = sample4.xyz;
+            let keep = keep_all | ((v >= lo_cut) & (v <= hi_cut));
+            let w = select(vec3<f32>(0.0), vec3<f32>(weights_s[f] * sample4.w), keep);
             if (collect) {
                 low += select(vec3<u32>(0u), vec3<u32>(1u), !keep & (v < lo_cut));
                 high += select(vec3<u32>(0u), vec3<u32>(1u), !keep & (v > hi_cut));
@@ -721,7 +761,8 @@ fn reduce_drizzle(pix: u32, collect: bool) -> PixelMaps {
     let mean_d = sum_d * inv_n;
     var center = v0 + mean_d;
     var sigma = sqrt(max((sum_d2 - sum_d * mean_d) * inv_n, vec3<f32>(0.0)));
-    var done = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+    let keep_all = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(MIN_SIGMA));
+    var done = keep_all;
 
     for (var it: u32 = 0u; it < dz_sp.max_iters; it = it + 1u) {
         if (all(done)) {
@@ -749,12 +790,12 @@ fn reduce_drizzle(pix: u32, collect: bool) -> PixelMaps {
         let conv = abs(new_sigma - sigma) <= 1e-5 * max(sigma, vec3<f32>(1e-6));
         center = select(new_center, center, done);
         sigma = select(new_sigma, sigma, done);
-        done = done | conv | (sigma < vec3<f32>(1e-7));
+        done = done | conv | (sigma < vec3<f32>(MIN_SIGMA));
     }
 
-    let lo_cut = center - dz_sp.sigma_low * sigma;
-    let hi_cut = center + dz_sp.sigma_high * sigma;
-    let keep_all = (count <= vec3<u32>(2u)) | (sigma < vec3<f32>(1e-7));
+    let spread = max(sigma, vec3<f32>(MIN_SIGMA));
+    let lo_cut = center - dz_sp.sigma_low * spread;
+    let hi_cut = center + dz_sp.sigma_high * spread;
     var low = vec3<u32>(0u);
     var high = vec3<u32>(0u);
     var w2 = vec3<f32>(0.0);

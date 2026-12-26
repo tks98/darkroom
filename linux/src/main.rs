@@ -25,8 +25,10 @@ enum Event {
 enum Step {
     Check,
     Setup(Vec<String>, String),
-    Review(PathBuf, Value),
+    DarkIssue(PathBuf, String),
+    Review(PathBuf, Value, bool),
     Photo(PathBuf),
+    InvalidPhoto(String),
     Saved(PathBuf),
 }
 
@@ -157,21 +159,32 @@ fn setup(tx: &Sender<Event>) -> Result<Step> {
     ))
 }
 
-fn review(source: PathBuf, tx: &Sender<Event>) -> Result<Step> {
+fn review(source: PathBuf, skip_dark: bool, tx: &Sender<Event>) -> Result<Step> {
     let path = source
         .to_str()
         .ok_or("Choose a folder with a UTF-8 path.")?;
-    let scan = helper(&["--session"], Some(json!({"subs":path})), tx)?;
+    let scan = helper(
+        &["--session"],
+        Some(json!({"subs":path,"skip_dark":skip_dark})),
+        tx,
+    )?;
+    review_scan(source, scan, skip_dark)
+}
+
+fn review_scan(source: PathBuf, scan: Value, skip_dark: bool) -> Result<Step> {
     if scan.get("groups").is_some() {
         return Err("Choose a single folder with one target, exposure length and filter.".into());
-    }
-    if let Some(msg) = scan["issue"].as_str() {
-        return Err(msg.into());
     }
     if !scan["digest"].is_string() || !scan["look"].is_string() {
         return Err("No compatible session found.".into());
     }
-    Ok(Step::Review(source, scan))
+    if let Some(msg) = scan["issue"].as_str() {
+        if skip_dark || !scan["dark"].is_null() {
+            return Err(msg.into());
+        }
+        return Ok(Step::DarkIssue(source, msg.into()));
+    }
+    Ok(Step::Review(source, scan, skip_dark))
 }
 
 fn process(entry: library::Entry, resume: bool, tx: &Sender<Event>) -> Result<Step> {
@@ -181,28 +194,63 @@ fn process(entry: library::Entry, resume: bool, tx: &Sender<Event>) -> Result<St
         entry.request.clone()
     };
     helper(&["--session"], Some(request), tx)?;
-    let finished = photo(entry.work.clone())?;
+    let finished = photo(entry.work.clone(), tx)?;
     entry.save(true)?;
     Ok(finished)
 }
 
-fn photo(work: PathBuf) -> Result<Step> {
-    for name in ["final.jpg", "final.tif"] {
-        if !work
-            .join(name)
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_file() && m.len() > 0)
-        {
-            return Err(format!(
-                "Missing {name}. Choose a finished Darkroom project."
-            ));
-        }
+fn validate_finals(work: &Path, tx: &Sender<Event>) -> Result<()> {
+    let work = work.to_str().ok_or("Choose a folder with a UTF-8 path.")?;
+    let response = helper(&["--validate-finals"], Some(json!({"work":work})), tx)?;
+    check_validation(&response)
+}
+
+fn check_validation(response: &Value) -> Result<()> {
+    if response["valid"] != true {
+        return Err(
+            "Could not verify the finished JPEG and TIFF. Choose a finished project.".into(),
+        );
     }
+    Ok(())
+}
+
+fn photo(work: PathBuf, tx: &Sender<Event>) -> Result<Step> {
+    validate_finals(&work, tx)?;
     Ok(Step::Photo(work))
 }
 
-fn export(from: &Path, to: PathBuf) -> Result<Step> {
-    let mut input = std::fs::File::open(from).map_err(|e| e.to_string())?;
+fn export(from: &Path, to: PathBuf, tx: &Sender<Event>) -> Result<Step> {
+    let work = from.parent().ok_or("Missing project folder.")?;
+    let verified = verified_input(from, || validate_finals(work, tx));
+    match verified {
+        Ok(input) => copy_export(input, to),
+        Err(error) => Ok(Step::InvalidPhoto(error)),
+    }
+}
+
+// Pin the source across validation and copying. A concurrent finish replaces
+// outputs by rename, so reopening the path could export a different image.
+fn verified_input(from: &Path, validate: impl FnOnce() -> Result<()>) -> Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    let signature = |m: std::fs::Metadata| (m.dev(), m.ino(), m.len(), m.ctime(), m.ctime_nsec());
+    let changed = || "The photograph changed. Reopen the project before exporting.".to_string();
+    let before = std::fs::symlink_metadata(from).map_err(|_| changed())?;
+    if !before.is_file() {
+        return Err(changed());
+    }
+    let input = std::fs::File::open(from).map_err(|_| changed())?;
+    validate()?;
+    let after = std::fs::symlink_metadata(from).map_err(|_| changed())?;
+    let expected = signature(before);
+    if signature(after) != expected
+        || signature(input.metadata().map_err(|_| changed())?) != expected
+    {
+        return Err(changed());
+    }
+    Ok(input)
+}
+
+fn copy_export(mut input: std::fs::File, to: PathBuf) -> Result<Step> {
     let mut out =
         std::fs::File::create_new(&to).map_err(|e| format!("Choose a new filename. {e}"))?;
     if let Err(e) = std::io::copy(&mut input, &mut out).and_then(|_| out.sync_all()) {
@@ -276,15 +324,22 @@ impl Window {
         if self.busy.is_spinning() {
             return;
         }
-        let processing = matches!(message, "Processing" | "Resuming photograph");
+        let resuming = message == "Resuming photograph";
+        let processing = resuming || message == "Processing";
         let old_title = self.empty.title();
         let old_heading = self.title.text();
+        let old_details = self.details.text();
         let old_child = self.empty.child();
         let was_photo = self.picture.is_visible();
         let old_description = self.empty.description();
         if processing {
-            if message == "Resuming photograph" {
+            if resuming {
+                // The library can resume a different project from the one on screen.
                 self.title.set_label(message);
+                self.details.set_label(
+                    "Using the saved settings. Completed steps will be reused where possible.",
+                );
+                self.actions.set_visible(false);
             }
             self.picture.set_visible(false);
             self.empty.set_visible(true);
@@ -340,6 +395,10 @@ impl Window {
                         ui.child.replace(None);
                         ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
+                        if resuming {
+                            ui.details.set_label(&old_details);
+                            ui.actions.set_visible(true);
+                        }
                         if processing {
                             ui.title.set_label(&old_heading);
                             ui.picture.set_visible(was_photo);
@@ -375,7 +434,7 @@ impl Window {
         self.status.set_label("");
         let finished = matches!(&step, Step::Photo(_));
         self.new
-            .set_visible(finished || matches!(step, Step::Review(..)));
+            .set_visible(finished || matches!(step, Step::Review(..) | Step::DarkIssue(..)));
         self.jpeg.set_visible(finished);
         self.tiff.set_visible(finished);
         self.folder.set_visible(finished);
@@ -412,7 +471,14 @@ impl Window {
                     "Download files"
                 });
             }
-            Step::Review(_, scan) => {
+            Step::DarkIssue(_, issue) => {
+                self.title.set_label("Dark library unavailable");
+                self.details.set_label(issue);
+                self.empty.set_title("No usable master dark");
+                self.empty.set_description(Some("A master dark helps remove hot pixels and sensor noise. You can review the exposures without one, or choose New photograph after fixing the library."));
+                self.primary.set_label("Continue without a dark");
+            }
+            Step::Review(_, scan, skip_dark) => {
                 let text = |k: &str| scan[k].as_str().unwrap_or_default();
                 self.title.set_label(text("target"));
                 self.empty.set_title("Ready to process");
@@ -431,7 +497,9 @@ impl Window {
                     scan["flagged"],
                     text("look"),
                     text("reason"),
-                    if scan["dark"].is_null() {
+                    if *skip_dark {
+                        "Processing without a master dark."
+                    } else if scan["dark"].is_null() {
                         "No matching dark found."
                     } else if scan["darkDelta"].as_f64().unwrap_or(0.) > 5. {
                         "The dark is more than 5 °C from the exposures."
@@ -440,6 +508,17 @@ impl Window {
                     }
                 ));
                 self.primary.set_label("Process photograph");
+            }
+            Step::InvalidPhoto(error) => {
+                self.picture.set_paintable(None::<&gtk::gdk::Paintable>);
+                self.title.set_label("Check the project files");
+                self.details.set_label(error);
+                self.empty.set_title("Export stopped");
+                self.empty.set_description(Some(
+                    "Restore the finished files and open the project again.",
+                ));
+                self.primary.set_visible(false);
+                self.new.set_visible(true);
             }
             Step::Photo(dir) => {
                 self.title.set_label("Finished photograph");
@@ -470,12 +549,9 @@ impl Window {
                     return;
                 };
                 if project {
-                    match photo(path) {
-                        Ok(step) => ui.display(step),
-                        Err(e) => ui.status.set_label(&e),
-                    }
+                    ui.run("Checking photograph", move |tx| photo(path, tx));
                 } else {
-                    ui.run("Inspecting exposures", move |tx| review(path, tx));
+                    ui.run("Inspecting exposures", move |tx| review(path, false, tx));
                 }
             },
         );
@@ -494,7 +570,12 @@ impl Window {
                     setup(tx)
                 });
             }
-            Step::Review(path, scan) => {
+            Step::DarkIssue(path, _) => {
+                let source = path.clone();
+                self.run("Inspecting exposures", move |tx| review(source, true, tx));
+            }
+            Step::Review(path, scan, skip_dark) => {
+                let skip_dark = *skip_dark;
                 let Some(pictures) = glib::user_special_dir(glib::UserDirectory::Pictures) else {
                     self.status
                         .set_label("Set your Pictures folder before processing.");
@@ -503,8 +584,13 @@ impl Window {
                 let source = path.clone();
                 let selection = scan.clone();
                 self.run("Processing", move |tx| {
-                    let entry =
-                        library::Entry::new(source, &selection, &pictures, &library::root())?;
+                    let entry = library::Entry::new(
+                        source,
+                        &selection,
+                        skip_dark,
+                        &pictures,
+                        &library::root(),
+                    )?;
                     process(entry, false, tx)
                 });
             }
@@ -563,7 +649,7 @@ impl Window {
             row.set_tooltip_text(Some(&entry.work.display().to_string()));
             row.append(&text);
             row.append(&gtk::Label::new(Some(if entry.complete {
-                "Finished"
+                "Saved"
             } else {
                 "Interrupted"
             })));
@@ -576,13 +662,12 @@ impl Window {
                 if let Some(dialog) = win.upgrade() {
                     dialog.close();
                 }
+                let item = project.clone();
                 if project.complete {
-                    match project.open() {
-                        Ok(s) => ui.display(s),
-                        Err(e) => ui.status.set_label(&e),
-                    }
+                    ui.run("Checking photograph", move |tx| {
+                        photo(item.finished_work()?, tx)
+                    });
                 } else {
-                    let item = project.clone();
                     ui.run("Resuming photograph", move |tx| process(item, true, tx));
                 }
             });
@@ -634,7 +719,7 @@ impl Window {
                     ui.status.set_label("Choose a local file.");
                     return;
                 };
-                ui.run("Exporting", move |_| export(&from, path));
+                ui.run("Exporting", move |tx| export(&from, path, tx));
             },
         );
     }
@@ -643,7 +728,7 @@ impl Window {
 fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let shell = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Darkroom · Beta 1")
+        .title("Darkroom · Beta 2")
         .default_width(1040)
         .default_height(720)
         .build();
@@ -789,10 +874,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     });
     ui.shell.present();
     if let Some(dir) = initial {
-        match photo(dir) {
-            Ok(step) => ui.display(step),
-            Err(e) => ui.status.set_label(&e),
-        }
+        ui.run("Checking photograph", move |tx| photo(dir, tx));
     } else {
         ui.run("Checking setup", setup);
     }
@@ -853,21 +935,51 @@ mod tests {
     }
 
     #[test]
-    fn reopen_requires_both_exports_and_never_replaces_files() {
+    fn dark_issue_requires_a_fresh_review_after_opt_out() {
+        let source = PathBuf::from("Light");
+        let issue = json!({"look":"galaxy","digest":"initial","issue":"Empty library","dark":null});
+        assert!(matches!(
+            review_scan(source.clone(), issue.clone(), false),
+            Ok(Step::DarkIssue(_, _))
+        ));
+        assert!(review_scan(source.clone(), issue, true).is_err());
+        assert!(review_scan(source.clone(), json!({"groups":[]}), false).is_err());
+        let clean = json!({"look":"galaxy","digest":"rescanned","dark":null});
+        assert!(
+            matches!(review_scan(source, clean, true), Ok(Step::Review(_, scan, true)) if scan["digest"] == "rescanned")
+        );
+    }
+
+    #[test]
+    fn only_explicit_validation_success_allows_finals() {
+        for response in [
+            Value::Null,
+            json!({}),
+            json!({"valid":false}),
+            json!({"valid":"true"}),
+        ] {
+            assert!(check_validation(&response).is_err());
+        }
+        assert!(check_validation(&json!({"valid":true})).is_ok());
+    }
+
+    #[test]
+    fn export_never_replaces_files() {
         let root = std::env::temp_dir().join(glib::uuid_string_random().as_str());
         std::fs::create_dir(&root).unwrap();
         let jpg = root.join("final.jpg");
         let tif = root.join("final.tif");
         std::fs::write(&jpg, b"picture").unwrap();
-        assert!(photo(root.clone()).is_err());
-        std::fs::write(&tif, []).unwrap();
-        assert!(photo(root.clone()).is_err());
         std::fs::write(&tif, b"tiff").unwrap();
-        assert!(photo(root.clone()).is_ok());
         let file = root.join("Orion nebula – 1.jpg");
-        assert!(export(&jpg, file.clone()).is_ok());
-        assert!(export(&tif, file.clone()).is_err());
+        assert!(copy_export(std::fs::File::open(&jpg).unwrap(), file.clone()).is_ok());
+        assert!(copy_export(std::fs::File::open(&tif).unwrap(), file.clone()).is_err());
         assert_eq!(std::fs::read(&file).unwrap(), b"picture");
+        assert!(verified_input(&jpg, || {
+            std::fs::rename(&tif, &jpg).unwrap();
+            Ok(())
+        })
+        .is_err());
         std::fs::remove_dir_all(root).unwrap();
     }
 }

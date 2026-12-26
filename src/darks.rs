@@ -65,54 +65,59 @@ pub fn matches_glob(name: &str, glob: &str) -> bool {
     fnmatch_ci(glob, name)
 }
 
-pub fn list_subs(dir: &Path, glob: &str) -> Vec<PathBuf> {
-    let scan_dir = |d: &Path| -> Vec<PathBuf> {
-        let Ok(rd) = fs::read_dir(d) else {
-            return Vec::new();
-        };
-        rd.flatten()
-            .map(|e| e.path())
-            .filter(|p| {
-                p.is_file()
-                    && p.file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| !n.starts_with('.') && matches_glob(n, glob))
-                        .unwrap_or(false)
-            })
-            .collect()
-    };
+fn scan_error(path: &Path, err: std::io::Error) -> StageError {
+    StageError::new(format!("cannot scan {}: {err}", path.display()))
+}
 
-    let mut out = scan_dir(dir);
-    // Multi-night / multi-panel convenience: if the top-level folder holds no matching
-    // subs, scan immediate night/panel subdirectories (skipping hidden & calibration dirs).
+fn visible_entries(dir: &Path) -> Result<Vec<PathBuf>> {
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(dir).map_err(|e| scan_error(dir, e))? {
+        let entry = entry.map_err(|e| scan_error(dir, e))?;
+        if !entry.file_name().to_string_lossy().starts_with('.') {
+            entries.push(entry.path());
+        }
+    }
+    Ok(entries)
+}
+
+fn entry_type(path: &Path) -> Result<fs::FileType> {
+    fs::metadata(path)
+        .map(|m| m.file_type())
+        .map_err(|e| scan_error(path, e))
+}
+
+fn collect_matches(entries: &[PathBuf], glob: &str, out: &mut Vec<PathBuf>) -> Result<()> {
+    for path in entries {
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if matches_glob(&name, glob) && entry_type(path)?.is_file() {
+            out.push(path.clone());
+        }
+    }
+    Ok(())
+}
+
+/// Prefer matches in the selected folder. Otherwise include one level of nights
+/// or panels. An incomplete listing must never be mistaken for a smaller stack.
+pub fn list_subs(dir: &Path, glob: &str) -> Result<Vec<PathBuf>> {
+    let entries = visible_entries(dir)?;
+    let mut out = Vec::new();
+    collect_matches(&entries, glob, &mut out)?;
     if out.is_empty() {
-        if let Ok(rd) = fs::read_dir(dir) {
-            let mut subdirs: Vec<PathBuf> = rd
-                .flatten()
-                .map(|e| e.path())
-                .filter(|p| {
-                    p.is_dir()
-                        && p.file_name()
-                            .and_then(|n| n.to_str())
-                            .map(|n| {
-                                let low = n.to_ascii_lowercase();
-                                !n.starts_with('.')
-                                    && !matches!(
-                                        low.as_str(),
-                                        "masters" | "darks" | "dark" | "bias" | "flats" | "flat" | "darklibrary"
-                                    )
-                            })
-                            .unwrap_or(false)
-                })
-                .collect();
-            subdirs.sort();
-            for sd in subdirs {
-                out.extend(scan_dir(&sd));
+        for path in entries {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if matches!(
+                name.to_ascii_lowercase().as_str(),
+                "masters" | "darks" | "dark" | "bias" | "flats" | "flat" | "darklibrary"
+            ) {
+                continue;
+            }
+            if entry_type(&path)?.is_dir() {
+                collect_matches(&visible_entries(&path)?, glob, &mut out)?;
             }
         }
     }
     out.sort();
-    out
+    Ok(out)
 }
 
 /// Keep the first sorted path to each exposure. Only read the whole file for
@@ -405,23 +410,19 @@ pub fn read_dark(path: &Path, filename_re: &str) -> Result<DarkInfo> {
     })
 }
 
-fn walk_files(root: &Path, out: &mut Vec<PathBuf>) {
-    let Ok(rd) = fs::read_dir(root) else {
-        return;
-    };
-    for entry in rd.flatten() {
-        let p = entry.path();
-        let name = entry.file_name();
-        let name_s = name.to_string_lossy();
-        if name_s.starts_with('.') {
-            continue;
-        }
-        if p.is_dir() && !p.is_symlink() {
-            walk_files(&p, out);
-        } else if p.is_file() {
-            out.push(p);
+fn walk_files(root: &Path, glob: &str, out: &mut Vec<PathBuf>) -> Result<()> {
+    for path in visible_entries(root)? {
+        // Never descend through a directory symlink. A matching file may be a link.
+        let kind = fs::symlink_metadata(&path).map_err(|e| scan_error(&path, e))?;
+        if kind.is_dir() {
+            walk_files(&path, glob, out)?;
+        } else if matches_glob(&path.file_name().unwrap_or_default().to_string_lossy(), glob)
+            && (kind.is_file() || (kind.is_symlink() && entry_type(&path)?.is_file()))
+        {
+            out.push(path);
         }
     }
+    Ok(())
 }
 
 pub fn scan_library(library: &Path, meta: &CameraMeta) -> Result<Vec<DarkInfo>> {
@@ -432,13 +433,7 @@ pub fn scan_library(library: &Path, meta: &CameraMeta) -> Result<Vec<DarkInfo>> 
         )));
     }
     let mut all = Vec::new();
-    walk_files(library, &mut all);
-    all.retain(|p| {
-        p.file_name()
-            .and_then(|n| n.to_str())
-            .map(|n| matches_glob(n, &meta.darks_glob))
-            .unwrap_or(false)
-    });
+    walk_files(library, &meta.darks_glob, &mut all)?;
     all.sort();
     let mut out = Vec::with_capacity(all.len());
     for p in all {
@@ -673,5 +668,104 @@ pub fn format_duration(seconds: f64) -> String {
         format!("{} h {:02} min", m / 60, m % 60)
     } else {
         format!("{m} min")
+    }
+}
+
+#[cfg(test)]
+mod discovery_tests {
+    use super::*;
+
+    fn folder() -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("darkroom-scan-{}", rand::random::<u64>()));
+        fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_removed_night_is_allowed_but_a_missing_root_is_an_error() {
+        let dir = folder();
+        let first = dir.join("night1");
+        let second = dir.join("night2");
+        fs::create_dir(&first).unwrap();
+        fs::create_dir(&second).unwrap();
+        let one = first.join("Light_1.FTS");
+        let two = second.join("Light_2.fits");
+        fs::write(&one, b"one").unwrap();
+        fs::write(&two, b"two").unwrap();
+        let scan = || list_subs(&dir, "light_*.fit");
+        assert_eq!(scan().unwrap(), [one.clone(), two]);
+        fs::remove_dir_all(second).unwrap();
+        assert_eq!(scan().unwrap(), [one]);
+        fs::remove_dir_all(&dir).unwrap();
+        assert!(scan().unwrap_err().to_string().contains(dir.to_string_lossy().as_ref()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn broken_links_fail_only_when_their_folder_is_scanned() {
+        use std::os::unix::fs::symlink;
+
+        let dir = folder();
+        let top = dir.join("Light_top.fit");
+        let night = dir.join("night");
+        fs::create_dir(&night).unwrap();
+        fs::write(&top, b"top").unwrap();
+        let good = night.join("Light_good.fit");
+        let bad = night.join("Light_bad.fit");
+        fs::write(dir.join("data"), b"data").unwrap();
+        symlink("../data", &good).unwrap();
+        symlink("missing", &bad).unwrap();
+        let scan = || list_subs(&dir, "Light_*.fit");
+        assert_eq!(scan().unwrap(), [top.clone()]);
+        fs::remove_file(top).unwrap();
+        assert!(scan().unwrap_err().to_string().contains("Light_bad.fit"));
+        fs::remove_file(bad).unwrap();
+        symlink("missing", dir.join("darks")).unwrap();
+        symlink("missing", dir.join(".hidden")).unwrap();
+        assert_eq!(scan().unwrap(), [good]);
+        symlink("missing", dir.join("night2")).unwrap();
+        assert!(scan().unwrap_err().to_string().contains("night2"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn library_skips_directory_links_but_reports_missing_dark_files() {
+        use std::os::unix::fs::symlink;
+
+        let dir = folder();
+        fs::create_dir(dir.join("camera")).unwrap();
+        symlink("..", dir.join("camera/loop")).unwrap();
+        let meta = CameraMeta::default();
+        assert!(scan_library(&dir, &meta).unwrap().is_empty());
+        symlink("offline", dir.join("camera/MasterDark_bad.fit")).unwrap();
+        let err = scan_library(&dir, &meta).unwrap_err();
+        assert!(err.to_string().contains("MasterDark_bad.fit"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unreadable_night_aborts_discovery() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = folder();
+        let night = dir.join("unreadable");
+        fs::create_dir(&night).unwrap();
+        fs::create_dir(dir.join("other")).unwrap();
+        fs::write(dir.join("other/Light_1.fit"), b"one").unwrap();
+        fs::write(night.join("Light_2.fit"), b"two").unwrap();
+        let permissions = fs::metadata(&night).unwrap().permissions();
+        fs::set_permissions(&night, fs::Permissions::from_mode(0)).unwrap();
+        // A privileged test runner may retain access even with zero mode bits.
+        let denied = fs::read_dir(&night).is_err();
+        let result = list_subs(&dir, "*.fit");
+        fs::set_permissions(&night, permissions).unwrap();
+        fs::remove_dir_all(dir).unwrap();
+        if denied {
+            assert!(result.unwrap_err().to_string().contains("unreadable"));
+        } else {
+            assert_eq!(result.unwrap().len(), 2);
+        }
     }
 }

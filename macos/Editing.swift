@@ -47,12 +47,16 @@ final class OperationHandle {
 
 struct History: Codable {
     // Recovery messages are transient and never become part of a saved edit.
-    enum CodingKeys: String, CodingKey { case entries, index, versions }
-    // Value copies of one session share the same last-written revision.
-    final class Revision {
-        var digest: SHA256.Digest?
+    enum CodingKeys: String, CodingKey { case entries, index, versions, predecessors }
+    // Only the value returned by save holds the new revision. A stale value
+    // copy must never gain permission to overwrite a committed version.
+    struct Revision {
+        let digest: SHA256.Digest?
         init(_ data:Data?) { digest = data.map { SHA256.hash(data:$0) } }
     }
+    // Last observed primary at each prior path. This survives undo, branching
+    // and eviction from the bounded undo list. Keys are hashed filenames.
+    var predecessors: [String:String]?
     var revision:Revision?
     var notice: String?
     var entries: [Settings]
@@ -103,18 +107,41 @@ struct History: Codable {
             let id = SHA256.hash(data:Data(identity.utf8)).map { String(format:"%02x",$0) }.joined()
             let ref = dir.appendingPathComponent(id+".location")
             pointer = ref
-            if !exists(file), let old = try? String(contentsOf:ref,encoding:.utf8),
+            if let old = try? String(contentsOf:ref,encoding:.utf8),
                old != work.path, !fm.fileExists(atPath:old) {
                 let previous = try location(work:URL(fileURLWithPath:old),original:original,initial:defaults)
                 if exists(previous) { source=previous }
             }
         }
-        var restored = try load(source,initial:initial)
+        var restored = try load(file,initial:initial)
         if source != file {
-            try restored.save(file)
-            restored.notice = [restored.notice,"Recovered edits after the project moved. The previous history is still available."].compactMap{$0}.joined(separator:" ")
+            var moved = try load(source,initial:initial)
+            let oldBytes = try moved.checkedPrimary(source)
+            let localBytes = try restored.checkedPrimary(file)
+            let known = moved.predecessors?[file.lastPathComponent]
+            let same = restored.entries == moved.entries && restored.index == moved.index &&
+                       (restored.versions ?? []) == (moved.versions ?? [])
+            // Older releases had no lineage. Accept only an unambiguous
+            // extension of the complete undo list and named versions.
+            let extended = known == nil && !restored.canRedo && !moved.canRedo &&
+                moved.entries.starts(with:restored.entries) &&
+                Array((moved.versions ?? []).suffix(restored.versions?.count ?? 0)) == (restored.versions ?? [])
+            if let localBytes, !same && !extended && known != digest(localBytes) {
+                throw NSError(domain:"Darkroom",code:3,userInfo:[NSLocalizedDescriptionKey:
+                    "This project has different edits at its current and previous locations. Both histories were kept. " +
+                    "Move the project back to its previous location to open those edits. " +
+                    "To keep the edits here, move the following file and its .backup out of the History folder before reopening.\n" + source.path])
+            }
+            if let localBytes, !same { try preserve(localBytes,at:file) }
+            var predecessors = moved.predecessors ?? [:]
+            predecessors.removeValue(forKey:file.lastPathComponent)
+            predecessors[source.lastPathComponent] = oldBytes.map(digest)
+            moved.predecessors = predecessors
+            moved.revision = restored.revision
+            let notices = [restored.notice,moved.notice]
+            restored = try moved.save(file)
+            restored.notice = (notices + [restored.notice,"Recovered edits after the project moved. The previous history is still available."]).compactMap{$0}.joined(separator:" ")
         }
-        restored.revision = Revision(try readIfPresent(file))
         if let pointer { try work.path.write(to:pointer,atomically:true,encoding:.utf8) }
         return restored
     }
@@ -126,6 +153,33 @@ struct History: Codable {
 
     private static func exists(_ file:URL) -> Bool {
         [file,backup(file)].contains { FileManager.default.fileExists(atPath:$0.path) }
+    }
+
+    private static func digest(_ bytes:Data) -> String {
+        SHA256.hash(data:bytes).map {String(format:"%02x",$0)}.joined()
+    }
+
+    private static func preserve(_ data:Data, at file:URL) throws {
+        let archive = file.appendingPathExtension(digest(data)+".recovery")
+        if (try? Data(contentsOf:archive)) != data {
+            try data.write(to:archive,options:.withoutOverwriting)
+        }
+    }
+
+    // The primary is authoritative. Retry on every open and save, including
+    // when the backup exists but a previous write left it out of date.
+    private static func updateBackup(_ bytes:Data, at file:URL, onOpen:Bool) -> String? {
+        do {
+            let copy = backup(file)
+            if onOpen, let existing = try readIfPresent(copy) {
+                if existing == bytes { return nil }
+                try preserve(existing,at:file)
+            }
+            try bytes.write(to:copy,options:.atomic)
+            return nil
+        } catch {
+            return "Your edits are saved, but the recovery copy could not be updated. Darkroom will retry on the next edit or reopen. " + error.localizedDescription
+        }
     }
 
     static func load(_ file: URL, initial: Settings) throws -> History {
@@ -158,10 +212,10 @@ struct History: Codable {
             do { data = try Data(contentsOf:candidate) }
             catch CocoaError.fileReadNoSuchFile { continue }
             if var valid = decode(data) {
-                if candidate == file && !FileManager.default.fileExists(atPath:backup(file).path) {
-                    try data.write(to:backup(file),options:.atomic)
-                }
-                if candidate != file {
+                valid.revision = Revision(data)
+                if candidate == file {
+                    valid.notice = updateBackup(data,at:file,onOpen:true)
+                } else {
                     try data.write(to:file,options:.atomic)
                     valid.notice = "Restored your edits and versions from the recovery copy." +
                         (damaged ? " The unreadable history was preserved." : "")
@@ -170,38 +224,47 @@ struct History: Codable {
             }
             // Preserve each distinct incompatible payload once before permitting
             // a repair or a new save. An I/O error must never mean “no edits”.
-            let digest = SHA256.hash(data:data).map {String(format:"%02x",$0)}.joined()
-            let archive = file.appendingPathExtension(digest+".recovery")
-            if (try? Data(contentsOf:archive)) != data {
-                try data.write(to:archive,options:.withoutOverwriting)
-            }
+            try preserve(data,at:file)
             damaged = true
         }
         var empty = History(entries:[initial])
+        empty.revision = Revision(try readIfPresent(file))
         if damaged {
             empty.notice = "Could not read this edit history. Original history files were preserved in the History folder. Opening the unedited image."
         }
         return empty
     }
 
-    func save(_ file: URL) throws {
-        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
-        if let revision, try Self.readIfPresent(file).map({ SHA256.hash(data:$0) }) != revision.digest {
+    private func checkedPrimary(_ file:URL) throws -> Data? {
+        let bytes = try Self.readIfPresent(file)
+        if let revision, bytes.map({ SHA256.hash(data:$0) }) != revision.digest {
             throw NSError(domain:"Darkroom",code:2,userInfo:[NSLocalizedDescriptionKey:
                 "History changed on disk. Reopen the project before editing. Your current changes have not been saved."])
         }
+        return bytes
+    }
+
+    @discardableResult func save(_ file: URL) throws -> History {
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        if revision != nil { _ = try checkedPrimary(file) }
         let bytes = try JSONEncoder().encode(self)
         // Keep a complete recovery copy, including the newest named version.
         try bytes.write(to:file,options:.atomic)
-        revision?.digest = SHA256.hash(data:bytes)
-        try bytes.write(to:Self.backup(file),options:.atomic)
+        var committed = self
+        committed.revision = Revision(bytes)
+        committed.notice = Self.updateBackup(bytes,at:file,onOpen:false)
+        return committed
     }
 }
 
 extension Library {
     func saveEdits() {
         guard let item = current else { return }
-        do { try item.history.save(item.historyFile) }
+        do {
+            let committed = try item.history.save(item.historyFile)
+            current?.history = committed
+            if let notice = committed.notice { error = notice }
+        }
         catch { self.error = "Could not save edit history. " + error.localizedDescription }
     }
 
@@ -333,7 +396,7 @@ extension Library {
 
 // A version is independent of the bounded undo list. It lives in the same
 // atomic file, scoped to the source TIFF, project URL and initial settings.
-struct SavedVersion: Codable, Identifiable {
+struct SavedVersion: Codable, Identifiable, Equatable {
     let id: UUID
     let name: String
     let settings: Settings
@@ -355,9 +418,10 @@ extension Library {
         }
         versions.insert(SavedVersion(id:UUID(),name:name,settings:settings ?? item.values),at:0)
         history.versions = versions
-        do { try history.save(item.historyFile) }
+        do { history = try history.save(item.historyFile) }
         catch { self.error = "Could not save this version. " + error.localizedDescription; return false }
         current?.history = history
+        if let notice = history.notice { error = notice }
         return true
     }
 

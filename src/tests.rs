@@ -508,6 +508,7 @@ fn changing_cpu_request_invalidates_stack_and_bge_once() {
     let work = tmp_dir("cpu_skip");
     let subs = work.join("subs");
     std::fs::create_dir(&subs).unwrap();
+    std::fs::write(subs.join("Light_0.fit"), b"input").unwrap();
     for name in ["stack.fit", "bge.fits", "bge_background.fits"] {
         std::fs::write(work.join(name), b"output").unwrap();
     }
@@ -857,7 +858,7 @@ fn test_list_subs_discovers_multi_night_subdirs() {
     std::fs::write(dir.join("darks/Light_dark.fit"), b"x").unwrap();
     std::fs::write(dir.join(".hidden/Light_hid.fit"), b"x").unwrap();
 
-    let found = crate::darks::list_subs(&dir, "Light_*.fit");
+    let found = crate::darks::list_subs(&dir, "Light_*.fit").unwrap();
     assert_eq!(found.len(), 2, "expected 2 night subs, got {found:?}");
     assert!(found.iter().all(|p| !p.to_string_lossy().contains("darks")));
     assert!(found.iter().all(|p| !p.to_string_lossy().contains(".hidden")));
@@ -1122,7 +1123,7 @@ fn unique_lights_check_content_before_dropping_copies() {
     std::fs::write(&last, &data).unwrap();
     #[cfg(unix)]
     std::os::unix::fs::symlink(&first, root.join("Light_4.fit")).unwrap();
-    let (files, matched) = crate::pipeline::select_subs(&root, "Light_*.fit");
+    let (files, matched) = crate::pipeline::select_subs(&root, "Light_*.fit").unwrap();
     assert!(matched);
     assert_eq!(files, vec![first, last]);
     std::fs::remove_dir_all(root).unwrap();
@@ -1133,6 +1134,7 @@ fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
     let work = tmp_dir("auto_mosaic_skip");
     let subs = work.join("subs");
     std::fs::create_dir(&subs).unwrap();
+    std::fs::write(subs.join("Light_0.fit"), b"input").unwrap();
     std::fs::write(work.join("stack.fit"), b"output").unwrap();
     let mut overrides = HashMap::from([
         (("target".into(), "subs".into()), Val::Str(subs.display().to_string())),
@@ -1152,9 +1154,13 @@ fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
     record_params(&work, "stack", &wide).unwrap();
     let path = work.join("logs/stack.params.json");
     let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    record["algorithm"] = 4.into();
-    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
     assert!(up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
+    for version in [4, 5] {
+        record["algorithm"] = version.into();
+        std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+        assert!(!up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
+    }
+    record_params(&work, "stack", &wide).unwrap();
     assert!(!up_to_date(&work, "stack", &settings, Some(&table), &auto).0);
     record_params(&work, "stack", &auto).unwrap();
     assert!(up_to_date(&work, "stack", &settings, Some(&table), &auto).0);
@@ -1165,4 +1171,112 @@ fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
     assert_eq!(manual, params(&overrides).2);
     assert!(manual.get("mosaic_crop").is_none());
     std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn finish_requires_a_valid_pair_for_reuse_and_export() {
+    use crate::image_io::{write_jpeg_rgb, write_tiff_u16_rgb};
+    let work = tmp_dir("validated_pair");
+    let jpg = work.join("final.jpg");
+    let tif = work.join("final.tif");
+    let image = RgbImage::new(64, 48, vec![0.5; 64 * 48 * 3]);
+    let input = work.join("stretched.tif");
+    write_tiff_u16_rgb(&input, &image).unwrap();
+    write_tiff_u16_rgb(&tif, &image).unwrap();
+    write_jpeg_rgb(&jpg, &image, 95).unwrap();
+    let original = std::fs::read(&tif).unwrap();
+    let preview = std::fs::read(&jpg).unwrap();
+    // No metadata at all, as when copying only the two final files.
+    crate::finals::validate(&work).unwrap();
+    assert!(!work.join("logs").exists());
+    std::fs::write(&tif, &original[..128]).unwrap();
+    assert!(crate::finals::validate(&work).is_err());
+    std::fs::write(&tif, &original).unwrap();
+    std::fs::write(&jpg, &preview[..preview.len()-2]).unwrap();
+    assert!(crate::finals::validate(&work).is_err());
+    write_jpeg_rgb(&jpg, &RgbImage::new(16, 16, vec![0.25; 768]), 95).unwrap();
+    assert!(crate::finals::validate(&work).is_err());
+    std::fs::write(&jpg, &preview).unwrap();
+
+    let overrides = HashMap::from([(("finish".into(), "stars".into()), Val::Str("keep".into()))]);
+    let s = resolve(&work, None, &overrides, false).unwrap();
+    let params = stage_params("finish", &s, None);
+    record_params(&work, "finish", &params).unwrap();
+    let reusable = || up_to_date(&work, "finish", &s, None, &params).0;
+    assert!(reusable());
+    crate::finals::validate(&work).unwrap();
+    // A same-size change still invalidates a recorded final.
+    let mut changed = original.clone();
+    changed[100] ^= 1;
+    std::fs::write(&tif, changed).unwrap();
+    assert!(!reusable());
+    assert!(crate::finals::validate(&work).is_err());
+    std::fs::write(&tif, original).unwrap();
+    std::fs::write(&jpg, []).unwrap();
+    assert!(!reusable());
+    std::fs::write(&jpg, &preview).unwrap();
+    // Interruption after one atomic rename must not create a "legacy" project.
+    crate::pipeline::forget_params(&work, "finish").unwrap();
+    write_jpeg_rgb(&jpg, &RgbImage::new(64, 48, vec![0.1; 64 * 48 * 3]), 95).unwrap();
+    assert!(crate::finals::validate(&work).is_err());
+    assert!(!reusable());
+    std::fs::write(&jpg, &preview).unwrap();
+    record_params(&work, "finish", &params).unwrap();
+    let log = work.join("logs/finish.params.json");
+    let mut rec: serde_json::Value = serde_json::from_slice(&std::fs::read(&log).unwrap()).unwrap();
+    rec.as_object_mut().unwrap().remove("finals");
+    std::fs::write(&log, rec.to_string()).unwrap();
+    assert!(reusable());
+    std::fs::write(&tif, [0; 128]).unwrap();
+    assert!(!reusable());
+    std::fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn dual_stretch_keeps_fits_and_display_aligned_and_preserves_unrelated_files() {
+    use crate::image_io::read_tiff_rgb;
+    use std::fs;
+    let work = tmp_dir("dual_stretch");
+    let settings = resolve(&work, None, &HashMap::from([
+        (("denoise".into(), "sky_strength".into()), Val::Float(0.8)),
+        (("deconv".into(), "strength".into()), Val::Float(0.)),
+    ]), false).unwrap();
+    let (w, h) = (96usize, 75usize);
+    let (mut target, mut sky) = (Vec::new(), Vec::new());
+    for i in 0..w * h {
+        let base = 0.012 + (i % 37) as f32 * 0.0001;
+        let star = if (i % w).abs_diff(30usize) < 8 && i / w < 16 { 0.17 } else { 0. };
+        target.extend([base + star, base + star * 0.8, base]);
+        sky.extend([base, base + star, base + star * 0.5]);
+    }
+    let protected = ["stretched_target.fit", "stretched_target.tif", "stretched_sky.fit", "stretched_sky.tif"];
+    for name in protected {
+        fs::write(work.join(name), b"preserve").unwrap();
+    }
+    for order in ["TOP-DOWN", "BOTTOM-UP"] {
+        let mut hdr = FitsHeader::default();
+        hdr.set_str("ROWORDER", order);
+        for (file, pixels) in [("denoised.fits", &target), ("denoised_sky.fits", &sky)] {
+            write_hwc_f32_fits(&work.join(file), w, h, pixels, Some(&hdr), &[]).unwrap();
+        }
+        crate::pipeline::run_stage_stretch(&work, &settings).unwrap();
+        let fits = read_fits(&work.join("stretched.fit")).unwrap();
+        assert_eq!(fits.header.get_str("ROWORDER"), Some(order));
+        let disp = read_tiff_rgb(&work.join("stretched.tif")).unwrap();
+        let pixels = fits.to_hwc().unwrap();
+        for y in 0..h {
+            let row = if order == "TOP-DOWN" { y } else { h - 1 - y };
+            for x in 0..w * 3 {
+                let v = pixels[row * w * 3 + x].clamp(0., 1.);
+                assert!((v - disp.data[y * w * 3 + x]).abs() <= 1. / 65535.);
+            }
+        }
+        for name in protected {
+            assert_eq!(fs::read(work.join(name)).unwrap(), b"preserve");
+        }
+        for preview in ["target", "sky", "mask"] {
+            assert!(work.join(format!("stretched_{preview}.jpg")).is_file());
+        }
+    }
+    fs::remove_dir_all(work).unwrap();
 }

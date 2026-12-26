@@ -37,6 +37,8 @@ The optional [`stack --maps`](tuning.md#coverage-and-rejection-maps) output reco
 
 With [`crop_coverage`](tuning.md#crop-by-measured-coverage) enabled, the stacker measures the weakest colour at every pixel as it reads the strips. It crops the normalised canvas in place and shifts the FITS reference pixel. This works without saving diagnostic files.
 
+In the Beta 2 source, the stack inherits sky coordinates from the registration reference. Darkroom adjusts the reference pixel for the canvas offset and crop, and the angular scale for drizzle. It drops incomplete or unsupported solutions. A later colour solve can supply a new solution. `LIVETIME` sums the retained exposures when every duration is known. Mixed durations have no common `EXPTIME`. When every retained exposure has a standard FITS timestamp, `DATE-OBS` gives the earliest start.
+
 ### What to check after stack
 
 With calibration frames, check the masters before or after the first `stack`:
@@ -79,6 +81,8 @@ Read the SPCC lines in `logs/color.log`. They give how many stars darkroom used 
 ## denoise
 
 This stage runs GraXpert's AI denoise model (version 3.0.2) on the linear image, with ONNX Runtime. darkroom reimplements GraXpert's tiling and blending around the model. A GPU run is much faster than a CPU run. `--cpu` forces the CPU.
+
+In the Beta 2 source, setting both strengths to zero skips model loading and inference. Darkroom still checks the input and writes the linear image clipped to the usual 0–1 range. A positive sky strength still needs a prediction even if the target strength is zero. An eligible strength-only rerun checks the saved prediction before trying to fetch the model.
 
 ### What to check after denoise
 
@@ -153,3 +157,11 @@ Examine the core, each corner, the edge of the target and any companion objects 
 ## Without StarNet
 
 `darkroom star-reduce IN OUT` is a fallback that does not need StarNet. It makes a soft mask of star-sized bright spots and shrinks them with a minimum filter. It works on a stretched FITS file. Its `--k` flag (default 2.3) sets how far above the local background (a top-hat median) a spot must be to count as a star. It is weaker than the StarNet path, because it cannot separate stars that sit on top of the galaxy.
+
+## Final-file checks
+
+In the Beta 2 source, a successful finish records the byte length and SHA-256 of both `final.jpg` and `final.tif` in `logs/finish.params.json`. Before replacing either file, the stage marks the record incomplete. If processing stops between the two writes, Darkroom rejects the mixed pair. The pipeline checks the pair before skipping finish. The Windows and Linux clients use the same Rust check before opening or exporting a finished project. The project library can list a saved session without reading every full-size TIFF.
+
+For older projects and copies without a record, the helper decodes both files and checks that their dimensions match. This detects incomplete files but cannot prove which run produced two otherwise valid images. Keep the record with the project when copying it.
+
+If verification fails, keep any independent edits and exports in a separate folder. Restore the original pair from backup or, with the [CLI](install.md#download-a-release) built from the same source and the required intermediate images available, run `darkroom finish --work PROJECT`. This replaces the two final files. Reopen the project and export to a new destination.

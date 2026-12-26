@@ -55,7 +55,9 @@ Each of `--dark`, `--bias` and `--flats` takes either a master file or a folder 
 
 darkroom then calibrates the lights with the master dark, or with the master bias if there is no dark. It divides them by the master flat. The dark also gives the hot and cold pixels to fix.
 
-darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat. When a raw calibration folder is offline, darkroom can reuse its saved master.
+darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat.
+
+In the Beta 2 source, a saved flat records the bias file and its checksum, or that no bias was used. With the raw flats disconnected, a changed, added or removed bias stops processing. Reconnect the raw flats to rebuild. Older flat records that identify a bias only by path need one rebuild with the originals connected.
 
 Keep your own masters separate from the generated files in `masters/`. If a generated file has changed outside darkroom or lost its record, move it aside before rebuilding. With the raw folders connected, `darkroom run --to stack --force` rebuilds the generated masters and stack.
 
@@ -91,7 +93,7 @@ The Seestar's mosaic mode moves the mount between frames. It takes a couple of f
 
 1. calibrates the frames as usual.
 2. fetches the Gaia star spectra for the whole field into darkroom's local catalogue, if they are not there yet. It needs the network only for this.
-3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration.
+3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration. In the Beta 2 source, check `logs/stack.log` for rejected exposures and the reason for each rejection. If too few frames register, check the pointing, focal length and pixel size before trying again.
 4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap.
 5. finds a wide rectangle with data throughout, turning the image if that saves enough sky. By default, `mosaic_crop = "auto"` then trims edges covered by very few exposures. It keeps at least 70% of that rectangle, moves the plate solution with the crop and saves the original canvas as `stack_full.fit` when it crops.
 
@@ -106,6 +108,8 @@ For a specific minimum depth, try [cropping by measured coverage](tuning.md#crop
 To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic needs more memory than a normal stack, since the registered frames are as big as the whole canvas.
 
 ## Several nights
+
+In the Beta 2 source, an unreadable night or a broken link to a light stops the scan. Check the folder named in the error, reconnect the drive or restore read permission, then retry. Removing a night folder entirely still counts as a change to the selection. Check the frame count before continuing.
 
 To combine nights, put their subs in one folder, or point `subs` at a folder that holds one subfolder per night. darkroom reads the subfolders when the folder itself holds no FITS files. On the same disk, hard links (`ln`) into one folder take no extra space. Keep the exposure, gain and filter the same on every night. The master dark has to match the exposure and gain. If the dark library has darks at several temperatures, darkroom calibrates each sub with the one nearest to its temperature (see [picking a master dark](configuration.md#picking-a-master-dark)). With `framing = "min"` (the default) the result is cropped to the area that every night covers.
 
@@ -126,7 +130,7 @@ To see exactly which subs survive registration and the quality cuts, run `darkro
 
 ## Re-running
 
-**Upgrading from stack algorithm 3 or earlier** requires one restack. Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+**In the Beta 2 source, stack algorithm 6 requires one restack for projects processed with version 5 or earlier.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
 
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 
@@ -140,7 +144,7 @@ The stack's record also holds the number of subs and a digest of their paths, si
 
 Each record also holds the version of the stage's algorithm in darkroom. When a new version of darkroom changes how a stage computes its output, that stage and the stages after it run again. The records are the files `<work>/logs/<stage>.params.json`. They also hold the darkroom version, which does not cause a rerun.
 
-`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
+`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. The Beta 2 stacker also checks the main output, mosaic copy, maps, generated masters and logs before writing. Give outputs their own names and keep the log and master directories free of links. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
 
 | Flag | Effect |
 |---|---|
@@ -150,7 +154,7 @@ Each record also holds the version of the stage's algorithm in darkroom. When a 
 
 The stages are `stack`, `bge`, `color`, `denoise`, the optional `deconv`, `stretch`, `starnet` and `finish`. [How it works](pipeline.md) describes each one.
 
-If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
+If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. The Beta 2 source checks each available calibration input independently, including temperature-matched darks. If an older stack record lacks that evidence, reconnect the original drives and run again. A verified, unchanged stack can acquire the new checks without repeating the stack. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
 
 ## Running one stage
 
@@ -186,18 +190,18 @@ To compare versions of the look before you choose, see [comparing variants](tuni
 
 ## Sharing results
 
-FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Logs and `darkroom.toml` hold your local paths. Before you share or publish anything, obey these rules:
+FITS and TIFF headers from the Seestar contain the observing site's latitude and longitude and the telescope's device ID. Logs, `darkroom.toml`, recovery records and the Windows project’s `Exposures` list can reveal local paths. Keep the project folder private. Before you share or publish anything, obey these rules:
 
 - Share JPG or PNG files rebuilt from the pixels, with no EXIF, XMP or ICC metadata.
 - Do not put FITS files, TIFF files, logs or `darkroom.toml` in public places or in a repository.
 
 ## What has not been tested
 
-I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. The [Windows 11 GPU comparison](releases/windows-gpu-benchmark.md) ran M31, M42 and M81 through export with CUDA and DirectML on an RTX 3080 Ti. The [earlier tests](benchmarks.md) stopped at stretch. On Linux darkroom builds and passes the tests in CI, but I have not run the pipeline.
+I have run the Rust version end to end on macOS with Apple Silicon (Metal and CoreML) on three Seestar S30 Pro targets: M31, M42 and M81/M82. The [Windows 11 GPU comparison](releases/windows-gpu-benchmark.md) ran M31, M42 and M81 through export with CUDA and DirectML on an RTX 3080 Ti. The [earlier tests](benchmarks.md) stopped at stretch. The [Ubuntu validation](releases/linux-engine-validation.md) covers processing through export on the CPU and records the separate desktop checks.
 
 Not run with the Rust version yet:
 
-- StarNet on Windows and a full Linux pipeline.
+- StarNet on Windows or Linux.
 - M13 from raw subs (the subs are gone; the gallery image starts from the Python version's background-extracted stack).
 - The two original S30 mosaics from the Python runs and two ZWO ASI294MC Pro targets with raw darks, bias frames and flats.
 - Frame-selection percentages other than 90.

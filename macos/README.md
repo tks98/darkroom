@@ -325,6 +325,16 @@ Darkroom checks the saved project, input selection and calibration, then verifie
 
 Recovery is available for jobs started by this version of the app once initialization finishes. If initialization was interrupted or the project settings, folder or inputs changed, start a new import. **Dismiss and keep files** removes the recovery card only. The local library index and the project's hidden `.darkroom-import.json` file are private.
 
+### In the local Beta 2 build
+
+[Build 25](../docs/releases/desktop-beta.2.md) can reopen a finished exposure project without the original drive. If you prepare a CLI work folder for editing, save the finish settings in `darkroom.toml` before processing. For example, set `stars = "keep"` under `[finish]` when skipping StarNet. One-time CLI overrides do not update the recipe the editor reads. Changing that recipe after editing can create a separate history.
+
+For an exposure folder, **Resume processing** checks completed stages as described above. For a single image, **Restart processing** reads the original and runs the whole job again.
+
+If you see **Recover your library**, close other copies of Darkroom. Check that you can access the folder under **Show library folder**, then choose **Retry**. If the index is damaged, compare the project and import counts under **Restore backup** and **Keep readable entries**. Choose the list you want to use. **Start an empty library** appears only when neither list is available. Darkroom keeps the old index files in a private `Recovery-…` folder under Application Support → Darkroom. Your project folders and edit histories stay in place.
+
+If you rename a project and later move it back, Darkroom follows the latest edits when it can establish which history is newer. If the histories conflict, it keeps both and explains how to reopen either one. Agent sharing stays tied to the original path. If Darkroom says your edits were saved but the recovery copy failed, keep the primary history file. Check free space and folder permissions, then reopen to retry the backup.
+
 ## Edit history and recovery in Beta 1
 
 The editor keeps undo steps and named versions in Application Support, separate from the originals. **File → Show Edit History in Finder** reveals the private history location. Back up this folder as well as the project. A version still needs the original project files to render.

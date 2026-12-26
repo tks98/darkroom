@@ -53,13 +53,118 @@ struct ProjectIndex: Codable {
     }
 }
 
+struct IndexRecovery {
+    let message: String
+    var backupBytes: Data?
+    var backup: ProjectIndex?
+    var readable: ProjectIndex?
+    var canReplace = false
+}
+
+extension ProjectIndex {
+    static func read(_ file: URL) throws -> Data? {
+        do {
+            let attributes = try FileManager.default.attributesOfItem(atPath:file.path)
+            guard attributes[.type] as? FileAttributeType == .typeRegular else {
+                throw CocoaError(.fileReadUnknown)
+            }
+            return try Data(contentsOf:file)
+        } catch CocoaError.fileReadNoSuchFile { return nil }
+    }
+
+    // A single bad record must not hide the other interrupted imports. Only
+    // offer this partial list for explicit recovery, never as a normal load.
+    static func salvage(_ bytes: Data) -> ProjectIndex? {
+        guard let plist = try? PropertyListSerialization.propertyList(from:bytes,format:nil) as? [String:Any] else { return nil }
+        func records<T: Decodable & Identifiable>(_ key: String) -> [T] {
+            var seen = Set<T.ID>()
+            return (plist[key] as? [Any] ?? []).compactMap {
+                guard let data = try? PropertyListSerialization.data(fromPropertyList:$0,format:.binary,options:0),
+                      let record = try? PropertyListDecoder().decode(T.self,from:data),
+                      seen.insert(record.id).inserted else { return nil }
+                return record
+            }
+        }
+        let recent: [RecentProject] = records("recent")
+        let interrupted: [InterruptedImport] = records("interrupted")
+        guard !recent.isEmpty || !interrupted.isEmpty else { return nil }
+        return ProjectIndex(recent:recent,interrupted:interrupted)
+    }
+
+    var summary: String { "Recent projects: \(recent.count) · Interrupted imports: \(interrupted?.count ?? 0)" }
+}
+
 extension Library {
+    func loadProjects() {
+        guard let indexFile else { return }
+        do {
+            indexBytes = try ProjectIndex.read(indexFile)
+            let decoder = PropertyListDecoder()
+            if let indexBytes, let index = try? decoder.decode(ProjectIndex.self,from:indexBytes) {
+                projects = index
+                indexRecovery = nil
+                return
+            }
+            let copy = try ProjectIndex.read(indexFile.appendingPathExtension("backup"))
+            if indexBytes == nil && copy == nil {
+                indexRecovery = nil
+                return
+            }
+            let backup = copy.flatMap { try? decoder.decode(ProjectIndex.self,from:$0) }
+            let readable = indexBytes.flatMap(ProjectIndex.salvage) ??
+                (backup == nil ? copy.flatMap(ProjectIndex.salvage) : nil)
+            indexRecovery = IndexRecovery(
+                message:indexBytes == nil ? "The library index is missing." : "The library index is damaged.",
+                backupBytes:copy,backup:backup,readable:readable,canReplace:true)
+        } catch {
+            indexRecovery = IndexRecovery(message:"Couldn’t read the library. " + error.localizedDescription)
+        }
+    }
+
+    func recoverProjects(_ replacement: ProjectIndex) {
+        guard let indexFile, let recovery = indexRecovery, recovery.canReplace else { return }
+        do {
+            let backupFile = indexFile.appendingPathExtension("backup")
+            guard try ProjectIndex.read(backupFile) == recovery.backupBytes else {
+                error = "The backup changed. Choose Retry to check the library again."
+                return
+            }
+            let folder = indexFile.deletingLastPathComponent().appendingPathComponent("Recovery-" + UUID().uuidString)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:false,
+                                                    attributes:[.posixPermissions:0o700])
+            try indexBytes?.write(to:folder.appendingPathComponent(indexFile.lastPathComponent),options:.withoutOverwriting)
+            try recovery.backupBytes?.write(to:folder.appendingPathComponent(backupFile.lastPathComponent),options:.withoutOverwriting)
+            try saveIndex(replacement,to:indexFile)
+            projects = replacement
+            indexRecovery = nil
+        } catch {
+            self.error = "Couldn’t recover the library. " + error.localizedDescription
+        }
+    }
+
+    private func saveIndex(_ index: ProjectIndex, to file: URL) throws {
+        try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
+        let bytes = try PropertyListEncoder().encode(index)
+        guard try ProjectIndex.read(file) == indexBytes else {
+            throw NSError(domain:"Darkroom",code:5,userInfo:[NSLocalizedDescriptionKey:
+                "The library changed on disk. Reopen Darkroom before saving."])
+        }
+        try bytes.write(to:file,options:.atomic)
+        indexBytes = bytes
+        // A backup failure must not roll back an import already saved to the primary.
+        do {
+            try bytes.write(to:file.appendingPathExtension("backup"),options:.atomic)
+        } catch {
+            self.error = "Library saved, but the backup couldn’t be updated. " + error.localizedDescription
+        }
+    }
+
     @discardableResult
     func persistProjects() -> Bool {
         guard let indexFile else { return true }
+        guard indexRecovery == nil else { return false }
         do {
-            try FileManager.default.createDirectory(at:indexFile.deletingLastPathComponent(),withIntermediateDirectories:true)
-            try PropertyListEncoder().encode(projects).write(to:indexFile,options:.atomic)
+            try saveIndex(projects,to:indexFile)
             return true
         } catch {
             self.error = "Could not save recent projects. " + error.localizedDescription
@@ -68,6 +173,7 @@ extension Library {
     }
 
     func launch(_ paths: [URL], discoverIn root: URL? = nil) {
+        guard indexRecovery == nil else { return }
         if !paths.isEmpty {
             openSelection(paths)
         } else if projects.interrupted?.isEmpty == false {
@@ -142,10 +248,11 @@ extension Library {
 
     func forget(_ id: URL) {
         guard !busy, id != current?.id else { return }
+        let previous = projects
         projects.recent.removeAll { $0.id == id }
         if projects.active == id { projects.active = nil }
+        guard persistProjects() else { projects = previous; return }
         unavailable.remove(id)
-        persistProjects()
     }
 
     func activate(_ item: Session) {
@@ -233,11 +340,13 @@ struct ProjectBrowser: View {
                             Text("Processing interrupted  ·  \(pending.scan.target)").font(.headline).lineLimit(1).truncationMode(.middle)
                             Text(pending.sourceSummary).lineLimit(1).truncationMode(.middle).help(pending.request.subs)
                             Text("\(pending.status)  ·  \(pending.folder.lastPathComponent)").foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(pending.folder.path)
-                            Text("Resume checks your files and reuses completed steps.").font(.callout)
+                            Text(pending.scan.imageFormat == nil
+                                 ? "Resume checks your files and reuses completed steps."
+                                 : "Restart processes the original image again from the beginning.").font(.callout)
                         }
                         Spacer()
-                        Button("Resume processing") { library.resumeImport(pending) }.buttonStyle(.borderedProminent).fixedSize()
-                        .accessibilityLabel("Resume processing \(pending.scan.target), \(pending.sourceSummary)")
+                        Button(pending.recoveryAction) { library.resumeImport(pending) }.buttonStyle(.borderedProminent).fixedSize()
+                        .accessibilityLabel("\(pending.recoveryAction) \(pending.scan.target), \(pending.sourceSummary)")
                         Menu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([pending.folder]) }
                             Button("Dismiss and keep files") { library.forgetImport(pending.id) }
@@ -280,5 +389,36 @@ struct ProjectBrowser: View {
                 }
             }.padding(38)
         }.frame(maxWidth:.infinity,maxHeight:.infinity).background(Color(white:0.07))
+    }
+}
+
+struct IndexRecoveryView: View {
+    @ObservedObject var library: Library
+    let recovery: IndexRecovery
+
+    var body: some View {
+        VStack(alignment:.leading,spacing:16) {
+            Label("Recover your library",systemImage:"exclamationmark.triangle").font(.title.bold())
+            Text(recovery.message)
+            if recovery.canReplace {
+                Text("Darkroom will keep the existing index files in a separate Recovery folder. Project files stay where they are.")
+                if let backup = recovery.backup {
+                    Button("Restore backup (\(backup.summary))") { library.recoverProjects(backup) }
+                }
+                if let readable = recovery.readable {
+                    Button("Keep readable entries (\(readable.summary))") { library.recoverProjects(readable) }
+                }
+                if recovery.backup == nil && recovery.readable == nil {
+                    Text("No usable backup or entries were found. A new library will have no recent projects or interrupted imports.")
+                    Button("Start an empty library") { library.recoverProjects(ProjectIndex()) }
+                }
+            }
+            HStack {
+                Button("Retry") { library.loadProjects() }
+                if let file = library.indexFile {
+                    Button("Show library folder") { NSWorkspace.shared.open(file.deletingLastPathComponent()) }
+                }
+            }
+        }.frame(maxWidth:560).padding(32).frame(maxWidth:.infinity,maxHeight:.infinity)
     }
 }

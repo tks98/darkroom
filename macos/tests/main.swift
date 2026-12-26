@@ -889,3 +889,6 @@ do {
 let intactSession = try Session(isolated)
 precondition(intactSession.values == changed)
 print("Stale history write rejected")
+
+try testLibraryRecovery(root)
+try testHistoryRecovery(root)
