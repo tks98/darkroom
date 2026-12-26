@@ -121,6 +121,30 @@ The largest differences from the Linux CPU reference were at the same green samp
 
 To isolate stacking, I copied the same project configuration into two new work folders on the Windows PC. I ran the same CLI with `stack --maps` and `stack --maps --cpu`. The Vulkan stack matched the packaged helper's stack byte for byte. At that sample, Vulkan rejected one high observation and the CPU retained all nine. The low or high rejection count differed in 27,365 of 22,638,000 samples (0.12%). Of 28,115 linear stack samples differing by more than 0.0001, 27,343 also differed in rejection counts. This narrows the discrepancy to examine next. It does not tell us which decision was better.
 
+## Rejection follow-up on stack algorithm 7
+
+The same nine M42 exposures reproduced the green discrepancy on Metal. At the affected location, CPU, updated Metal and updated Intel Vulkan now all keep the high observation. The new Vulkan CLI ran on an Intel HD Graphics 530 with 15 staged upload groups under Ubuntu 24.04. All nine original hashes were unchanged. For the [precision experiment and timings](../performance.md#gpu-rejection-precision), compare each GPU against CPU on its own machine.
+
+| Field and backend | Low or high counts differing from CPU, algorithm 6 → 7 | Mean absolute linear difference from CPU, algorithm 7 | Maximum, algorithm 7 |
+| --- | ---: | ---: | ---: |
+| M42, Metal | 27,380 → 235 | 0.000000043 | 0.002555 |
+| M31, Metal, 15 of 16 retained | 31,809 → 268 | 0.000000022 | 0.000940 |
+| M42, Intel Vulkan | Earlier count unavailable → 227 | 0.000000042 | 0.002555 |
+
+For each of the three Mac M42 stacks, we repeated background extraction on CPU, SPCC, Core ML denoising and the same Nebula finish with StarNet off. Relative to the CPU-stacked TIFF, the mean absolute difference on a 0–255 scale fell from 0.0730 to 0.00394. The number of channel samples differing by more than one level fell from 68,675 to 630. The maximum fell from 46.03 to 26.26. These are small overall differences with some larger individual outliers.
+
+The [real mosaic check](mosaic-validation.md) covers sparse and deep M81 and Heart Nebula selections. The release build, 163 enabled Rust tests and Mac app checks passed. The optional CPU deconvolution comparison passed separately. The new GPU regression tests cover a rejection near a half-float rounding boundary and a subpixel warp far from the origin. They return early when no GPU is available.
+
+## Upgrading from Beta 1
+
+We installed the published Beta 1, completed one M42 project and interrupted a second after stacking, then installed Beta 2 over it under the same account. To simulate a disconnected drive, we moved only the test exposure folder. These CPU checks used candidates with stack algorithm 6. The GPU change above and GTK correction below came later.
+
+- **Windows 11 Enterprise LTSC x64 VM, MSI 0.1.9 to 0.1.12.** With the original folder offline the two library records, two project markers, two stacks and two finished files kept their hashes across installation and offline use. The finished photo exported as JPEG and TIFF. The interrupted job asked for the original folder. After reconnection, it rebuilt the algorithm 5 stack with algorithm 6 and finished in 7 min 48 s. Both projects were marked finished. The two JPEGs and the offline JPEG export matched byte for byte. The three TIFF hashes also matched. All nine original hashes were unchanged.
+- **Ubuntu 24.04, Build 15 to 0.1.0~beta2+2.** In separate disposable installations under WSL 2 with a virtual display, we upgraded with and without the originals connected. The full-size finished project opened and exported both formats offline. Resume required reconnection and started stacking again. The connected run finished the second project using nine central crops and exported both formats. Each export matched its project file.
+- **macOS, source check.** In a disposable library, a Beta 1 build saved two edits and a named version on a synthetic TIFF. Current code kept the library entry while the project was offline, reopened both edits and the version after reconnection, and preserved redo after an undo and reopen. This exercised the history code with isolated storage, without installing a DMG.
+
+During the Linux tests, resuming another project left the previous photo’s instructions and controls in the sidebar. The rebuilt GTK client now shows the active recovery instead. Cancelling restores the earlier photo and controls. We checked resume, cancellation and missing originals with the rebuilt client and the +2 helper. All eight GTK tests passed.
+
 ### Remaining release checks
 
-Check the installed Windows GUI on a physical GPU desktop. Include a real sparse multi-pointing mosaic and verify upgrade with and without the original drive connected. The first new stack needs the originals. Compare exports within each platform. Windows and Linux produced different bytes for this session.
+Rebuild the packages with stack algorithm 7 and the GTK fix. Repeat the upgrade and export checks with the release artifacts. Verify the installed Windows GUI and the new shader on a physical NVIDIA desktop. The Intel Vulkan and Metal results above do not establish NVIDIA parity.

@@ -6,6 +6,8 @@ This first Windows desktop build uses WinUI 3 and the same Rust workspace helper
 
 Build 12 is a [test candidate](../docs/releases/beta2-desktop-checks.md#online-setup-and-gpu-checks). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
 
+**Upgrading from Beta 1.** Close Darkroom and install the newer MSI under the same Windows account. Keep the projects and [library records](#continue-an-interrupted-session). You can open and export a finished photo while the originals are disconnected. Before resuming an interrupted project, reconnect the originals at the same drive letter and path. The stacking algorithm changed, so the first resume can rebuild the stack and take as long as a new run.
+
 For a mixed folder, compare the camera, gain, Bayer pattern and dimensions in **Exposure group**. New subset projects save a checked list of original exposure paths under the project’s `Exposures` directory. Standard accounts can process a group without enabling Developer Mode or copying every frame. Keep the originals and this private list in place for recovery. Existing link-based projects still use their original links.
 
 The canvas shows the current processing stage and elapsed time. **Open to verify** in Library means the app will check both completed files when you open that row. Export repeats the check and remembers its own destination separately from the import picker. For a damaged output, see [final-file checks](../docs/pipeline.md#final-file-checks).

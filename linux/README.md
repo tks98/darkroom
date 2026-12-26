@@ -10,6 +10,8 @@ The published download above is Beta 1. Build the Beta 2 client and workspace he
 
 **Saved** in the project library means a processing run completed. Darkroom checks both output files when you open the project and again before export. See [final-file checks](../docs/pipeline.md#final-file-checks).
 
+**Upgrading from Beta 1.** Close Darkroom and install the newer package over the existing one. Keep your Pictures projects and [private library index](#pick-up-where-you-left-off). You can open a finished photograph without the original exposures. To resume an interrupted Beta 1 project, reconnect the originals at their previous location. Beta 2 rebuilds the older stack because the stacking algorithm changed, so the first resume can take as long as a new run.
+
 ## Build from source
 
 Start in the repository root with rustup installed. The engine and the desktop have separate lockfiles so CLI builds need no GTK development packages.

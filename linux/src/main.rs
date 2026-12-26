@@ -324,15 +324,22 @@ impl Window {
         if self.busy.is_spinning() {
             return;
         }
-        let processing = matches!(message, "Processing" | "Resuming photograph");
+        let resuming = message == "Resuming photograph";
+        let processing = resuming || message == "Processing";
         let old_title = self.empty.title();
         let old_heading = self.title.text();
+        let old_details = self.details.text();
         let old_child = self.empty.child();
         let was_photo = self.picture.is_visible();
         let old_description = self.empty.description();
         if processing {
-            if message == "Resuming photograph" {
+            if resuming {
+                // The library can resume a different project from the one on screen.
                 self.title.set_label(message);
+                self.details.set_label(
+                    "Using the saved settings. Completed steps will be reused where possible.",
+                );
+                self.actions.set_visible(false);
             }
             self.picture.set_visible(false);
             self.empty.set_visible(true);
@@ -388,6 +395,10 @@ impl Window {
                         ui.child.replace(None);
                         ui.cancel.set_visible(false);
                         ui.actions.set_sensitive(true);
+                        if resuming {
+                            ui.details.set_label(&old_details);
+                            ui.actions.set_visible(true);
+                        }
                         if processing {
                             ui.title.set_label(&old_heading);
                             ui.picture.set_visible(was_photo);
