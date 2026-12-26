@@ -2,7 +2,7 @@
 
 25 December 2026 · Local candidates for [Windows](../../windows/README.md#beta-2-source-candidate) and [Ubuntu](../../linux/README.md#beta-2-source-candidate). The public installers remain [Beta 1](README.md#combined-release).
 
-## Installed workflow
+## First installed workflow
 
 Each offline x86-64 VM processed the same nine 30-second S30 Pro broadband exposures of M42 with the recommended Nebula look, no master dark and no StarNet. Each guest had three virtual CPUs, 7 GiB of memory and a 1280 × 800 desktop. Model files and colour data were staged in advance.
 
@@ -23,7 +23,7 @@ On each platform the stack and background-corrected files kept their SHA-256 has
 3. Try opening the damaged pair with its intact JPEG. Both clients rejected it. The intact project remained usable. Windows also showed the failed check in Library.
 4. For recorded projects, the Rust regression test covers a same-size edit and a finish interrupted between file replacements. A local CLI replay after an incomplete finish regenerated both synthetic images byte for byte.
 
-## Scope
+## Scope of the first runs
 
 The final Linux package was exercised from saved-project open through both exports and damage checks. Processing and cancellation ran on the earlier candidate. Linux compilation overlapped CPU processing, so do not compare elapsed times. Windows can still show the last inference provider in the footer after completion. Use the completion message and export controls to identify a finished run.
 
@@ -55,4 +55,30 @@ These source checks also postdate the VM installers. On the M1 Max, the release 
 | Image publication | A nonfinite sample in the last chunk left an existing FITS intact. Both FITS row orders matched the displayed TIFF. Dual stretch left unrelated files under the old temporary names untouched. |
 | Strength changes | Zero strengths bypassed inference. Nonzero sky strength reused the correct prediction when the target strength was zero. |
 
-Before distributing this engine, rebuild the Windows and Linux packages and repeat installation, recovery, export and GPU checks. Include a real sparse multi-pointing mosaic and verify upgrade with and without the original drive connected. The first new stack needs the originals.
+## Mac recovery checks
+
+The local Mac build passed `bash macos/test.sh` with disposable libraries. The [recovery guide](../../macos/README.md#in-the-local-beta-2-build) describes the choices available when the index is damaged. The recovery screen also fit a 980 × 520 SwiftUI window.
+
+- With a malformed record between two interrupted imports, both valid jobs survived. A missing index could be recovered from its backup. A failed read offered Retry and blocked writes.
+- Moving a folder away and back retained edits after an undo and a new branch of edits. A copy opened independently. Conflicting histories stayed intact, and the app reported the conflict.
+- Blocking only the backup write preserved the newest named version through a subsequent edit. The app rejected a stale write and repaired the backup after access returned.
+
+## Rebuilt packages with stack algorithm 6
+
+The private packages below include the Rust input and output changes in `a2ad34c`. Both builds used the locked dependencies and passed their notice checks. The offline guests used the same nine M42 exposures and CPU settings as the first runs.
+
+### Ubuntu 24.04
+
+Installed `0.1.0~beta2+2` and checked the package with `dpkg -V`. After cancellation during denoising, the library reopened the session at denoising. The stack, background correction and colour calibration kept their timestamps and SHA-256 digests. Both exports matched the project files. Truncating a disposable TIFF after its preview opened stopped export and left no destination file. Uninstalling preserved the project, both exports and the nine inputs.
+
+In a separate headless CPU replay under WSL, the helpers from +1 and +2 produced byte-identical JPEG and TIFF files. Both hashes matched the Ubuntu VM exports. The Linux build environment also passed 161 enabled engine tests and seven GTK client tests.
+
+### Windows 11 Enterprise LTSC
+
+The Microsoft x64 runtime and per-user MSI 0.1.11 both returned zero. A standard account processed M42 using the keyboard, cancelled during colour calibration, reopened Darkroom and resumed from Library. The app reported completion 7 min 17 s after resume. The stack and background file kept their timestamps and hashes. Both exports matched the project files and the recorded 0.1.10 hashes. The same checks and all nine input hashes passed after uninstall.
+
+The footer still displayed **Denoising on CPU** after completion. The finished photograph and exports were available. Separately, the packaged Windows helper passed `windows/test-recovery.ps1` on the build PC, including the wrong recovery ID, concurrent use, stack reuse, byte-identical TIFF recovery and rejection of a truncated TIFF.
+
+### Remaining release checks
+
+The guests used preloaded models and colour data. Repeat online setup and accelerated processing on physical hardware before publishing. Include a real sparse multi-pointing mosaic and verify upgrade with and without the original drive connected. The first new stack needs the originals. Compare exports within each platform. Windows and Linux produced different bytes for this session.
