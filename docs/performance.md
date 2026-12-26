@@ -48,7 +48,7 @@ darkroom has one GPU code path: the WGSL shaders in `shaders/stack.wgsl`, which 
 | Larger strips and read-ahead | Strips can use up to 1 GB of GPU memory instead of 256 MB. With 1,178 frames, 256 MB gave 7-row strips. Each frame's source window for a strip is 30 to 40 rows, so every source row was read and debayered about 5 times. Each frame also keeps a read-ahead block of rows, so the frames are read about once, in large pieces. M31: 80 s to 42 s on the Mac, 228 s to 104 s on the PC. Output identical. | tks98/darkroom#35 |
 | One debayer kernel | The two RCD debayer passes became one kernel. A 16 × 16 workgroup loads a 22 × 22 tile of the raw mosaic into workgroup memory, and its 18 × 18 tile of green. So the green pass does not go through GPU memory. | tks98/darkroom#40 |
 | Batches of 8 frames | Debayer and warp run on 8 frames per dispatch, with one parameter buffer for all frames and dynamic offsets. This removed hundreds of thousands of small buffer and bind-group allocations. | tks98/darkroom#40 |
-| f16 tiled strip layout | The warped frames for a strip are stored as f16 RGB (8 bytes per pixel), in tiles of 32 pixels × all frames. The stack kernel's 32 threads read one tile together. This halves the memory traffic and doubles the strip height. | tks98/darkroom#40 |
+| f16 tiled strip layout | The original implementation stored warped frames as f16 RGB (8 bytes per pixel), in tiles of 32 pixels × all frames. The stack kernel's 32 threads read one tile together. This halves the memory traffic and doubles the strip height. [Algorithm 7](#gpu-rejection-precision) keeps the layout and changes the encoding. | tks98/darkroom#40 |
 | Sigma clipping without divisions | The winsorized mean used Welford's running mean, which divides once per frame. It now sums the differences from the first value and their squares, which needs only multiply-adds. Output differs by at most 0.00006, at a few pixels. | tks98/darkroom#45 |
 | 32 × 8 workgroups for warp and drizzle | A row of 32 threads writes 32 neighbouring output pixels. So each group of 32 threads (a SIMD group on Apple GPUs, a warp on NVIDIA) writes one contiguous block. | tks98/darkroom#45 |
 | Drizzle stack on all colours at once | The drizzle stack reads R, G and B of a frame in one load, instead of reading the frame three times. 2× drizzle on M81's 261 subs: 14.0 s to 5.7 s on the Mac, with the other changes in that PR. | tks98/darkroom#45 |
@@ -397,3 +397,18 @@ Three alternating runs per release executable used the same multi-night S30 Pro 
 | M42 | 703 / 816 | 8.51 s | 8.49 s | 8,594 | 8,549 |
 
 The M31 runs ranged from 15.22 to 16.95 seconds across builds. These small differences do not establish a stacking speedup. The main measured savings came during strength changes and stretching. Both builds used the same available 30-second dark. It was 9.4 °C warmer than the median M31 exposure and 11.9 °C warmer for M42. The comparison checks engine consistency with fixed calibration.
+
+## GPU rejection precision
+
+Stack algorithm 7 keeps the eight-byte scratch and strip slots. Most RGB samples now use three signed 19-bit values with one six-bit exponent and a format flag. Separate half floats still encode extreme channel ratios, missing pixels and feather weights below one. The CPU computes the small diagonal terms of the warp relative to the identity in double precision. The GPU interpolates from the fractional displacement before adding it to the integer pixel index. Calibrated CFA storage, the upload ring and drizzle are unchanged.
+
+The nine-light M42 check isolated two sources of rounding. Simulating both intermediate half-float writes on CPU reduced disagreements with the old Metal rejection counts from 27,380 to 2,898. With the original CPU as reference, higher precision RGB alone left 1,412 differences. Computing the displacement on GPU reduced that to 1,048. Subtracting the identity component before narrowing the coefficients reduced it to 235. This uses the union of the low and high count differences from `stack --maps`, counting each colour separately.
+
+Release builds on M1 Max used the same inputs in new work directories. The short tests used five warm alternating runs each without maps. Median wall time rose from 215 to 224 ms on M42 and from 252 to 265 ms on M31. For the full sessions below, each Metal build ran once with the same dark, quality cuts and minimum framing as in [the previous memory check](#stack-memory). The timings cover the stack phase after registration. Peak process footprint changed by less than 7 MiB on each field.
+
+| Field | Retained | Metal phase, 6 → 7 | Mean absolute difference from CPU × 10⁶, 6 → 7 | Samples differing by more than 0.0001, 6 → 7 |
+| --- | ---: | ---: | ---: | ---: |
+| M42 | 703 / 816 | 5.38 → 5.67 s | 0.617 → 0.012 | 319 → 3 of 15,654,057 |
+| M31 | 1,178 / 1,467 | 9.32 → 9.85 s | 0.403 → 0.009 | 118 → 3 of 17,359,392 |
+
+These are individual RGB samples from the linear FITS files. The largest remaining absolute differences were 0.000273 on M42 and 0.000276 on M31. The extra precision cost about 5–6% in the Metal phase in these runs. End-to-end stack time varied in both directions. See the [finished M42 comparison](releases/beta2-desktop-checks.md#rejection-follow-up-on-stack-algorithm-7) and [mosaic measurements](releases/mosaic-validation.md) for the limits of the improvement.

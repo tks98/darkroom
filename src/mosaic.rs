@@ -873,4 +873,52 @@ mod tests {
         assert_eq!(crop.support(&depth, 13, 13), [2]);
         assert_eq!(CropResult { angle: 0.0, x: 6, y: 6, ..crop }.support(&depth, 13, 13), [20]);
     }
+
+    #[test]
+    fn rotated_auto_crop_is_an_exact_window_of_the_wide_image_and_wcs() {
+        let dir = temp_beside(&std::env::temp_dir().join("darkroom-rotated-mosaic"));
+        fs::create_dir(&dir).unwrap();
+        let mut header = FitsHeader::default();
+        header.set_f64("CRPIX1", 61.5);
+        header.set_f64("CRPIX2", 65.5);
+        header.set_f64("CD1_1", -0.001);
+        header.set_f64("CD2_2", 0.001);
+        // A diagonal strip with a shallow end. A ramp makes subpixel shifts visible.
+        let mut plane = vec![0.0; 128 * 128];
+        let mut depth = vec![0; plane.len()];
+        for i in 0..plane.len() {
+            let (x, y) = (i % 128, i / 128);
+            if x.abs_diff(y) <= 32 && (40..=210).contains(&(x + y)) {
+                plane[i] = (i + 1) as f32 / 16384.0;
+                depth[i] = if x + y < 70 { 1 } else { 18 };
+            }
+        }
+        let run = |mode: &str, counts| {
+            let path = dir.join(format!("{mode}.fit"));
+            let full = dir.join(format!("{mode}_full.fit"));
+            write_rgb_f32_fits(&path, 128, 128, &plane, &plane, &plane, Some(&header), None, &[]).unwrap();
+            let crop = crop_to_data_with_depth(&path, &full, mode, counts, |_| {}).unwrap();
+            (crop, read_fits(&path).unwrap())
+        };
+        let (wide, original) = run("rotate", None);
+        let (auto, trimmed) = run("auto", Some(depth));
+        assert_ne!(wide.angle, 0.0);
+        assert_eq!(auto.angle, wide.angle);
+        let (dx, dy) = (auto.x - wide.x, auto.y - wide.y);
+        assert!(dx + dy > 0);
+        assert!(auto.w * auto.h * 10 >= wide.w * wide.h * 7);
+        for (key, inset) in [("CRPIX1", dx), ("CRPIX2", dy)] {
+            let before = original.header.get_f64(key).unwrap();
+            let after = trimmed.header.get_f64(key).unwrap();
+            assert!((before - after - inset as f64).abs() < 1e-8);
+        }
+        for key in ["CD1_1", "CD1_2", "CD2_1", "CD2_2"] {
+            assert_eq!(original.header.get_f64(key).unwrap(), trimmed.header.get_f64(key).unwrap());
+        }
+        for (row, pixels) in trimmed.data.chunks_exact(auto.w).enumerate() {
+            let start = (row / auto.h * wide.h + row % auto.h + dy) * wide.w + dx;
+            assert_eq!(pixels, &original.data[start..start + auto.w]);
+        }
+        fs::remove_dir_all(dir).unwrap();
+    }
 }

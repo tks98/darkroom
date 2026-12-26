@@ -1851,6 +1851,58 @@ mod tests {
     }
 
     #[test]
+    fn gpu_preserves_dim_samples_near_a_rejection_cut() {
+        let Ok(gpu) = GpuStacker::try_new() else { return };
+        let (w, h) = (32, 32);
+        // At this brightness one binary16 step is 1/131072. Rounding these
+        // quarter-step offsets to half pushes the brightest sample past 3σ.
+        let samples = [163, 167, 159, 170, 176, 139, 189, 150, 222]
+            .map(|q| (4096 + q) as f32 / 524288.);
+        let n = samples.len();
+        let frames = vec![vec![0; w * h]; n];
+        let store = store_of(&frames, w, h, true, &std::env::temp_dir());
+        let canvas = Canvas { ox: 0, oy: 0, width: w, height: h };
+        let weights = [1.; 9];
+        let rounded = samples.map(|v| f16_to_f32(crate::calib::f32_to_f16(v)));
+        let mut counts = [0.; 4];
+        winsorized_weighted_mean(&rounded, &weights, 3., 3., Some(&mut counts));
+        assert_eq!(counts[2], 1.);
+        let expected = winsorized_weighted_mean(&samples, &weights, 3., 3., Some(&mut counts));
+        assert_eq!(counts, [9., 0., 0., 9.]);
+        let (r, g, b) = gpu.stack_with_upload(
+            &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas,
+            &vec![Homography::identity(); n], &[[1.; 3]; 9], &samples.map(|v| [v, -v, 2. * v]),
+            &weights, 3., 3., 0., false, None, &mut |_| {},
+        ).unwrap();
+        for (plane, value) in [(r, expected), (g, -expected), (b, 2. * expected)] {
+            assert!((plane[0] - value).abs() < 1e-8, "{} vs {value}", plane[0]);
+        }
+    }
+
+    #[test]
+    fn gpu_keeps_fractional_warp_at_large_canvas_coordinates() {
+        let Ok(gpu) = GpuStacker::try_new() else { return };
+        let (w, h) = (3104, 32);
+        let mut cfa = vec![0.; w * h];
+        for row in cfa.chunks_mut(w) {
+            row[3072] = 0.25;
+            row[3073..].fill(1.);
+        }
+        let store = store_of(&[pack_cfa_f16(&cfa)], w, h, true, &std::env::temp_dir());
+        let canvas = Canvas { ox: 3072, oy: 0, width: 16, height: h };
+        // This scale rounds to 1 in f32. Its displacement at x=3072 is still measurable.
+        let mut hom = Homography::identity();
+        hom.m[0] += 2f64.powi(-25);
+        let expected = cpu_stack(&store, w, h, canvas, &[hom], h)[canvas.width * (h + 16)];
+        assert!((expected - 0.25).abs() > 1e-5);
+        let (_, green, _) = gpu.stack_with_upload(
+            &store, w, h, BayerPattern::Grbg, Interp::Bicubic, canvas, &[hom],
+            &[[1.; 3]], &[[0.; 3]], &[1.], 3., 3., 0., false, None, &mut |_| {},
+        ).unwrap();
+        assert!((green[16 * canvas.width] - expected).abs() < 3e-6);
+    }
+
+    #[test]
     fn gpu_collapsed_spread_matches_cpu_for_rgb_and_drizzle() {
         let Ok(gpu) = GpuStacker::try_new() else { return };
         eprintln!("Testing clipping on {} ({})", gpu.adapter_name, gpu.backend_name);

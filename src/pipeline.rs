@@ -47,8 +47,8 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
-        // 6: consistent clipping, validated mosaics and corrected WCS and exposure times.
-        "stack" => 6,
+        // 7: retain RGB precision and fractional offsets before GPU rejection.
+        "stack" => 7,
         // Retry weak Gaia solutions before SPCC.
         "color" => 3,
         // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.

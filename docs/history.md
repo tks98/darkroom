@@ -437,3 +437,11 @@ Two full single-field runs used 1,178 of 1,467 M31 and 703 of 816 M42 exposures.
 Mosaics now require six distinct image stars at each of three refinement steps, a measured residual of at most 1.5 pixels RMS and a plausible final plate scale and skew. Rejections name the sub and reason in the log. Two nine-exposure samples taken across the same M31 and M42 sessions retained all 18 frames in mosaic mode. Mean fit residuals changed from 0.361 to 0.349 pixels on M31 and from 0.417 to 0.384 on M42. With cropping off, the M31 canvas lost one row at the top. M42 kept its dimensions. Comparing common canvas coordinates on a 0–1 scale, the mean absolute RGB changes were 0.000021 and 0.000149 respectively, with maxima of 0.054 and 0.130. These are changes in resampling on overlapping single-field observations. A sparse multi-pointing mosaic still needs field testing.
 
 See [engine measurements](performance.md#beta-2-engine-measurements) for the memory and timing checks.
+
+## Beta 2 source · stack algorithm 7
+
+Some observations close to the clipping threshold changed sides on the GPU. Metal reproduced the [Windows Vulkan discrepancy](releases/beta2-desktop-checks.md#output-comparison) on M42. Keeping more RGB precision between kernels and computing the fractional shift separately from the canvas position fixed that example. The green sample changed from 0.02093971 to 0.02666182, compared with 0.02666193 on the CPU. Neither the CPU calculation nor Bayer drizzle changed. The first new stack in an older project needs the original exposures again. Opening and exporting finished images does not rebuild them.
+
+On nine M42 exposures, the mean absolute change **between Metal builds** was 0.00000567 on the linear 0–1 scale, with a maximum of 0.02533. For M31 (15 of 16 retained) it was 0.00000272, with a maximum of 0.01333. The number of RGB channel samples with different low or high rejection counts **between Metal and CPU** fell from 27,380 to 235 for M42 and from 31,809 to 268 for M31. Counts alone cannot establish that the same exposures survived each cut.
+
+The [performance checks](performance.md#gpu-rejection-precision) include full sessions. [Four real S50 mosaics](releases/mosaic-validation.md) also retained their framing and improved CPU agreement. Small differences remain, especially on feathered borders.

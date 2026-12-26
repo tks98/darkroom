@@ -2,8 +2,8 @@
 //!
 //! Architecture:
 //! - Fused shared-memory RCD debayer (`rcd_debayer_batch`) in 3D batches of `BATCH_FRAMES`,
-//!   writing f16-packed RGB (`8 B/px`) with zero intermediate `green_band` buffer.
-//! - Batched 3D homography warp (`warp_rgb_batch`) writing f16-packed SIMDgroup-tiled AoSoA
+//!   writing shared-exponent RGB (`8 B/px`) with zero intermediate `green_band` buffer.
+//! - Batched 3D homography warp (`warp_rgb_batch`) writing packed SIMDgroup-tiled AoSoA
 //!   `strip_all` (`8 B/px`, 32-pixel tiles) so all `n_frames` for a 32-pixel SIMDgroup stay
 //!   L2-cache resident across all Winsorized sigma-clipping iterations.
 //! - Single storage buffer per group for all `DebayerParams`/`WarpParams` + dynamic uniform
@@ -55,8 +55,8 @@ struct WarpParams {
     oy: i32,
     frame_idx: u32,
     n_frames: u32,
-    h00: f32, h01: f32, h02: f32, _p1: f32,
-    h10: f32, h11: f32, h12: f32, _p2: f32,
+    h00_delta: f32, h01: f32, h02: f32, _p1: f32,
+    h10: f32, h11_delta: f32, h12: f32, _p2: f32,
     h20: f32, h21: f32, h22: f32, _p3: f32,
     scale_r: f32, scale_g: f32, scale_b: f32, _p4: f32,
     offset_r: f32, offset_g: f32, offset_b: f32, feather_px: f32,
@@ -616,14 +616,14 @@ impl GpuStacker {
         let out_h = canvas.height;
         let npix_total = out_w * out_h;
 
-        // strip_all_buf holds f16-packed RGB+valid (8 B/px) in 32-pixel SIMDgroup tiles:
+        // strip_all_buf holds packed RGB+weight (8 B/px) in 32-pixel SIMDgroup tiles:
         // half the memory of vec4<f32>, so strips are twice as tall and debayer overlap drops.
         let (strip_h_max, map_stride) = self.strip_layout(out_w, out_h, n_frames, 8, maps.is_some())?;
         let max_strip_pix = strip_h_max * out_w;
         let max_tiles = max_strip_pix.div_ceil(32);
         let strip_all_bytes = (max_tiles * 32 * n_frames * 8) as u64;
         let strip_all_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("strip_all_f16_tiled"),
+            label: Some("strip_all_rgb_tiled"),
             size: strip_all_bytes,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
@@ -799,7 +799,7 @@ impl GpuStacker {
             log(&format!("stack: using {batch_frames} RGB slots within GPU binding limits"));
         }
         let rgb_batch_buf = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rgb_batch_f16"),
+            label: Some("rgb_batch_packed"),
             size: (batch_frames * rgb_stride * 8) as u64,
             usage: wgpu::BufferUsages::STORAGE,
             mapped_at_creation: false,
@@ -1097,8 +1097,9 @@ impl GpuStacker {
                         oy: canvas.oy,
                         frame_idx: f as u32,
                         n_frames: n_frames as u32,
-                        h00: h[0] as f32, h01: h[1] as f32, h02: h[2] as f32, _p1: 0.0,
-                        h10: h[3] as f32, h11: h[4] as f32, h12: h[5] as f32, _p2: 0.0,
+                        // Subtract the identity component in f64 before narrowing.
+                        h00_delta: (h[0] - h[8]) as f32, h01: h[1] as f32, h02: h[2] as f32, _p1: 0.0,
+                        h10: h[3] as f32, h11_delta: (h[4] - h[8]) as f32, h12: h[5] as f32, _p2: 0.0,
                         h20: h[6] as f32, h21: h[7] as f32, h22: h[8] as f32, _p3: 0.0,
                         scale_r: scales[f][0], scale_g: scales[f][1], scale_b: scales[f][2], _p4: 0.0,
                         offset_r: offsets[f][0], offset_g: offsets[f][1], offset_b: offsets[f][2], feather_px,
