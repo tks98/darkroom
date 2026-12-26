@@ -6,7 +6,7 @@ Linux Beta 1 targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, l
 
 ## Beta 2 source candidate
 
-The published download above is Beta 1. Build the Beta 2 client and workspace helper together. If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
+The published download above is Beta 1. [Build 16](../docs/releases/desktop-beta.2.md) is the Beta 2 candidate. Build the Beta 2 client and workspace helper together. If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
 
 **Saved** in the project library means a processing run completed. Darkroom checks both output files when you open the project and again before export. See [final-file checks](../docs/pipeline.md#final-file-checks).
 

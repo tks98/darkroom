@@ -145,6 +145,28 @@ We installed the published Beta 1, completed one M42 project and interrupted a s
 
 During the Linux tests, resuming another project left the previous photo’s instructions and controls in the sidebar. The rebuilt GTK client now shows the active recovery instead. Cancelling restores the earlier photo and controls. We checked resume, cancellation and missing originals with the rebuilt client and the +2 helper. All eight GTK tests passed.
 
-### Remaining release checks
+## Release candidate verification
 
-Rebuild the packages with stack algorithm 7 and the GTK fix. Repeat the upgrade and export checks with the release artifacts. Verify the installed Windows GUI and the new shader on a physical NVIDIA desktop. The Intel Vulkan and Metal results above do not establish NVIDIA parity.
+The three installers use [source 15d5aff](https://github.com/tks98/darkroom/tree/15d5aff7562ab52f7266f51d0d241682fcfca45d) and stack algorithm 7. The [upgrade guide](desktop-beta.2.md) lists requirements. The earlier checks above refer to their original builds.
+
+### Mac Build 25
+
+Both local DMGs passed their recorded SHA-256 checks. We mounted Builds 24 and 25 read-only, verified the signatures and copied each app to the same disposable installation location in turn. The packaged engines each processed the nine full-resolution S30 Pro exposures of M42 with no dark, Nebula and StarNet off. Build 25 used Metal and Core ML denoising, finished in 15.7 seconds and produced a 2,000 × 3,773 photo.
+
+Each app launched with an isolated home. We used a Swift test harness compiled from the respective sources with the packaged helpers to save a saturation change and a named version, verify them after upgrade, and test JPEG and TIFF export without the source exposures. Reopening and exporting again reproduced both files byte for byte. This did not exercise the Finder security prompt or the Save panel.
+
+An initial CLI fixture used a one-time `--stars keep` override while the saved recipe still requested StarNet. The editor could open the final photograph but could not render new edits without the missing starless layer. We repeated the history and export check with the setting saved in the recipe before editing. See [Mac recovery notes](../../macos/README.md#in-the-local-beta-2-build). Desktop imports save the choice.
+
+### Windows Build 13
+
+- On the physical RTX 3080 Ti desktop, we ran the WinUI app from the MSI administrative image, leaving the installed Beta 1 in place. UI Automation imported nine full-size M42 exposures. The recommended look used a discovered 30-second dark with a temperature warning. The app finished in 24 seconds. Logs confirmed Vulkan stacking and DirectML for background extraction and denoising. The footer returned to the hardware summary. Both exports matched the project files. The helper also passed the recovery and damage script.
+- For the separate GPU comparison we used the same nine lights without the dark and ran the matching Windows CLI with `stack --maps` and `stack --cpu --maps`. The MSI helper matched the build output by SHA-256. At the original green sample CPU measured 0.02666193 and Vulkan 0.02666182. Neither rejected a high observation. Across 22,638,000 samples, rejection count differences fell from 27,365 to 227. The new mean absolute linear difference was 0.0000000419 with a maximum of 0.002555.
+- A clean Windows 11 x64 VM installed the runtime and published Build 9, then downloaded the models and colour data. We processed nine 1,024 × 1,280 central crops of the same lights and interrupted a second run. The per-user MSI upgrade to Build 13 preserved all eight checked project files with the originals offline. We opened the completed project, exported both formats and confirmed the interrupted project requested reconnection. After restoring the source path, the interrupted project rebuilt its stack and finished in 1 min 44 s. Its JPEG and TIFF matched the Beta 1 outputs and offline exports exactly. Uninstall retained both projects, exports and all nine input hashes.
+
+### Ubuntu Build 16
+
+We used an offline Ubuntu 24.04 x64 VM with the processing models and colour data already available. The published Build 15 processed nine 1,024 × 1,280 M42 crops on CPU. We cancelled a second project after stacking, closed the app and disconnected the exposure folder.
+
+Installing Build 16 over Build 15 preserved the SHA-256 hashes of both library entries, import records and stacks plus the finished JPEG and TIFF. The library directory retained mode 0700 and the records retained mode 0600. The finished project opened offline and both exports matched the project files byte for byte. Resume asked for the original drive and left the finished photo accessible. After reconnection, the sidebar showed recovery controls and the interrupted project rebuilt its stack with algorithm 7. The finished project kept algorithm 5.
+
+Both projects finished with byte-identical JPEG and TIFF files on this CPU fixture. Uninstall preserved all 12 checked project, export and library files and all nine original hashes.

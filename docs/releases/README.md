@@ -1,5 +1,7 @@
 # Desktop releases
 
+[Desktop Beta 2 release candidate](desktop-beta.2.md) covers the upgrade, requirements and changes across all three apps.
+
 ## Combined release
 
 [Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) groups Mac Build 24, Windows Build 9 and Linux Build 15. Each platform retains its own build tag and published checksums. The combined tag identifies the documentation at publication. Use the three named source archives to reproduce the installers.
