@@ -308,6 +308,8 @@ struct Workspace: View {
                         if library.showingLooks { ResultPanel(library:library, item:item) }
                         else { inspector(item, image) }
                     }
+                } else if let recovery = library.indexRecovery {
+                    IndexRecoveryView(library:library,recovery:recovery)
                 } else if library.job == nil && (!library.projects.recent.isEmpty || library.projects.interrupted?.isEmpty == false) {
                     ProjectBrowser(library:library)
                 } else {

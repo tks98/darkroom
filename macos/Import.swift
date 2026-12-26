@@ -37,6 +37,8 @@ struct InterruptedImport: Codable, Identifiable {
     var adjustments: Settings?
     var stage = "prepare"
 
+    var recoveryAction: String { scan.imageFormat == nil ? "Resume processing" : "Restart processing" }
+
     var sourceSummary: String {
         let source = URL(fileURLWithPath:request.subs, isDirectory:scan.imageFormat == nil)
         let name = source.lastPathComponent
@@ -54,7 +56,7 @@ struct InterruptedImport: Codable, Identifiable {
         if let dark = request.library, request.skip_dark != true { required.append(("calibration", dark)) }
         if let (kind, path) = required.first(where:{ !FileManager.default.fileExists(atPath:$0.1) }) {
             throw NSError(domain:"Darkroom",code:4,userInfo:[NSLocalizedDescriptionKey:
-                "The \(kind) is unavailable. Reconnect the drive or restore the original location, then choose Resume processing. Your saved progress is still in the library.\n\n" + path])
+                "The \(kind) is unavailable. Reconnect the drive or restore the original location, then choose \(recoveryAction). This import is still in the library.\n\n" + path])
         }
     }
 
@@ -226,7 +228,7 @@ extension Library {
     }
 
     var canChooseSource: Bool {
-        setup == nil && job == nil && cropImage == nil && !busy && !opening &&
+        indexRecovery == nil && setup == nil && job == nil && cropImage == nil && !busy && !opening &&
             !dragging && !comparingStacks && !exploring && !selecting && !analyzing
     }
 
@@ -394,8 +396,9 @@ extension Library {
 
     func forgetImport(_ id: UUID) {
         guard !busy else { return }
+        let previous = projects.interrupted
         projects.interrupted?.removeAll { $0.id == id }
-        persistProjects()
+        if !persistProjects() { projects.interrupted = previous }
     }
 
     private func runImport(_ pending: InterruptedImport, resume: Bool) {
@@ -550,7 +553,8 @@ struct ImportView: View {
     }
 
     var cancelButton: some View {
-        Button(library.stopping ? "Stopping…" : library.job?.stage == nil ? "Cancel" : "Stop and save progress") { library.cancelImport() }
+        let stop = library.job?.scan?.imageFormat == nil ? "Stop and save progress" : "Stop processing"
+        return Button(library.stopping ? "Stopping…" : library.job?.stage == nil ? "Cancel" : stop) { library.cancelImport() }
             .keyboardShortcut(.cancelAction).disabled(library.stopping)
     }
 
@@ -603,7 +607,10 @@ struct ImportView: View {
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8)
                 }.frame(minWidth:280,maxWidth:370)
             }.frame(maxHeight:380)
-            Text("Resume from the library. Darkroom checks completed steps before reusing them.").foregroundStyle(.secondary)
+            Text(scan.imageFormat == nil
+                 ? "Resume from the library. Darkroom checks completed steps before reusing them."
+                 : "If interrupted, restart from the library. Darkroom processes the image again from the beginning.")
+                .foregroundStyle(.secondary)
             cancelButton
         }.frame(maxWidth:700).padding(20)
     }

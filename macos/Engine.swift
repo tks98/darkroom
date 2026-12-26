@@ -183,7 +183,9 @@ final class Library: ObservableObject {
     @Published var cropImage: NSImage?
     @Published var job: ImportJob?
     @Published var current: Session?
-    @Published var projects: ProjectIndex
+    @Published var projects = ProjectIndex()
+    @Published var indexRecovery: IndexRecovery?
+    var indexBytes: Data?
     @Published var opening = false
     @Published var unavailable = Set<URL>()
     let projectQueue = DispatchQueue(label:"Darkroom.projects",qos:.utility)
@@ -191,8 +193,7 @@ final class Library: ObservableObject {
 
     init(indexFile: URL? = nil) {
         self.indexFile = indexFile
-        projects = indexFile.flatMap { try? Data(contentsOf:$0) }
-            .flatMap { try? PropertyListDecoder().decode(ProjectIndex.self,from:$0) } ?? ProjectIndex()
+        loadProjects()
     }
     let agentQueue = DispatchQueue(label:"Darkroom.agent",qos:.utility)
     let previewQueue = DispatchQueue(label:"Darkroom.preview", qos:.userInitiated)
