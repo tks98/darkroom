@@ -13,8 +13,8 @@ use serde::Serialize;
 use crate::calib::{BayerPattern, CalibrationContext};
 use crate::darks;
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, read_fits_into};
-use crate::stars::{analyze_cfa_with_count, QUALITY_STAR_LIMIT, REGISTRATION_STAR_LIMIT};
+use crate::fits::{read_fits, read_fits_into, read_fits_raw, read_header};
+use crate::stars::{analyze_cfa_with_count, analyze_lum_with_count, QUALITY_STAR_LIMIT, REGISTRATION_STAR_LIMIT};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FrameReport {
@@ -116,7 +116,7 @@ pub fn inspect_subs(
         )));
     }
 
-    inspect_files(subs_dir, &files, dark_path, |_, _, _, _| {})
+    inspect_binned(subs_dir, &files, dark_path, |_, _, _, _| {})
 }
 
 /// Inspect an explicit ordered selection. The observer can sample calibrated
@@ -127,35 +127,41 @@ pub fn inspect_files(
     dark_path: Option<&Path>,
     observe: impl Fn(usize, &[f32], usize, usize) + Sync,
 ) -> Result<InspectSummary> {
-    let t0 = Instant::now();
-    let first = read_fits(files.first().ok_or_else(|| StageError::new("No exposures"))?)?;
-    let w = first.header.width;
-    let h = first.header.height;
-    let bayer_str = first
-        .header
-        .get_str("BAYERPAT")
-        .unwrap_or("GRBG")
-        .to_string();
-    let bayer = BayerPattern::parse(&bayer_str).unwrap_or(BayerPattern::Grbg);
-    let exposure_s = first
-        .header
-        .get_f64("EXPTIME")
-        .or_else(|| first.header.get_f64("EXPOSURE"));
+    inspect_selection(subs_dir, files, dark_path, Pixels::Cfa, observe)
+}
 
-    let calib = if let Some(dp) = dark_path {
-        let dark_fits = read_fits(dp)?;
-        Some(CalibrationContext::new(
-            w,
-            h,
-            bayer,
-            Some(dark_fits.data),
-            None,
-            None,
-            3.0,
-        )?)
-    } else {
-        None
-    };
+/// The observer receives the same 2×2 means used for detection. Width and
+/// height describe the original frame, including any unpaired last row/column.
+pub(crate) fn inspect_binned(
+    subs_dir: &Path,
+    files: &[PathBuf],
+    dark_path: Option<&Path>,
+    observe: impl Fn(usize, &[f32], usize, usize) + Sync,
+) -> Result<InspectSummary> {
+    inspect_selection(subs_dir, files, dark_path, Pixels::Binned, observe)
+}
+
+enum Pixels { Cfa, Binned }
+
+fn inspect_selection(
+    subs_dir: &Path,
+    files: &[PathBuf],
+    dark_path: Option<&Path>,
+    pixels: Pixels,
+    observe: impl Fn(usize, &[f32], usize, usize) + Sync,
+) -> Result<InspectSummary> {
+    let t0 = Instant::now();
+    let first = read_header(files.first().ok_or_else(|| StageError::new("No exposures"))?)?;
+    let (w, h) = (first.width, first.height);
+    if w == 0 || h == 0 || w.checked_mul(h).is_none() {
+        return Err(StageError::new("Invalid exposure dimensions"));
+    }
+    let bayer_str = first.get_str("BAYERPAT").unwrap_or("GRBG").to_string();
+    let bayer = BayerPattern::parse(&bayer_str)
+        .unwrap_or(BayerPattern::Grbg);
+    let exposure_s = first.get_f64("EXPTIME").or_else(|| first.get_f64("EXPOSURE"));
+    let dark = dark_path.map(read_fits).transpose()?.map(|image| image.data);
+    let calib = CalibrationContext::new(w, h, bayer, dark, None, None, 3.0)?;
 
     let rel_name = |p: &PathBuf| -> String {
         p.strip_prefix(subs_dir)
@@ -170,7 +176,10 @@ pub fn inspect_files(
         .map_init(
             || (Vec::<u8>::new(), Vec::<f32>::new(), Vec::<f32>::new()),
             |(raw_buf, cfa_buf, lum_buf), (index, path)| {
-                let hdr = read_fits_into(path, raw_buf, cfa_buf)?;
+                let hdr = match pixels {
+                    Pixels::Binned => read_fits_raw(path, raw_buf)?,
+                    Pixels::Cfa => read_fits_into(path, raw_buf, cfa_buf)?,
+                };
                 bayer.check_header(&hdr, path)?;
                 if hdr.width != w || hdr.height != h || hdr.channels != 1 {
                     return Err(StageError::new(format!(
@@ -180,14 +189,25 @@ pub fn inspect_files(
                         hdr.height
                     )));
                 }
-                if let Some(ref c) = calib {
-                    c.calibrate_cfa(cfa_buf);
-                }
-                crate::calib::check_calibrated(cfa_buf, path)?;
-                observe(index, cfa_buf, w, h);
-                let m = analyze_cfa_with_count(
-                    cfa_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT, lum_buf,
-                );
+                let m = match pixels {
+                    Pixels::Binned => {
+                        let (med, mad) = crate::stack::pass1_blocks(
+                            raw_buf, &hdr, path, &calib, bayer, cfa_buf, lum_buf, None,
+                        )?;
+                        observe(index, lum_buf, w, h);
+                        analyze_lum_with_count(
+                            lum_buf, w / 2, h / 2, med, mad, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT,
+                        )
+                    }
+                    Pixels::Cfa => {
+                        calib.calibrate_cfa(cfa_buf);
+                        crate::calib::check_calibrated(cfa_buf, path)?;
+                        observe(index, cfa_buf, w, h);
+                        analyze_cfa_with_count(
+                            cfa_buf, w, h, bayer, REGISTRATION_STAR_LIMIT, QUALITY_STAR_LIMIT, lum_buf,
+                        )
+                    }
+                };
                 let temp_c = hdr
                     .get_f64("CCD-TEMP")
                     .or_else(|| hdr.get_f64("SET-TEMP"));

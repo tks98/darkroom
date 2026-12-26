@@ -1280,3 +1280,71 @@ fn dual_stretch_keeps_fits_and_display_aligned_and_preserves_unrelated_files() {
     }
     fs::remove_dir_all(work).unwrap();
 }
+
+#[test]
+fn box_mean_preserves_separable_rounding() {
+    let negative_zero = crate::finish::box_mean(&[-0.0], 1, 1, 0);
+    assert_eq!(negative_zero[0].to_bits(), (-0.0f32).to_bits());
+    // Independent scalar reference, sliding along one complete line at a time.
+    for (w, h, r) in [(1, 1, 5), (2, 11, 8), (17, 3, 0), (55, 67, 10)] {
+        let src: Vec<_> = (0..w*h).map(|i| {
+            (i as f32 * 1.234).sin() * if i % 11 == 0 { 1e-12 } else { 1.0 }
+        }).collect();
+        let pass = |data: &[f32], width: usize, height: usize| {
+            let mut out = vec![0.0f32; data.len()];
+            for (y, row) in data.chunks_exact(width).enumerate() {
+                let at = |k: isize| {
+                    let n = width as isize;
+                    let i = k.rem_euclid(n * 2);
+                    row[if i < n { i } else { 2 * n - i - 1 } as usize] as f64
+                };
+                let half = r as isize;
+                let mut sum: f64 = (-half..=half).map(at).sum();
+                for x in 0..width {
+                    out[x * height + y] = (sum / (2 * r + 1) as f64) as f32;
+                    sum += at(x as isize + half + 1) - at(x as isize - half);
+                }
+            }
+            out
+        };
+        let expected = pass(&pass(&src, w, h), h, w);
+        let got = crate::finish::box_mean(&src, w, h, r);
+        assert!(got.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
+    }
+}
+
+#[test]
+fn inspection_blocks_preserve_metrics_and_thumbnail_samples() {
+    use crate::inspect::{inspect_binned, inspect_files};
+    use std::sync::OnceLock;
+    let dir = tmp_dir("inspect-blocks");
+    let (w, h) = (73, 99);
+    let files = [dir.join("light.fit")];
+    let dark = dir.join("dark.fit");
+    for (path, scale) in [(&files[0], 0.3), (&dark, 0.01)] {
+        let mut pixels: Vec<_> = (0..w*h).map(|i| ((i * 13) % 17) as f32 * scale / 17.).collect();
+        for y in [31, 32, 64] {
+            pixels[y * w + 7] = 0.9;
+        }
+        write_mono_f32_fits(path, w, h, &pixels, None, None, &[]).unwrap();
+    }
+    for calibration in [None, Some(dark.as_path())] {
+        let means = OnceLock::new();
+        let a = inspect_files(&dir, &files, calibration, |_, cfa, _, _| {
+            let mut samples = Vec::new();
+            for y in (0..h-1).step_by(2) {
+                for x in (0..w-1).step_by(2) {
+                    let p = y*w + x;
+                    samples.push((cfa[p] + cfa[p+1] + cfa[p+w] + cfa[p+w+1]) * 0.25);
+                }
+            }
+            means.set(samples).unwrap();
+        }).unwrap();
+        let b = inspect_binned(&dir, &files, calibration, |_, lum, width, height| {
+            assert_eq!((width, height), (w, h));
+            assert_eq!(lum, means.get().unwrap());
+        }).unwrap();
+        assert_eq!(serde_json::to_value(a.frames).unwrap(), serde_json::to_value(b.frames).unwrap());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

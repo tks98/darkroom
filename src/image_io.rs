@@ -432,41 +432,39 @@ pub fn gaussian_blur_2d(
     let kernel = gaussian_kernel_1d(sigma, radius);
     let r = radius as isize;
 
-    // Horizontal pass
+    // Walk contiguous pixels for each tap so the compiler can vectorize
+    // across x without reassociating the sum for any individual pixel.
     let mut tmp = vec![0.0f32; width * height];
-    tmp.par_chunks_mut(width).enumerate().for_each(|(y, row_out)| {
-        let row_in = &src[y * width..(y + 1) * width];
-        for x in 0..width {
-            let mut acc = 0.0f32;
-            let xi = x as isize;
-            if xi >= r && xi + r < width as isize {
-                let start = (xi - r) as usize;
-                for (ki, &kv) in kernel.iter().enumerate() {
-                    acc += row_in[start + ki] * kv;
-                }
-            } else {
-                for (ki, &kv) in kernel.iter().enumerate() {
-                    let sx = border_index(xi + ki as isize - r, width, mode);
-                    acc += row_in[sx] * kv;
+    tmp.par_chunks_mut(width).enumerate().for_each(|(y, dst)| {
+        let row = &src[y * width..(y + 1) * width];
+        let inside = width.saturating_sub(2 * radius);
+        if inside > 0 {
+            let middle = &mut dst[radius..radius + inside];
+            for (i, &weight) in kernel.iter().enumerate() {
+                for (v, &sample) in middle.iter_mut().zip(&row[i..i + inside]) {
+                    *v += sample * weight;
                 }
             }
-            row_out[x] = acc;
+        }
+        // When the kernel is wider than the image the entire row is border.
+        for x in (0..radius.min(width)).chain(radius + inside..width) {
+            let mut sum = 0.0;
+            for (i, &weight) in kernel.iter().enumerate() {
+                let sx = border_index(x as isize + i as isize - r, width, mode);
+                sum += row[sx] * weight;
+            }
+            dst[x] = sum;
         }
     });
 
-    // Vertical pass
     let mut out = vec![0.0f32; width * height];
-    out.par_chunks_mut(width).enumerate().for_each(|(y, row_out)| {
-        let yi = y as isize;
-        let rows: Vec<usize> = (0..kernel.len())
-            .map(|ki| border_index(yi + ki as isize - r, height, mode))
-            .collect();
-        for x in 0..width {
-            let mut acc = 0.0f32;
-            for (ki, &kv) in kernel.iter().enumerate() {
-                acc += tmp[rows[ki] * width + x] * kv;
+    out.par_chunks_mut(width).enumerate().for_each(|(y, dst)| {
+        for (i, &weight) in kernel.iter().enumerate() {
+            let sy = border_index(y as isize + i as isize - r, height, mode);
+            let row = &tmp[sy * width..(sy + 1) * width];
+            for (v, &sample) in dst.iter_mut().zip(row) {
+                *v += sample * weight;
             }
-            row_out[x] = acc;
         }
     });
     out
@@ -724,4 +722,38 @@ pub fn connected_components_4(mask: &[bool], width: usize, height: usize) -> (Ve
         }
     }
     (labels, next_label as usize)
+}
+
+#[cfg(test)]
+mod filter_tests {
+    use super::*;
+
+    #[test]
+    fn gaussian_preserves_scalar_tap_order_and_borders() {
+        for (w, h, r) in [(1, 5, 3), (5, 1, 8), (6, 8, 3), (7, 9, 3), (79, 31, 5)] {
+            let src: Vec<_> = (0..w*h).map(|i| (i as f32 * 1.23).sin()).collect();
+            for mode in [BorderMode::Reflect, BorderMode::Mirror, BorderMode::Nearest] {
+                let kernel = gaussian_kernel_1d(1.3, r);
+                let filter = |samples: &[f32], vertical: bool| -> Vec<f32> {
+                    (0..w*h).map(|p| {
+                        let (x, y) = (p % w, p / w);
+                        let mut acc = 0.0;
+                        for (i, &weight) in kernel.iter().enumerate() {
+                            let offset = i as isize - r as isize;
+                            let index = if vertical {
+                                border_index(y as isize + offset, h, mode) * w + x
+                            } else {
+                                y * w + border_index(x as isize + offset, w, mode)
+                            };
+                            acc += samples[index] * weight;
+                        }
+                        acc
+                    }).collect()
+                };
+                let expected = filter(&filter(&src, false), true);
+                let actual = gaussian_blur_2d(&src, w, h, 1.3, mode, Some(r));
+                assert!(actual.iter().zip(&expected).all(|(a, b)| a.to_bits() == b.to_bits()));
+            }
+        }
+    }
 }

@@ -367,6 +367,7 @@ pub fn run_bge<F: FnMut(&str)>(
     let w = img_fits.header.width;
     let h = img_fits.header.height;
     let img = img_fits.to_hwc()?;
+    drop(img_fits.data);
 
     // Single-pass 256x256: skip CoreML on macOS (avoids ~1.8s compile for 0.1s inference)
     let t_load = Instant::now();
@@ -436,13 +437,12 @@ pub fn run_bge<F: FnMut(&str)>(
 
     let mean: f64 = bg.par_iter().map(|&v| v as f64).sum::<f64>() / bg.len().max(1) as f64;
     let mean_f32 = mean as f32;
-    let mut corrected = vec![0.0f32; img.len()];
+    let mut corrected = img;
     corrected
         .par_iter_mut()
-        .zip(img.par_iter())
         .zip(bg.par_iter())
-        .for_each(|((c, &iv), &bv)| {
-            let v = iv - bv + mean_f32;
+        .for_each(|(c, &bv)| {
+            let v = *c - bv + mean_f32;
             *c = if v.is_finite() { v.clamp(0.0, 1.0) } else { v };
         });
 

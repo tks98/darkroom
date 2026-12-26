@@ -1603,9 +1603,10 @@ pub(crate) fn pass1_blocks(
     let mut y0 = 0;
     while y0 < h {
         let rows = PASS1_BLOCK_ROWS.min(h - y0);
-        // Bad-pixel repair reads 2 rows above and below, so calibrate a margin too.
-        let src_y0 = y0.saturating_sub(2);
-        let src_y1 = (y0 + rows + 2).min(h);
+        // Only bad-pixel repair reads samples outside the current block.
+        let margin = if calib.bad_pixels.is_empty() { 0 } else { 2 };
+        let src_y0 = y0.saturating_sub(margin);
+        let src_y1 = (y0 + rows + margin).min(h);
         let src_rows = src_y1 - src_y0;
         block.resize(src_rows * w, 0.0);
         crate::fits::decode_pixels(

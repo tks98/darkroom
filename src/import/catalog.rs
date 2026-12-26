@@ -90,22 +90,25 @@ impl Catalog {
 
 // Compress a monochrome, locally calibrated overview. Peak 2x2 means
 // preserve stars without allowing a single hot sensel to dominate the tile.
-pub(super) fn thumbnail(data: &[f32], w: usize, h: usize) -> String {
+pub(super) fn thumbnail(lum: &[f32], w: usize, h: usize) -> String {
     if w < 2 || h < 2 {
         return String::new();
     }
     let step = w.max(h).div_ceil(320) * 2;
     let (nx, ny) = (w.div_ceil(step), h.div_ceil(step));
     let mut bins = vec![0f32; nx * ny];
-    for y in (0..h - 1).step_by(2) {
-        for x in (0..w - 1).step_by(2) {
-            let i = y * w + x;
-            let a = (data[i] + data[i + 1] + data[i + w] + data[i + w + 1]) * 0.25;
-            let b = &mut bins[(y / step) * nx + x / step];
-            *b = b.max(a);
+    let span = step / 2;
+    for (y, row) in lum.chunks_exact(w / 2).enumerate() {
+        let dst = &mut bins[(y / span) * nx..][..nx];
+        for (bin, chunk) in dst.iter_mut().zip(row.chunks(span)) {
+            *bin = chunk.iter().copied().fold(*bin, f32::max);
         }
     }
-    let mut sorted = bins.clone();
+    encode_thumbnail(&bins, nx, ny)
+}
+
+fn encode_thumbnail(bins: &[f32], nx: usize, ny: usize) -> String {
+    let mut sorted = bins.to_vec();
     sorted.sort_unstable_by(f32::total_cmp);
     let low = sorted[sorted.len() / 10];
     let range = (sorted[sorted.len() * 99 / 100] - low).max(1e-9);
@@ -175,7 +178,26 @@ fn selection_and_preview() {
     for bad in [&[0, 1][..], &[2], &[1, 1]] {
         assert!(selected(&input, bad).is_err());
     }
-    assert!(thumbnail(&[0.1; 63], 7, 9).starts_with("/9j/"));
+    assert!(thumbnail(&[0.1; 12], 7, 9).starts_with("/9j/"));
+}
+
+#[test]
+fn binned_preview_matches_original_pixel_grid() {
+    // Include an incomplete bin and an unpaired last row and column.
+    let (w, h) = (643usize, 325usize);
+    let step = w.max(h).div_ceil(320) * 2;
+    let (nx, ny) = (w.div_ceil(step), h.div_ceil(step));
+    let mut bins = vec![0.0f32; nx * ny];
+    let mut lum = Vec::new();
+    for y in (0..h - 1).step_by(2) {
+        for x in (0..w - 1).step_by(2) {
+            let sample = ((x * 157 + y * 31) % 1009) as f32 / 1009.0;
+            let bin = &mut bins[y / step * nx + x / step];
+            *bin = bin.max(sample);
+            lum.push(sample);
+        }
+    }
+    assert_eq!(thumbnail(&lum, w, h), encode_thumbnail(&bins, nx, ny));
 }
 
 #[test]

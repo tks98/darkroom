@@ -11,8 +11,31 @@ use std::{collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+// Private helper requests. Every mode still inspects every frame and computes
+// the same flags and selection digest. Only the review payload varies.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ScanDetail {
+    #[default]
+    Full,
+    Samples,
+    Summary,
+}
+
+impl ScanDetail {
+    fn needs_preview(self, i: usize, count: usize) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Samples => i == 0 || i == count / 2 || i + 1 == count,
+            Self::Summary => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Request {
+    #[serde(default)]
+    scan_detail: ScanDetail,
     subs: PathBuf,
     image_mode: Option<String>,
     #[serde(default)]
@@ -384,9 +407,13 @@ pub fn execute() -> Result<()> {
         pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
             |stage| println!("@stage {stage}"))?;
     } else {
-        let previews: Vec<_> = (0..files.len()).map(|_| std::sync::OnceLock::new()).collect();
-        let report = inspect::inspect_files(&subs, &files, dark.as_deref(), |i,data,w,h| {
-            if !q.agent {let _ = previews[i].set(catalog::thumbnail(data,w,h));}
+        let detail = q.scan_detail;
+        let slots = if detail == ScanDetail::Summary { 0 } else { files.len() };
+        let previews: Vec<_> = (0..slots).map(|_| std::sync::OnceLock::new()).collect();
+        let report = inspect::inspect_binned(&subs, &files, dark.as_deref(), |i, data, w, h| {
+            if !q.agent && detail.needs_preview(i, files.len()) {
+                let _ = previews[i].set(catalog::thumbnail(data, w, h));
+            }
         })?;
         let previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
@@ -396,7 +423,7 @@ pub fn execute() -> Result<()> {
         println!("@scan {}", json!({
             "target": object, "camera": meta.name, "filter": filter, "exposure": exposure,
             "duplicates": total - files.len(), "group":group, "skipped":catalog.skipped,"stacks":catalog.stacks,
-            "frames": report.frames, "previews":previews,
+            "frames": if detail == ScanDetail::Full { &report.frames[..] } else { &[] }, "previews":previews,
             "library": library, "issue": issue,
             "priorCount":prior.files.len(), "otherLights":incompatible, "priorMode":prior.mode,
             "priorLook":prior.look, "priorSeparate":prior.separate,
@@ -412,6 +439,25 @@ pub fn execute() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reduced_review_payloads_keep_source_indices() {
+        let request = |extra: serde_json::Value| {
+            let mut value = json!({"subs":"lights"});
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Request>(value).unwrap().scan_detail
+        };
+        let full = request(json!({}));
+        let samples = request(json!({"scan_detail":"samples"}));
+        let summary = request(json!({"scan_detail":"summary"}));
+        for (count, expected) in [(1, vec![0]), (2, vec![0, 1]), (3, vec![0, 1, 2]),
+                                  (8, vec![0, 4, 7]), (1501, vec![0, 750, 1500])] {
+            assert!((0..count).all(|i| full.needs_preview(i, count)));
+            assert!(!(0..count).any(|i| summary.needs_preview(i, count)));
+            let selected: Vec<_> = (0..count).filter(|&i| samples.needs_preview(i, count)).collect();
+            assert_eq!(selected, expected);
+        }
+    }
+
     #[test]
     fn work_must_be_new_and_outside_inputs() {
         let dir = std::env::temp_dir().join(format!("darkroom-import-{}", std::process::id()));
