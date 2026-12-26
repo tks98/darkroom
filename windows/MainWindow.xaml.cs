@@ -22,7 +22,6 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string phase = "";
     private string availableHardware = "";
-    private readonly Dictionary<string, string> usedProviders = new();
     private static readonly string[] Looks = ["galaxy", "nebula", "cluster"];
 
     public MainWindow()
@@ -66,8 +65,7 @@ public sealed partial class MainWindow : Window
             {
                 "bge" => "Background", "denoise" => "Denoising", _ => "Deconvolution"
             };
-            usedProviders[stage] = words[2];
-            Hardware.Text = string.Join("   ·   ", usedProviders.Select(pair => $"{pair.Key} on {pair.Value}"));
+            Hardware.Text = $"{stage} on {words[2]}";
         }
         else if (words[0] == "@stage")
         {
@@ -78,6 +76,7 @@ public sealed partial class MainWindow : Window
             }
             else
             {
+                Hardware.Text = availableHardware;
                 phase = words[1] switch
                 {
                     "stack" => "Aligning and stacking", "bge" => "Correcting background",
@@ -144,7 +143,7 @@ public sealed partial class MainWindow : Window
         var invalid = files.FirstOrDefault(f => f.GetProperty("state").GetString() == "invalid");
         availableHardware = "Available on this PC   ·   " + (state.GetProperty("gpu").GetString() ?? "CPU stacking")
                           + "   ·   " + (state.GetProperty("provider").GetString() ?? "Runtime unavailable");
-        if (usedProviders.Count == 0) Hardware.Text = availableHardware;
+        Hardware.Text = availableHardware;
         ready = state.GetProperty("runtime").GetBoolean() && invalid.ValueKind == JsonValueKind.Undefined;
         Download.Visibility = missing.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         long bytes = files.Where(f => f.GetProperty("state").GetString() == "missing")
@@ -211,7 +210,6 @@ public sealed partial class MainWindow : Window
 
     private async Task Inspect(string path, string? group, CancellationToken ct)
     {
-        ResetProviders();
         pending = null;
         Resume.Visibility = Visibility.Collapsed;
         phase = "Inspecting exposures";
@@ -264,12 +262,6 @@ public sealed partial class MainWindow : Window
         CanvasMessage(Heading.Text ?? "Photograph", "Choose a look, then select Process photograph.");
     }
 
-    private void ResetProviders()
-    {
-        usedProviders.Clear();
-        Hardware.Text = availableHardware;
-    }
-
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>
         await Job("Preparing project", ct => Process(Project.New(source!, scan, Looks[Look.SelectedIndex]), false, ct));
 
@@ -289,7 +281,6 @@ public sealed partial class MainWindow : Window
             if (!Directory.Exists(item.Source))
                 throw new IOException("Reconnect the original exposure folder and try again. " + item.Source);
         }, ct);
-        ResetProviders();
         CanvasMessage(item.Title, phase);
         processing = true;
         UpdateStatus();
@@ -320,7 +311,13 @@ public sealed partial class MainWindow : Window
                 throw new IOException("Colour calibration needs more Gaia star data for this field. Check your internet connection, then choose Resume processing.", ex);
             throw;
         }
-        finally { processing = false; }
+        finally
+        {
+            processing = false;
+            // A resumed job may have reported only a single model. Its provider
+            // describes that stage, never the idle, cancelled or failed state.
+            Hardware.Text = availableHardware;
+        }
     }
 
     private void ShowPending(Project item)
@@ -389,7 +386,6 @@ public sealed partial class MainWindow : Window
             {
                 var saved = await Task.Run(() => Project.Find(path), ct);
                 await OpenItem(saved ?? new Project(path, Path.GetFileName(path)), ct);
-                ResetProviders();
             }
         }, false);
 
@@ -439,7 +435,6 @@ public sealed partial class MainWindow : Window
             {
                 timer.Start();
                 await OpenItem(chosen, ct);
-                ResetProviders();
             }
         }, false);
 

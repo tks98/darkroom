@@ -1,6 +1,6 @@
 # Build a per-user DirectML MSI. Requires Python 3, .NET 8 SDK, WiX 4 plus UI
 # and Visual Studio 2022 Build Tools.
-param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.10",
+param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.12",
       [string]$Python = "python")
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
