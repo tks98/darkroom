@@ -77,8 +77,50 @@ In a separate headless CPU replay under WSL, the helpers from +1 and +2 produced
 
 The Microsoft x64 runtime and per-user MSI 0.1.11 both returned zero. A standard account processed M42 using the keyboard, cancelled during colour calibration, reopened Darkroom and resumed from Library. The app reported completion 7 min 17 s after resume. The stack and background file kept their timestamps and hashes. Both exports matched the project files and the recorded 0.1.10 hashes. The same checks and all nine input hashes passed after uninstall.
 
-The footer still displayed **Denoising on CPU** after completion. The finished photograph and exports were available. Separately, the packaged Windows helper passed `windows/test-recovery.ps1` on the build PC, including the wrong recovery ID, concurrent use, stack reuse, byte-identical TIFF recovery and rejection of a truncated TIFF.
+In 0.1.11 the footer still displayed **Denoising on CPU** after completion. The finished photograph and exports were available. Separately, the packaged Windows helper passed `windows/test-recovery.ps1` on the build PC, including the wrong recovery ID, concurrent use, stack reuse, byte-identical TIFF recovery and rejection of a truncated TIFF.
+
+## Online setup and GPU checks
+
+25 December 2026 · The Windows MSI 0.1.12 changes the footer. The Ubuntu package is still `0.1.0~beta2+2`. All runs below used the same nine M42 lights, Nebula, no dark and no StarNet. Logs identified the actual stack backend and both ONNX providers. A successful hardware probe alone does not establish which provider ran.
+
+### Windows 11 clean installation
+
+After installing the x64 runtime and MSI 0.1.12 in a fresh Enterprise LTSC guest, a standard user chose **Download missing files** and saw **Models and colour profiles ready**. The guest used CPU stacking and inference. Cancelling during denoising restored the idle hardware summary. **Resume processing** returned to denoising and the photo finished in 8 min after resume.
+
+The [UI Automation test](../../windows/test-status.ps1) observed **Denoising on CPU** and passed when the finished view showed the exact pre-run summary again. Both exports matched the project files and the earlier offline Windows results. All nine input hashes still matched. The error path shares the same cleanup code, but this test did not induce a model failure.
+
+### Accelerated runs
+
+| Environment | Stacking | Background and denoising |
+| --- | --- | --- |
+| Windows packaged helper, GeForce RTX 3080 Ti | Vulkan | DirectML |
+| Ubuntu 24.04 GTK package, Intel HD Graphics 530 | Vulkan | CPU |
+| Windows optional CUDA build, RTX 3080 Ti | Vulkan | CUDA |
+| Ubuntu 24.04 under WSL 2, optional CUDA build, RTX 3080 Ti | Rayon CPU | CUDA |
+
+On the NVIDIA PC the Windows helper from the MSI staging directory started with an empty cache. It reported all three dependencies missing, downloaded the background and denoise models and Siril database, then reported all three ready. The matched run with Gaia data cached took 15.0 seconds, including 0.7 seconds for stacking and 9.2 seconds for the denoise stage. A separate recovery test with a discovered master dark also passed. The PC had no interactive desktop session.
+
+The installed GTK app ran on a virtual display in a disposable Ubuntu 24.04 container with access to the physical Intel GPU. **Download files** populated an empty cache. Colour calibration fetched two Gaia XP chunks and matched 155 stars. The Vulkan log recorded 15 staged upload groups and all nine exposures stacked in 1.2 seconds.
+
+The optional CUDA checks used separate release builds of the workspace helper with CUDA 12 and cuDNN 9. Neither installer bundles this backend. Both models ran on CUDA and denoising used batches of eight. These were single functional checks under different loads. Do not infer a provider speed ranking from them.
+
+### Output comparison
+
+The GTK app's JPEG and 16-bit TIFF exports matched their project files byte for byte. All original exposure hashes were unchanged. The Linux CPU replay matched the earlier Ubuntu VM exports. In each of the first two comparisons below, the two stack FITS files had identical SHA-256 digests.
+
+For each 2,000 × 3,773 final TIFF pair, take the absolute difference of all 22,638,000 RGB channel samples and divide by 257 to express the result on a 0–255 scale.
+
+| Pair | Mean | 99th percentile | Maximum | Samples over 1 |
+| --- | ---: | ---: | ---: | ---: |
+| Windows DirectML vs Windows CUDA | 0.0055 | 0.0195 | 8.93 | 25 |
+| Linux CPU vs WSL CUDA, both CPU stacked | 0.0052 | 0.0156 | 10.05 | 24 |
+| Linux CPU vs Intel Vulkan with CPU inference | 0.0340 | 0.1907 | 33.67 | 58,225 |
+| Linux CPU vs Windows Vulkan with DirectML | 0.0330 | 0.1868 | 33.67 | 58,178 |
+
+The largest differences from the Linux CPU reference were at the same green sample in both Vulkan runs. At zero-based column 1164, row 1109, the Windows Vulkan stack already differed from the WSL CPU stack before inference (0.020940 vs 0.026662). The difference persisted through colour calibration and stretching.
+
+To isolate stacking, I copied the same project configuration into two new work folders on the Windows PC. I ran the same CLI with `stack --maps` and `stack --maps --cpu`. The Vulkan stack matched the packaged helper's stack byte for byte. At that sample, Vulkan rejected one high observation and the CPU retained all nine. The low or high rejection count differed in 27,365 of 22,638,000 samples (0.12%). Of 28,115 linear stack samples differing by more than 0.0001, 27,343 also differed in rejection counts. This narrows the discrepancy to examine next. It does not tell us which decision was better.
 
 ### Remaining release checks
 
-The guests used preloaded models and colour data. Repeat online setup and accelerated processing on physical hardware before publishing. Include a real sparse multi-pointing mosaic and verify upgrade with and without the original drive connected. The first new stack needs the originals. Compare exports within each platform. Windows and Linux produced different bytes for this session.
+Check the installed Windows GUI on a physical GPU desktop. Include a real sparse multi-pointing mosaic and verify upgrade with and without the original drive connected. The first new stack needs the originals. Compare exports within each platform. Windows and Linux produced different bytes for this session.

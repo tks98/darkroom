@@ -4,7 +4,7 @@ This first Windows desktop build uses WinUI 3 and the same Rust workspace helper
 
 ## Beta 2 source candidate
 
-Build 10 is a local test candidate. The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
+Build 12 is a [test candidate](../docs/releases/beta2-desktop-checks.md#online-setup-and-gpu-checks). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
 
 For a mixed folder, compare the camera, gain, Bayer pattern and dimensions in **Exposure group**. New subset projects save a checked list of original exposure paths under the project’s `Exposures` directory. Standard accounts can process a group without enabling Developer Mode or copying every frame. Keep the originals and this private list in place for recovery. Existing link-based projects still use their original links.
 
@@ -16,7 +16,7 @@ The canvas shows the current processing stage and elapsed time. **Open to verify
 
 Use a single compatible group of original Seestar Light exposures. **Open project** adds a finished project from another folder to your Library. **Show project folder** reveals the current session in Pictures/Darkroom. Export creates a timestamped copy without replacing an existing file.
 
-The footer lists available hardware before processing and reports the selected provider as each model loads. Background correction can run on DirectML while denoising falls back to the CPU. This can take several minutes.
+In Beta 2 the footer lists available hardware when idle. While a model runs it shows the provider chosen for that stage. Background correction can run on DirectML while denoising falls back to the CPU. When processing ends, the footer returns to the hardware summary. Use the stage logs to check which providers actually ran.
 
 ## Continue an interrupted session
 
@@ -41,6 +41,8 @@ dotnet tool install wix --version 4.0.6 --tool-path target\wix-tools
 The output lives under `target\windows-preview`. Use a new MSI version for each upgrade. The app carries .NET, the Windows App SDK, DirectML and the Rust workspace helper. The icon uses the same vector artwork as the Mac, rendered by [icon.swift](../macos/release/icon.swift). Models download separately. The build verifies the engine runtime and checks the collected notices against [reviewed hashes](notices.sha256). Review dependency changes before updating them. Keep the source tag in SOURCE.txt aligned with the release.
 
 Run `windows\test-recovery.ps1 -Subs $folder` with a small compatible light folder after installing the preview and its models. It creates a separate temporary project, checks rejection of a wrong recovery identifier and concurrent access, then regenerates a missing TIFF and compares the bytes and stack modification time.
+
+To check the footer, open one Darkroom window on the Windows desktop and wait for setup to finish. Start `.\windows\test-status.ps1` in PowerShell and leave it running. Process a photograph with denoising enabled. Wait for the script to report a pass before exporting. It reads the live footer through Windows UI Automation and checks that the original hardware summary returns after denoising. To test recovery, start the script just before resuming an interrupted job that still needs denoising.
 
 The optional [CUDA CLI](../docs/install.md#cuda-on-an-nvidia-gpu-windows-or-linux) uses a separate target directory. To test registration and the missing-DLL case on an NVIDIA PC, put CUDA 12 and cuDNN 9 on the test process PATH, then run the following with an existing stack and config.
 
