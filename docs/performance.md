@@ -412,3 +412,56 @@ Release builds on M1 Max used the same inputs in new work directories. The short
 | M31 | 1,178 / 1,467 | 9.32 → 9.85 s | 0.403 → 0.009 | 118 → 3 of 17,359,392 |
 
 These are individual RGB samples from the linear FITS files. The largest remaining absolute differences were 0.000273 on M42 and 0.000276 on M31. The extra precision cost about 5–6% in the Metal phase in these runs. End-to-end stack time varied in both directions. See the [finished M42 comparison](releases/beta2-desktop-checks.md#rejection-follow-up-on-stack-algorithm-7) and [mosaic measurements](releases/mosaic-validation.md) for the limits of the improvement.
+
+## Import and desktop responsiveness after the Beta 2 candidates
+
+The following measurements compare a local optimization branch with the [Beta 2 installer source](https://github.com/tks98/darkroom/tree/15d5aff7562ab52f7266f51d0d241682fcfca45d). They use release builds on the M1 Max above. The draft installers do not contain these changes.
+
+### Opening an exposure folder
+
+CLI inspection and desktop import now use the stacker's 32-row calibration code. Only bad-pixel repair needs the two extra rows on either side. Inspection builds the 2×2 luminance samples once for both star counts and thumbnails. Callers that request the original calibrated sensor pixels still receive them. Quality scoring, duplicate detection and the selection digest cover the same inputs.
+
+The private helper can limit the review response. Mac keeps individual frame reports and JPEGs. Linux requests first, middle and last previews with the original frame indices. Windows requests the totals without frame reports or images. This has no effect on which frames go into the stack.
+
+| 96 full-size lights | Previous scan | Full review | Linux request | Windows request | Peak footprint, previous → full |
+|---|---:|---:|---:|---:|---:|
+| M31 | 630 ms | 500 ms | 500 ms | 480 ms | 581 → 263 MiB |
+| M42 | 720 ms | 540 ms | 540 ms | 540 ms | 608 → 299 MiB |
+
+Each value is the median of three warm helper processes after one initial pass per mode, reversing the order each round. M31 used no dark and M42 used a 30-second master. These are Mac helper timings, including process launch and writing the response. The Windows and Linux columns measure their respective requests on the same Mac. The complete results matched, including every preview, metric and flag. On M31 the response fell from 1,005,579 bytes to 31,767 for Linux and 616 for Windows. All shared fields and requested thumbnails matched.
+
+Two additional passes per build opened each complete multi-night session with its 30-second dark. The full helper response matched byte for byte. M31 had 92 flagged exposures out of 1,467. M42 had 15 out of 816. The following ranges show both runs because filesystem caching can make a large difference.
+
+| Full review | Previous seconds | Updated seconds | Previous peak (MiB) | Updated peak (MiB) |
+|---|---:|---:|---:|---:|
+| M31 | 5.42–5.58 | 4.33–4.35 | 678–712 | 340–361 |
+| M42 | 3.00–3.09 | 1.79–2.81 | 657–658 | 315–319 |
+
+On the 96-frame selections, the standalone `inspect --json` command took 180 → 130 ms for M31 and 290 → 170 ms for M42. These are medians of three alternating warm runs after an initial pass. The JSON reports matched after excluding elapsed time.
+
+### Processing and editing
+
+Background extraction releases the planar FITS data after conversion and corrects the interleaved pixels in place. Gaussian filters visit contiguous pixels in the original tap order. The box filter maintains one running sum per column instead of transposing the frame twice. Finish avoids a copy with HDR off and skips a target mask when keeping stars with neutralization off.
+
+| Standalone command | Previous time → new | Previous peak → new |
+|---|---:|---:|
+| M31 background extraction | 490 → 410 ms | 859 → 711 MiB |
+| M42 background extraction | 410 → 390 ms | 777 → 655 MiB |
+| M31 finish | 530 → 510 ms | 710 → 649 MiB |
+| M42 finish | 420 → 410 ms | 566 → 518 MiB |
+
+These are medians of five alternating pairs after warmup, using the process footprint from macOS `time -l`. Each stack used nine 30-second S30 Pro exposures without a dark or StarNet. Finish used HDR 0.5 and chroma 0.6. Background maps, corrected FITS, JPEGs and TIFFs matched byte for byte. Timing ranges overlap. The memory savings were more consistent.
+
+The same two projects ran through the persistent editing helper with a fresh process for each sequence. Median time to the first HDR preview fell from 459 to 438 ms on M31 and from 360 to 342 ms on M42. Changing saturation after a mask and subject detail edit took 414 and 321 ms respectively, down from 444 and 347 ms. Five warm sequences per build produced identical 16-bit previews. These times include the helper writing the TIFF and exclude UI scheduling and display.
+
+Full CLI runs used the galaxy and nebula presets with stars kept, Metal stacking and Core ML denoising. Three alternating pairs per target forced every stage with the prediction cache removed. All 12 runs completed. Every checked FITS, TIFF and JPEG matched byte for byte. M31 median wall time went from 14.00 to 13.98 s and M42 from 11.27 to 11.17 s. Denoising accounted for about 84% of the time. These differences do not establish an end-to-end speedup.
+
+Before those repeats, one optimized M42 process aborted inside Apple MPSGraph during its first Core ML prediction with a shape and stride rank assertion. Resuming from the saved colour stage succeeded and reproduced the files. The inference code, model and batch shapes were unchanged. The cause is unresolved. A recurrence warrants comparing the same input on both builds with a separate, fresh Core ML cache.
+
+### Desktop behavior
+
+- The Mac submits a queued render on slider release instead of waiting out the 180 ms coalescing interval. It decodes ordinary preview TIFFs on the render queue and reuses the image on Apply. TIFFs larger than 96 MiB keep lazy decoding. The histogram samples off the main thread and reuses its bins across redraws. A synthetic 2,000 × 3,773 RGB16 test measured about 26 ms of image preparation and sampling moved off the UI thread. This is component time, not a frame rate.
+- Windows loads library thumbnails when their rows appear. Elapsed text updates on timer ticks and phase changes while the progress bar still follows individual updates.
+- Linux reads library records and decodes finished photos on a worker. The main loop receives completion directly instead of waiting for the next 200 ms progress tick. In a GLib harness on Mac, the median wait after 11 synthetic jobs fell from about 103 ms to under 1 ms.
+
+The Windows and Linux desktop changes still need native checks with the updated helper. Exercise a long library, a disconnected drive, cancellation and recovery, then open and export both formats. The [candidate checks](releases/beta2-desktop-checks.md) describe the earlier builds.
