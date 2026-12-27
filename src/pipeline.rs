@@ -57,8 +57,8 @@ pub fn algorithm_version(stage: &str) -> u32 {
         // 3: odd-stride tiles can no longer overrun the padded image.
         #[cfg(not(any(windows, target_os = "linux")))]
         "denoise" => 3,
-        // 4: finite autostretch at degenerate midtone endpoints.
-        "stretch" => 4,
+        // 5: fit the midtone in the same shadow-normalized coordinates used for pixels.
+        "stretch" => 5,
         // The locally derived CoreML graph can change floating-point rounding.
         #[cfg(all(target_os = "macos", not(feature = "cuda")))]
         "deconv" => 3,
