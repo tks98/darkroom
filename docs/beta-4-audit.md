@@ -38,6 +38,12 @@ The Rust suites, helper smoke test and Mac integration suite ran on Apple Silico
 
 Before qualifying a candidate, run the interaction sequence below on installed WinUI and GTK with real projects. Visually check Mac mask transitions and comparison during continuous edits. Record time to the last visible frame, concurrent helpers, peak memory and close latency. Keep these measurements separate from the Beta 3 helper timings.
 
+## Phase 2 follow-up on the development branch
+
+The [helper benchmarks and output checks](performance.md#beta-4-frame-review-and-preview-rendering) cover the repeated frame inspection in P1.1 and large previews in P1.2. Windows and Linux can reuse one local contact sheet after validating the exposure group and dark. Look previews share decoded sources within a request. The Mac preview worker keeps more pixels under the same budget by storing the already rounded TIFF16 reference.
+
+The remaining usability questions are how quickly the first cards appear on external storage, how responsive the desktop stays while decoding the full gallery and how often a larger mosaic exceeds the worker budget. Check these on installed builds before considering streaming the gallery or introducing more persistent workers.
+
 ## Reproduction and acceptance
 
 ### P0.1 · Mac project switch

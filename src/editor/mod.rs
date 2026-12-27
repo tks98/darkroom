@@ -298,7 +298,46 @@ fn crop(edits: &Controls, w: usize, h: usize) -> Result<[usize; 4]> {
     Ok([x, y, w - x - right, h - y - bottom])
 }
 
-fn render(work: &Path, base: &Controls, edits: &Controls, mask: u8) -> Result<RgbImage> {
+// The revision pass already hashes the source TIFFs. Bind their decoded
+// pixels to that revision and share them only inside a single helper request.
+struct Sources {
+    hashes: [String; 2],
+    loaded: Option<(RgbImage, Option<RgbImage>)>,
+}
+
+impl Sources {
+    fn finish(&mut self, work: &Path, params: &finish::FinishParams) -> Result<RgbImage> {
+        if self.loaded.is_none() {
+            if params.stars == "keep" {
+                self.hashes[1].clear();
+            }
+            if self.hashes[0].is_empty() || (params.stars != "keep" && self.hashes[1].is_empty()) {
+                return Err("The project changed. Reopen the editor before continuing.".into());
+            }
+            finals::check_edit_sources(work, &self.hashes)?;
+            let original = image_io::read_tiff_rgb(&work.join("stretched.tif"))?;
+            let starless = (params.stars != "keep")
+                .then(|| image_io::read_tiff_rgb(&work.join("starless.tif")))
+                .transpose()?;
+            self.loaded = Some((original, starless));
+        }
+        let (original, starless) = self.loaded.as_ref().unwrap();
+        Ok(finish::render_loaded(original, starless.as_ref(), params, |_| {})?)
+    }
+
+    fn verify(&self, work: &Path) -> Result<()> {
+        if self.loaded.is_some() {
+            for (name, expected) in ["stretched.tif", "starless.tif"].into_iter().zip(&self.hashes) {
+                if !expected.is_empty() && models::sha256_file(&work.join(name))? != *expected {
+                    return Err("The project changed while rendering.".into());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn render(work: &Path, base: &Controls, edits: &Controls, mask: u8, sources: &mut Sources) -> Result<RgbImage> {
     let mut overrides = HashMap::new();
     let mut local = selective::Adjustments::default();
     for (key, &v) in edits {
@@ -322,14 +361,14 @@ fn render(work: &Path, base: &Controls, edits: &Controls, mask: u8) -> Result<Rg
     } else {
         let settings = config::resolve(work, None, &overrides, true)?;
         let params = pipeline::finish_params_from_settings(&settings)?;
-        let starless = (params.stars != "keep").then(|| work.join("starless.tif"));
-        experiment::Preview::default().render(
-            &work.join("stretched.tif"),
-            starless.as_deref(),
-            &params,
-            local,
-            [0; 4],
-        )?
+        let mut image = sources.finish(work, &params)?;
+        // Match both TIFF16 rounding boundaries of the Mac preview worker.
+        experiment::quantize(&mut image);
+        if local.active() {
+            local.apply(&mut image);
+            experiment::quantize(&mut image);
+        }
+        image
     };
     let [x, y, w, h] = crop(edits, frame.width, frame.height)?;
     if (w, h) != (frame.width, frame.height) {
@@ -382,7 +421,8 @@ fn publish(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     result
 }
 
-fn revision(work: &Path, base: &Controls) -> Result<String> {
+fn revision(work: &Path, base: &Controls) -> Result<(String, Sources)> {
+    let mut hashes = [String::new(), String::new()];
     let mut hash = Sha256::new();
     hash.update(work.as_os_str().as_encoded_bytes());
     hash.update(serde_json::to_vec(base)?);
@@ -395,10 +435,16 @@ fn revision(work: &Path, base: &Controls) -> Result<String> {
         let p = work.join(name);
         if p.try_exists()? {
             hash.update(name);
-            hash.update(models::sha256_file(&p)?);
+            let digest = models::sha256_file(&p)?;
+            hash.update(&digest);
+            match name {
+                "stretched.tif" => hashes[0] = digest,
+                "starless.tif" => hashes[1] = digest,
+                _ => {}
+            }
         }
     }
-    Ok(hex::encode(hash.finalize()))
+    Ok((hex::encode(hash.finalize()), Sources { hashes, loaded: None }))
 }
 
 fn versions(dir: &Path, controls: &[Slider]) -> Result<Vec<Version>> {
@@ -467,7 +513,7 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
     } else {
         sliders(&Controls::new())
     };
-    let id = revision(&work, &base)?;
+    let (id, mut sources) = revision(&work, &base)?;
     let dir = root.join(&id);
     if q.op == "open" {
         return Ok(
@@ -485,7 +531,9 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
     }
     check(&controls, &q.edits)?;
     if q.op == "guide" {
-        let frame = render(&work, &base, &q.edits, 0)?;
+        let frame = render(&work, &base, &q.edits, 0, &mut sources)?;
+        sources.verify(&work)?;
+        drop(sources);
         let report = serde_json::to_value(crate::analysis::guide(&frame))?;
         let mut suggestions = vec![];
         let metric = |key: &str| report[key].as_f64().unwrap_or_default();
@@ -553,9 +601,10 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
         for (name, preset) in looks(&base, &s) {
             let mut values = q.edits.clone();
             values.extend(preset);
-            let frame = render(&work, &base, &values, 0)?;
+            let frame = render(&work, &base, &values, 0, &mut sources)?;
             thumbnails.insert(name.into(), json!(preview(&frame, 240)?));
         }
+        sources.verify(&work)?;
         return Ok(json!({"thumbnails":thumbnails}));
     }
     let draft = q.edits.clone();
@@ -566,8 +615,8 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
         q.edits.retain(|k, _| CROP.contains(&k.as_str()));
         q.mask = 0;
     }
-    let frame = render(&work, &base, &q.edits, q.mask)?;
-    if q.op != "preview" && revision(&work, &base)? != id {
+    let frame = render(&work, &base, &q.edits, q.mask, &mut sources)?;
+    if q.op != "preview" && revision(&work, &base)?.0 != id {
         return Err("The project changed while rendering.".into());
     }
     if let Some((format, dest)) = export {
@@ -597,9 +646,11 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
                     &draft,
                     q.reference,
                     &controls,
-                    (w, h)
+                    (w, h),
+                    &mut sources,
                 )?);
             }
+            sources.verify(&work)?;
             if q.canvas == "sky" {
                 result["sky"] = canvas::sky(&work, &draft, q.download)?;
             }

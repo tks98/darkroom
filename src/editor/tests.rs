@@ -144,6 +144,31 @@ fn immutable_versions_and_no_clobber_exports() {
     assert_eq!(fs::read_dir(p.0.join("project")).unwrap().count(), 4);
 }
 #[test]
+fn a_gallery_rejects_source_replacement_even_with_unchanged_timestamps() {
+    let p = Project::new();
+    let work = p.0.join("project");
+    let path = work.join("stretched.tif");
+    let original = path.metadata().unwrap().modified().unwrap();
+    let (_, mut sources) = revision(&work, &Controls::new()).unwrap();
+    let params = finish::FinishParams {
+        stars: "keep".into(),
+        ..Default::default()
+    };
+    sources.finish(&work, &params).unwrap();
+    sources.verify(&work).unwrap();
+    let mut bytes = fs::read(&path).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(&path, bytes).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(original)
+        .unwrap();
+    assert!(sources.verify(&work).is_err());
+}
+
+#[test]
 fn invalid_recipes_and_stale_projects_fail_closed() {
     let p = Project::new();
     let rev = p.run(json!({"op":"open"})).unwrap()["revision"].clone();

@@ -43,13 +43,14 @@ pub(super) fn compare(
     reference: Option<Controls>,
     controls: &[Slider],
     size: (usize, usize),
+    sources: &mut Sources,
 ) -> Result<String> {
     let mut other = reference.unwrap_or_default();
     for k in CROP {
         other.insert(k.to_owned(), edits.get(k).copied().unwrap_or_default());
     }
     check(controls, &other)?;
-    let original = render(work, base, &other, 0)?;
+    let original = render(work, base, &other, 0, sources)?;
     if (original.width, original.height) != size {
         return Err("These images have different framing.".into());
     }

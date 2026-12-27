@@ -39,6 +39,8 @@ The helper reads one JSON request from standard input for `--editor`. Its result
 - Version files contain a name and a recipe. The Rust helper rechecks the revision after rendering a save or export. Beta 2 publishes by hard link. The Beta 3 helper uses a no-replace move, falling back to a hard link if unsupported. If neither is available, save locally and copy the file to the destination.
 - Beta 3 requires `format` (`jpg` or `tif`) for an editor export. For a project copy use `--export-final` with `work`, `destination` and `format`. Both return the actual `saved` path. Use `--recovery-preview` with the original session request to return verified JPEG bytes without completing the library entry.
 
+On the Beta 4 development branch, send `restore: true` with the first Undo after a failed preview to retry the last accepted draft without moving the history cursor. The scan protocol is unchanged. The [frame review cache](performance.md#frame-inspection) is a disposable local copy of thumbnails and captions. Always send the selection digest, including on a repeat review.
+
 For a new control, implement the operation and limits in Rust first. Add its label and section to the editor and check that the default leaves older projects unchanged. Update the native Mac control and the cross-client fixture. For an incompatible protocol change, increment the schema and test the old client's error. Keep the raw inputs, full processing recipe and library out of UI fixtures.
 
 ## Release checks

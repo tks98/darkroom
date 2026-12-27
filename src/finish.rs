@@ -237,23 +237,23 @@ pub fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
 /// of a bright region, unlike a Gaussian.
 pub fn guided_self(p: &[f32], w: usize, h: usize, r: usize, eps: f32) -> Vec<f32> {
     let pp: Vec<f32> = p.par_iter().map(|v| v * v).collect();
-    let m = box_mean(p, w, h, r);
-    let mpp = box_mean(&pp, w, h, r);
-    let (a, b): (Vec<f32>, Vec<f32>) = m
-        .par_iter()
-        .zip(mpp.par_iter())
-        .map(|(&mi, &mii)| {
-            let var = (mii - mi * mi).max(0.0);
-            let a = var / (var + eps);
-            (a, mi - a * mi)
-        })
-        .unzip();
-    let ma = box_mean(&a, w, h, r);
+    // Reuse the two moment planes for the linear coefficients. Keep the
+    // operation order identical to the separate-plane guided filter.
+    let mut a = box_mean(p, w, h, r);
+    let mut b = box_mean(&pp, w, h, r);
+    drop(pp);
+    a.par_iter_mut().zip(b.par_iter_mut()).for_each(|(mi, mii)| {
+        let var = (*mii - *mi * *mi).max(0.0);
+        let coefficient = var / (var + eps);
+        *mii = *mi - coefficient * *mi;
+        *mi = coefficient;
+    });
+    let mut ma = box_mean(&a, w, h, r);
+    drop(a);
     let mb = box_mean(&b, w, h, r);
-    p.par_iter()
-        .zip(ma.par_iter().zip(mb.par_iter()))
-        .map(|(&v, (&aa, &bb))| aa * v + bb)
-        .collect()
+    ma.par_iter_mut().zip(p.par_iter().zip(mb.par_iter()))
+        .for_each(|(aa, (&v, &bb))| *aa = *aa * v + bb);
+    ma
 }
 
 pub const HDR_RADIUS: usize = 30;
@@ -580,9 +580,20 @@ pub fn render_finish<F: FnMut(&str)>(
     original_path: &Path,
     starless_path: Option<&Path>,
     p: &FinishParams,
-    mut log: F,
+    log: F,
 ) -> Result<RgbImage> {
     let orig = read_tiff_rgb(original_path)?;
+    let sl = starless_path.filter(|_| p.stars != "keep").map(read_tiff_rgb).transpose()?;
+    render_loaded(&orig, sl.as_ref(), p, log)
+}
+
+/// A gallery can reuse the same decoded sources across all of its looks.
+pub(crate) fn render_loaded<F: FnMut(&str)>(
+    orig: &RgbImage,
+    starless: Option<&RgbImage>,
+    p: &FinishParams,
+    mut log: F,
+) -> Result<RgbImage> {
     let w = orig.width;
     let h = orig.height;
     let npix = w * h;
@@ -627,14 +638,14 @@ pub fn render_finish<F: FnMut(&str)>(
             let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
             let mut lcopy = lum.clone();
             let sky = median_f32(&mut lcopy);
+            drop(lcopy);
             let gm = galaxy_mask(&lum, w, h, sky, sky_sigma(&lum, sky));
             neutralize(&mut g, &gm, &mut log);
         }
         (RgbImage::new(w, h, g), orig, "stretched")
     } else {
-        let sl_path = starless_path
+        let sl = starless
             .ok_or_else(|| StageError::new("starless image is required when stars == \"reduce\""))?;
-        let sl = read_tiff_rgb(sl_path)?;
         if (sl.width, sl.height) != (w, h) {
             return Err(StageError::new(format!(
                 "stretched image ({w}x{h}) and starless image ({}x{}) must have the same shape",
@@ -658,6 +669,7 @@ pub fn render_finish<F: FnMut(&str)>(
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
         let mut lcopy = lum.clone();
         let sky = median_f32(&mut lcopy);
+        drop(lcopy);
         let gm = galaxy_mask(&lum, w, h, sky, sky_sigma(&lum, sky));
 
         compress_core(&mut g, w, h, p.core);
@@ -732,7 +744,7 @@ pub fn render_finish<F: FnMut(&str)>(
             out_img = crop_rgb(&out_img, x, y, cw, ch)?;
         }
         CropSpec::Aspect(aw, ah) => {
-            let center = p.crop_center.unwrap_or_else(|| target_center(&ref_for_crop));
+            let center = p.crop_center.unwrap_or_else(|| target_center(ref_for_crop));
             let (x, y, cw, ch) = aspect_box(out_img.width, out_img.height, (aw, ah), center, p.crop_scale);
             log(&format!(
                 "crop {aw}:{ah} around x={}, y={} ({}) -> {x},{y},{cw},{ch}",
@@ -781,5 +793,29 @@ fn chroma_preserves_luma_edges_and_gamut() {
     for (src, dst) in data.chunks_exact(3).zip(img.data.chunks_exact(3)) {
         assert!((luma(src) - luma(dst)).abs() < 1e-6);
         assert!(dst.iter().all(|v| (0.0..=1.0).contains(v)));
+    }
+}
+
+#[test]
+fn guided_filter_reused_planes_match_separate_moments() {
+    let (w, h) = (37, 29);
+    let input: Vec<f32> = (0..w * h)
+        .map(|i| (((i * 83) % 509) as f32 / 509. + 1e-4).ln())
+        .collect();
+    let squared: Vec<_> = input.iter().map(|x| x * x).collect();
+    for radius in [1, 7, 14] {
+        let mean = box_mean(&input, w, h, radius);
+        let second = box_mean(&squared, w, h, radius);
+        let (a, b): (Vec<_>, Vec<_>) = mean.iter().zip(second).map(|(&m, m2)| {
+            let v = (m2 - m * m).max(0.);
+            let a = v / (v + HDR_EPS);
+            (a, m - a * m)
+        }).unzip();
+        let ma = box_mean(&a, w, h, radius);
+        let mb = box_mean(&b, w, h, radius);
+        let actual = guided_self(&input, w, h, radius, HDR_EPS);
+        for i in 0..input.len() {
+            assert_eq!(actual[i].to_bits(), (ma[i] * input[i] + mb[i]).to_bits());
+        }
     }
 }

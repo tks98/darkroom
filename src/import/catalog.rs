@@ -109,9 +109,10 @@ pub(super) fn thumbnail(lum: &[f32], w: usize, h: usize) -> String {
 
 fn encode_thumbnail(bins: &[f32], nx: usize, ny: usize) -> String {
     let mut sorted = bins.to_vec();
-    sorted.sort_unstable_by(f32::total_cmp);
-    let low = sorted[sorted.len() / 10];
-    let range = (sorted[sorted.len() * 99 / 100] - low).max(1e-9);
+    let n = sorted.len();
+    let low = *sorted.select_nth_unstable_by(n / 10, f32::total_cmp).1;
+    let high = *sorted.select_nth_unstable_by(n * 99 / 100, f32::total_cmp).1;
+    let range = (high - low).max(1e-9);
     let pixels: Vec<u8> = bins
         .iter()
         .map(|v| (255. * (8. * (v - low) / range).asinh() / 8f32.asinh()) as u8)

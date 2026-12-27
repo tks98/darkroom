@@ -137,6 +137,28 @@ def review(root):
     request = dict(subs=str(lights), library=str(darks))
     scan = call("--session", dict(request, scan_detail="summary"))
     assert scan["dark"] == "MasterDark_25.fit" and scan["count"] == 5
+    sheet = Path(os.environ["DARKROOM_CACHE"]) / "frame-review.bin"
+    cards = dict(request, group=scan["group"], digest=scan["digest"], scan_detail="review")
+    assert scan["previews"] == [] and scan["frames"] == []
+    # Compare the reduced response, a corrupt-cache fallback and a cold scan
+    # through separate processes, including exact JPEGs and warning order.
+    cached = call("--session", cards)
+    assert len(cached["cards"]) == 5
+    if sheet.exists():
+        data = sheet.read_bytes()
+        assert str(lights).encode() not in data
+        if os.name == "posix":
+            assert sheet.stat().st_mode & 0o077 == 0
+        sheet.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        assert call("--session", cards) == cached
+        assert sheet.read_bytes() == data
+        sheet.unlink()
+    assert call("--session", cards) == cached
+    samples = call("--session", dict(request, scan_detail="samples"))
+    assert samples["previews"] == [
+        c["jpeg"] if i in (0, 2, 4) else "" for i, c in enumerate(cached["cards"])
+    ]
+    assert call("--session", cards) == cached
     keep = dict(request, group=scan["group"], group_digest=scan["groupDigest"],
                 excluded=[2, 3, 4])
     review = call("--session", dict(keep, scan_detail="calibration"))
@@ -145,9 +167,20 @@ def review(root):
     work = root / "stale"
     job = dict(keep, look=scan["look"], work=str(work))
     call("--session", dict(job, digest=scan["digest"]), reject="changed")
+    reviewed = dict(keep, scan_detail="review", digest=review["digest"])
+    assert len(call("--session", reviewed)["cards"]) == 5
     master = darks / review["dark"]
     master.write_bytes(master.read_bytes()[:-1] + b"\1")
     call("--session", dict(job, digest=review["digest"]), reject="changed")
+    call("--session", reviewed, reject="changed")
+    light = lights / "Light_0.fit"
+    moved = root / "disconnected.fit"
+    light.rename(moved)
+    call("--session", cards, reject="changed")
+    moved.rename(light)
+    replaced = call("--session", dict(request, scan_detail="summary"))
+    light.write_bytes(light.read_bytes()[:-1] + b"\1")
+    call("--session", dict(cards, digest=replaced["digest"]), reject="changed")
     assert not work.exists()
     print("Post-exclusion rematch, stale selection and changed master checks passed")
 
