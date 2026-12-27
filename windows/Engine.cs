@@ -19,17 +19,27 @@ internal static class Engine
             RedirectStandardError = true, StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
         };
+        token.ThrowIfCancellationRequested();
         foreach (var arg in args) start.ArgumentList.Add(arg);
+        bool setup = args is ["--setup", _];
+        if (setup) start.ArgumentList.Add("--watch-stdin");
         using var proc = Process.Start(start) ?? throw new IOException("Could not start the processing engine.");
         using var cancel = token.Register(() =>
         {
-            try { if (!proc.HasExited) proc.Kill(entireProcessTree: true); }
+            try
+            {
+                // EOF lets the installer clean its own partial. The setup helper
+                // bounds stalled network requests even if the window closes.
+                if (setup) proc.StandardInput.Close();
+                else if (!proc.HasExited) proc.Kill(entireProcessTree: true);
+            }
             catch (InvalidOperationException) { }
+            catch (IOException) when (setup) { }
         });
         var errors = proc.StandardError.ReadToEndAsync();
         JsonElement result = default;
         if (request != null) await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(request));
-        proc.StandardInput.Close();
+        if (!setup) proc.StandardInput.Close();
         while (await proc.StandardOutput.ReadLineAsync() is string line)
         {
             if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line[6..]);

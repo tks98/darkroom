@@ -30,6 +30,29 @@ struct RecentProject: Codable, Identifiable {
     }
 }
 
+struct RecoveryPreview: Identifiable {
+    let id: UUID
+    let image: NSImage
+    let message: String
+
+    init(_ pending: InterruptedImport) throws {
+        struct Response: Decodable { let jpeg: Data }
+        guard pending.request.work == pending.folder.path,
+              pending.request.recovery_id == pending.id.uuidString else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let response = try Engine.stream(["--recovery-preview"], inputData:JSONEncoder().encode(pending.request),
+                                         handle:OperationHandle(), onStage:{ _ in })
+        let bytes = try JSONDecoder().decode(Response.self,from:response).jpeg
+        guard let image = NSImage(data:bytes) else { throw CocoaError(.fileReadCorruptFile) }
+        self.image = image
+        id = pending.id
+        message = "This verified photograph may be from an earlier attempt. " +
+            (pending.adjustments == nil ? "" : "Carried edits are still pending. ") +
+            "Choose \(pending.recoveryAction) to finish."
+    }
+}
+
 struct ProjectIndex: Codable {
     static let limit = 24
     static let file = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
@@ -275,6 +298,28 @@ extension Library {
     // first one should be active and the rest should be available in Recents.
     func openProjects(_ urls: [URL], looks: Bool = false) {
         guard !busy, cropImage == nil, !urls.isEmpty else { return }
+        if let pending = projects.interrupted?.first(where:{ entry in
+            urls.contains { projectID($0) == projectID(entry.folder) }
+        }) {
+            guard urls.count == 1 else {
+                error = "Open an interrupted project separately to see its read-only preview."
+                return
+            }
+            // A Session would attach history and agent grants before the pending
+            // carry-edits step. Keep this snapshot separate from editable projects.
+            busy = true
+            opening = true
+            projectQueue.async {
+                let result = Result { try RecoveryPreview(pending) }
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.opening = false
+                    do { self.recoveryPreview = try result.get() }
+                    catch { self.error = "Couldn’t verify the last photograph. " + error.localizedDescription }
+                }
+            }
+            return
+        }
         guard prepareToLeave() else { return }
         busy = true
         opening = true
@@ -377,6 +422,7 @@ struct ProjectBrowser: View {
                         Button(pending.recoveryAction) { library.resumeImport(pending) }.buttonStyle(.borderedProminent).fixedSize()
                         .accessibilityLabel("\(pending.recoveryAction) \(pending.scan.target), \(pending.sourceSummary)")
                         Menu {
+                            Button("View last photograph read-only") { library.openProjects([pending.folder]) }
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([pending.folder]) }
                             Button("Dismiss and keep files") { library.forgetImport(pending.id) }
                         } label: { Image(systemName:"ellipsis.circle") }

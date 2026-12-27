@@ -1,5 +1,6 @@
 """Offline checks of the actual desktop helper protocol, including paths with spaces."""
 
+import base64
 import json
 import math
 import os
@@ -31,6 +32,42 @@ def fits(path, cards, pixels):
     path.write_bytes(data + bytes(-len(data) % 2880))
 
 
+def recovery_preview(job):
+    # The app died after helper success, before updating its private record.
+    # Read-only inspection must also be safe for a previous attempt's pair.
+    work, image = Path(job["work"]), Path(job["subs"])
+    snapshot = {p: p.read_bytes() for p in work.rglob("*") if p.is_file()}
+    offline = image.with_suffix(".offline")
+    image.rename(offline)
+    preview = call("--recovery-preview", job)
+    assert set(preview) == {"jpeg"}  # Never a completion signal
+    assert base64.b64decode(preview["jpeg"]) == snapshot[work / "final.jpg"]
+    assert snapshot == {p: p.read_bytes() for p in work.rglob("*") if p.is_file()}
+    for change in [dict(recovery_id="different"), dict(image_mode="display"), dict(digest="stale")]:
+        call("--recovery-preview", dict(job, **change), reject="does not match")
+    if os.name == "posix":
+        import fcntl
+        fd = os.open(work, os.O_RDONLY)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            call("--recovery-preview", job, reject="Cannot lock")
+        finally:
+            os.close(fd)
+    for name, error in [("darkroom.toml", "changed"), ("final.jpg", "final.jpg"),
+                        ("final.tif", "final.tif")]:
+        path = work / name
+        path.write_bytes(snapshot[path] + b"!")
+        call("--recovery-preview", job, reject=error)
+        path.write_bytes(snapshot[path])
+    # The old final files still exist when a replacement finish is interrupted.
+    record = work / "logs" / "finish.params.json"
+    record.write_text('{"stage":"finish","incomplete":true}', encoding="utf-8")
+    call("--recovery-preview", job, reject="No verified finish")
+    record.write_bytes(snapshot[record])
+    offline.rename(image)
+    print("Read-only offline recovery, wrong checkpoint, active writer and stale finals passed")
+
+
 def standalone(root):
     image = root / "linear.fit"
     row = struct.pack(">256f", *range(100, 356))
@@ -41,14 +78,19 @@ def standalone(root):
     job = dict(subs=str(image), work=str(work), image_mode="stretch",
                recovery_id="fixture", digest=scan["digest"])
     call("--session", job)
+    recovery_preview(job)
     project = dict(work=str(work))
     assert call("--validate-finals", project)["valid"]
     editor = call("--editor", dict(project, op="open"))
     for ext in ("jpg", "tif"):
+        output = dict(project, format=ext, destination=str(root / "export"))
+        saved = call("--editor", dict(output, op="export", revision=editor["revision"], edits={}))
         dest = root / f"export.{ext}"
-        call("--editor", dict(project, op="export", revision=editor["revision"],
-                              edits={}, destination=str(dest)))
-        assert dest.stat().st_size > 0
+        assert Path(saved["saved"]) == dest and dest.stat().st_size > 0
+        original = (work / f"final.{ext}").read_bytes()
+        copy = call("--export-final", dict(output, destination=str(root / "project copy")))
+        assert Path(copy["saved"]).read_bytes() == original
+        call("--export-final", output, reject="Choose a new file")
     original = (work / "final.tif").read_bytes()
     record = work / "logs" / "finish.params.json"
     record.write_text('{"stage":"finish","incomplete":true}', encoding="utf-8")
@@ -62,7 +104,7 @@ def standalone(root):
     changed = call("--editor", dict(project, op="open"))
     call("--editor", dict(project, op="preview", revision=changed["revision"],
                          edits={"mid": 0.33}), reject="stretched.tif")
-    print("Standalone stretch, both editor exports, interrupted finish, restart and stale edit passed")
+    print("Standalone stretch, project and editor exports, interrupted finish, restart and stale edit passed")
 
 
 def review(root):

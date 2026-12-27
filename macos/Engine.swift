@@ -221,6 +221,7 @@ final class Library: ObservableObject {
     var resolveUnsavedEdits: (String) -> UnsavedEditChoice = UnsavedEditChoice.prompt
     @Published var projects = ProjectIndex()
     @Published var indexRecovery: IndexRecovery?
+    @Published var recoveryPreview: RecoveryPreview?
     var indexBytes: Data?
     @Published var opening = false
     @Published var unavailable = Set<URL>()

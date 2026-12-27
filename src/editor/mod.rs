@@ -1,6 +1,9 @@
 //! Versioned desktop edit contract. All values are absolute. Clients own only
 //! presentation, draft changes and the native file picker.
 mod canvas;
+mod export;
+use export::Format;
+pub use export::{export_final, FinalExport};
 use crate::{config, experiment, pipeline, selective};
 use std::{collections::HashMap, path::PathBuf};
 pub const KEYS: &[&str] = &[
@@ -190,6 +193,7 @@ pub struct Request {
     revision: Option<String>,
     name: Option<String>,
     destination: Option<PathBuf>,
+    format: Option<Format>,
     #[serde(default)]
     edits: Controls,
     #[serde(default)]
@@ -345,15 +349,24 @@ fn publish(dest: &Path, write: impl FnOnce(&Path) -> Result<()>) -> Result<()> {
     if !dest.is_absolute() || !dest.parent().is_some_and(Path::is_dir) || dest.try_exists()? {
         return Err("Choose a new file in an existing folder.".into());
     }
-    let tmp = paths::temp_beside(dest);
+    let staging = paths::temp_beside(dest);
+    let mut builder = fs::DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&staging)?;
+    let tmp = staging.join("export");
     let result = (|| {
         write(&tmp)?;
-        fs::hard_link(&tmp, dest).map_err(|e| {
+        export::install_new(&tmp, dest).map_err(|e| {
             format!("Could not save a new file. Choose a new name on a local drive. {e}")
         })?;
         Ok(())
     })();
     let _ = fs::remove_file(&tmp);
+    let _ = fs::remove_dir(&staging);
     result
 }
 
@@ -420,6 +433,13 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
     {
         return Err("Original and mask views are only available in previews.".into());
     }
+    let export = if q.op == "export" {
+        let format = q.format.ok_or("Choose JPEG or 16-bit TIFF for export.")?;
+        let dest = format.destination(q.destination.ok_or("Choose an export file.")?)?;
+        Some((format, dest))
+    } else {
+        None
+    };
     let work = q.work.canonicalize()?;
     if q.op != "preview" {
         finals::validate(&work)?;
@@ -537,6 +557,21 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
     if q.op != "preview" && revision(&work, &base)? != id {
         return Err("The project changed while rendering.".into());
     }
+    if let Some((format, dest)) = export {
+        publish(&dest, |tmp| {
+            match format {
+                Format::Jpeg if frame.width <= 65535 && frame.height <= 65535 => {
+                    image_io::write_jpeg_rgb(tmp, &frame, 95)?
+                }
+                Format::Jpeg => {
+                    return Err("This photograph is too large for JPEG. Choose 16-bit TIFF.".into())
+                }
+                Format::Tiff => image_io::write_tiff_u16_rgb(tmp, &frame)?,
+            }
+            Ok(())
+        })?;
+        return Ok(json!({"saved":dest}));
+    }
     match q.op.as_str() {
         "preview" => {
             let (w, h) = (frame.width, frame.height);
@@ -588,25 +623,6 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
                 Ok(())
             })?;
             Ok(json!({"versions":versions(&dir,&controls)?}))
-        }
-        "export" => {
-            let dest = q.destination.ok_or("Choose an export file.")?;
-            let ext = dest
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            publish(&dest, |tmp| {
-                match ext.as_str() {
-                    "jpg" | "jpeg" if frame.width <= 65535 && frame.height <= 65535 => {
-                        image_io::write_jpeg_rgb(tmp, &frame, 95)?
-                    }
-                    "tif" | "tiff" => image_io::write_tiff_u16_rgb(tmp, &frame)?,
-                    _ => return Err("Choose a JPEG or 16-bit TIFF destination.".into()),
-                }
-                Ok(())
-            })?;
-            Ok(json!({"saved":dest}))
         }
         _ => Err("Unknown editing operation.".into()),
     }

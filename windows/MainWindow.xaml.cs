@@ -120,7 +120,9 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            Activity.Text = cts.IsCancellationRequested ? "Cancelled. Your originals are unchanged." : ex.Message;
+            Activity.Text = !cts.IsCancellationRequested ? ex.Message
+                : label == "Downloading processing files" ? "Download cancelled. Completed files are saved. Choose Download missing files to retry."
+                : "Cancelled. Your originals are unchanged.";
         }
         finally
         {
@@ -147,6 +149,13 @@ public sealed partial class MainWindow : Window
         bool installed = missing.Length == 0 && ready;
         Resume.IsEnabled = installed || pending?.ImageMode is "display" or "stretch";
         ProcessButton.IsEnabled = SelectedRecipe is string mode && (installed || mode is "display" or "stretch");
+        bool resume = Resume.Visibility == Visibility.Visible && !Resume.IsEnabled;
+        bool review = Options.Visibility == Visibility.Visible && !ProcessButton.IsEnabled;
+        SetupHint.Visibility = resume || review ? Visibility.Visible : Visibility.Collapsed;
+        string action = resume ? "resume processing" : "process this photograph";
+        SetupHint.Text = missing.Length > 0
+            ? $"Choose Download missing files below to {action}. Edit only and stretch only work offline."
+            : $"Check Processing files below before you {action}.";
     }
 
     private bool ready;
@@ -189,7 +198,7 @@ public sealed partial class MainWindow : Window
             }
             finally
             {
-                if (!closed) await CheckSetup(CancellationToken.None);
+                if (!closed && !ct.IsCancellationRequested) await CheckSetup(ct);
             }
         });
 
@@ -413,7 +422,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await Engine.Run(["--session"], item.Request(resume), Report, ct);
-            await OpenItem(item with { Finished = true }, ct);
+            await OpenItem(item with { Finished = true }, ct, completing: item);
             Activity.Text = $"Finished in {elapsed.Elapsed:mm\\:ss}";
         }
         catch (Exception ex)
@@ -483,17 +492,34 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task OpenItem(Project item, CancellationToken ct)
+    private async Task OpenItem(Project item, CancellationToken ct, Project? completing = null)
     {
         if (!item.Finished)
         {
             if (!await Task.Run(() => item.HasCheckpoint, ct))
                 throw new IOException("No saved checkpoint. Reconnect the project drive or open the original folder to start again.");
             ShowPending(item);
+            if (await Task.Run(() => item.HasFinals, ct))
+            {
+                phase = "Checking last photograph";
+                UpdateStatus();
+                var result = await Engine.Run(["--recovery-preview"], item.Request(false), Report, ct);
+                var preview = await PhotoEditor.Decode(result.GetProperty("jpeg"));
+                ct.ThrowIfCancellationRequested();
+                Photo.Source = preview;
+                Welcome.Visibility = Visibility.Collapsed;
+                Details.Text = "Read-only preview of the last verified photograph. It may be from an earlier attempt.\n" + Details.Text;
+            }
             return;
         }
         await ValidateFinals(item.Work, ct);
-        await Task.Run(item.Save, ct);
+        await Task.Run(() =>
+        {
+            var saved = Project.Find(item.Work);
+            if (completing != null ? !completing.Matches(saved) : saved is { Finished: false })
+                throw new IOException("The recovery record changed. Reopen this project from the library.");
+            item.Save();
+        }, ct);
         ct.ThrowIfCancellationRequested();
         Display(item.Work);
         priorProject = item.Parent;
@@ -632,18 +658,19 @@ public sealed partial class MainWindow : Window
             string ext = (string)((Button)sender).Tag;
             string work = project!;
             var target = Path.Combine(dest, $"Darkroom-{DateTime.Now:yyyyMMdd-HHmmss}.{ext}");
-            // Keep a read handle through validation and copying so the source cannot be replaced.
-            await using var input = await Task.Run(() => File.OpenRead(Path.Combine(work, "final." + ext)), ct);
-            await ValidateFinals(work, ct);
             phase = "Saving photograph";
             UpdateStatus();
-            await Task.Run(async () =>
+            try
             {
-                await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                try { await input.CopyToAsync(output, ct); await output.FlushAsync(ct); }
-                catch { await output.DisposeAsync(); File.Delete(target); throw; }
-            }, ct);
-            Activity.Text = "Saved " + target;
+                var result = await Engine.Run(["--export-final"], new { work, destination = target, format = ext }, Report, ct);
+                Activity.Text = "Saved " + result.GetProperty("saved").GetString();
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // Disable the project only if the originals failed verification.
+                await ValidateFinals(work, ct);
+                throw;
+            }
         }, false);
 
     private void Stop(object sender, RoutedEventArgs e) => active?.Cancel();

@@ -301,13 +301,13 @@ internal sealed partial class PhotoEditor
             }
             string op = extension == null ? "save" : "export";
             message.Text = "Saving edits…";
-            var result = await Engine.Run(["--editor"], new { op, work, revision, edits = Values(), name = name.Text, destination },
+            var result = await Engine.Run(["--editor"], new { op, work, revision, edits = Values(), name = name.Text, destination, format = extension },
                 _ => { }, token);
             if (extension == null) {
                 Versions(result);
                 name.Text = "";
                 message.Text = "Version saved.";
-            } else message.Text = "Saved " + destination;
+            } else message.Text = "Saved " + result.GetProperty("saved").GetString();
         } catch (Exception ex) { message.Text = ex.Message; }
         finally { writing = false; scroll.IsEnabled = true; }
     }

@@ -132,7 +132,14 @@ struct Workspace: View {
         if let setup = library.setup {
             SetupView(library:library,state:setup)
         } else {
-            editor.sheet(isPresented:$library.comparingStacks) {
+            editor.sheet(item:$library.recoveryPreview) { preview in
+                VStack(spacing:16) {
+                    Text("Last photograph · Read only").font(.headline)
+                    Image(nsImage:preview.image).resizable().scaledToFit().frame(width:620,height:400)
+                    Text(preview.message).frame(maxWidth:600).multilineTextAlignment(.center)
+                    Button("Close") { library.recoveryPreview = nil }.keyboardShortcut(.cancelAction)
+                }.padding(24)
+            }.sheet(isPresented:$library.comparingStacks) {
                 if let item = library.current {
                     StackComparison(library:library,item:item,choices:library.relatedStacks)
                 }

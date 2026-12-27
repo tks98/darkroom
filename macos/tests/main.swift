@@ -872,6 +872,32 @@ for (type, format) in [(NSBitmapImageRep.FileType.tiff,"TIFF"), (.png,"PNG"), (.
     wait { !importer.busy }
     guard let photo = importer.current else { fatalError(importer.error ?? "Import failed") }
     precondition(photo.info.nativeProject == false && photo.scan?.imageFormat == format)
+    if format == "PNG" {
+        // Reopen the index as it stood immediately before the library update.
+        let checkpoint = try Data(contentsOf:photo.id.appendingPathComponent(".darkroom-import.json"))
+        let marker = try JSONSerialization.jsonObject(with:checkpoint) as! [String:Any]
+        let identity = marker["import"] as! [String:Any]
+        let id = UUID(uuidString:identity["id"] as! String)!
+        var job = ImportRequest(subs:source.path,work:photo.id.path,digest:scan.digest)
+        job.recovery_id = id.uuidString
+        job.image_mode = "display"
+        let pending = InterruptedImport(id:id,folder:photo.id,request:job,scan:scan,adjustments:["mid":0.37])
+        let index = root.appendingPathComponent("Interrupted.plist")
+        let offline = Library(indexFile:index)
+        offline.projects.interrupted = [pending]
+        precondition(offline.persistProjects())
+        let before = try Data(contentsOf:index)
+        try FileManager.default.removeItem(at:source)
+        let restarted = Library(indexFile:index)
+        restarted.openProjects([photo.id])
+        wait { !restarted.busy }
+        precondition(restarted.recoveryPreview?.id == id, restarted.error ?? "No recovery preview")
+        precondition(restarted.current == nil && restarted.projects.recent.isEmpty)
+        precondition(restarted.projects.interrupted?.first?.adjustments == ["mid":0.37])
+        let unchanged = try Data(contentsOf:index)
+        precondition(before == unchanged)
+        try bytes.write(to:source)
+    }
     // The Mac presents the loaded TIFF, including when the project is reopened
     // manually after an interrupted import. Never silently accept stale bytes.
     let record = photo.id.appendingPathComponent("logs/finish.params.json")

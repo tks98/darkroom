@@ -230,6 +230,8 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
     // A standalone restart always rebuilds, even with unchanged parameters.
     pipeline::run_pipeline_observed(&work, &settings, "finish", "finish", true, false,
         |stage| println!("@stage {stage}"))?;
+    recovery::verify_finish(&work)?;
+    checkpoint(&work, &identity, true)?;
     Ok(())
 }
 

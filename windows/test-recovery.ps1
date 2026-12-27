@@ -10,10 +10,10 @@ $Engine = (Resolve-Path -LiteralPath $Engine).Path
 $Subs = (Resolve-Path -LiteralPath $Subs).Path
 $id = [guid]::NewGuid().ToString("N")
 $work = Join-Path $env:TEMP "Darkroom recovery $id"
-function Invoke-Session($request, [switch]$Reject, [switch]$Validate) {
+function Invoke-Session($request, [switch]$Reject, [switch]$Validate, [switch]$Preview) {
     $start = New-Object Diagnostics.ProcessStartInfo
     $start.FileName = $Engine
-    $start.Arguments = if ($Validate) { "--validate-finals" } else { "--session" }
+    $start.Arguments = if ($Validate) { "--validate-finals" } elseif ($Preview) { "--recovery-preview" } else { "--session" }
     $start.UseShellExecute = $false
     $start.RedirectStandardInput = $start.RedirectStandardOutput = $start.RedirectStandardError = $true
     $start.StandardOutputEncoding = [Text.Encoding]::UTF8
@@ -26,7 +26,7 @@ function Invoke-Session($request, [switch]$Reject, [switch]$Validate) {
         $output = $proc.StandardOutput.ReadToEnd()
         $proc.WaitForExit()
         if ($Reject) {
-            if (!$proc.ExitCode -or (!$Validate -and $errors.Result -notmatch 'changed|lock this project')) {
+            if (!$proc.ExitCode -or (!$Validate -and $errors.Result -notmatch 'changed|lock this project|does not match')) {
                 throw "Unexpected result for $($start.Arguments). $($errors.Result)"
             }
         } elseif ($proc.ExitCode) { throw $errors.Result }
@@ -78,11 +78,20 @@ if ($ExcludeFirst) {
     $request.excluded = @(0)
     Write-Output 'Rejected a changed frame selection with the same exposure count.'
 }
+$preview = Invoke-Session $request -Preview
+if (!($preview -match '(?m)^@scan (.+)$') -or
+    ($Matches[1] | ConvertFrom-Json).jpeg -cne [Convert]::ToBase64String([IO.File]::ReadAllBytes("$work\final.jpg"))) {
+    throw 'Missing or changed recovery preview.'
+}
 $request.recovery_id = 'wrong'
+$null = Invoke-Session $request -Preview -Reject
 $null = Invoke-Session $request -Reject
 $request.recovery_id = $id
 $lock = [IO.File]::Open("$work\.darkroom-lock",'Open','ReadWrite','None')
-try { $null = Invoke-Session $request -Reject } finally { $lock.Dispose() }
+try {
+    $null = Invoke-Session $request -Preview -Reject
+    $null = Invoke-Session $request -Reject
+} finally { $lock.Dispose() }
 Move-Item -LiteralPath "$work\final.tif" -Destination "$work\reference.tif"
 $null = Invoke-Session $request
 if ((Get-Item "$work\stack.fit").LastWriteTimeUtc -ne $stack) { throw 'Stack was rebuilt' }

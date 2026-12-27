@@ -5,6 +5,10 @@
 use std::fs::{self, File};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
 use std::time::{Duration, Instant};
 
 use flate2::read::GzDecoder;
@@ -179,6 +183,16 @@ pub(crate) fn download_verified<F: FnMut(&str)>(
     progress: impl FnMut(u64),
     mut log: F,
 ) -> Result<()> {
+    let reader = download_reader(url, dst, expected_bytes, &mut log)?;
+    install_download(reader, dst, expected_bytes, expected_sha256, progress, log)
+}
+
+fn download_reader(
+    url: &str,
+    dst: &Path,
+    expected_bytes: u64,
+    mut log: impl FnMut(&str),
+) -> Result<impl Read + Send + 'static> {
     if let Some(parent) = dst.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -191,7 +205,58 @@ pub(crate) fn download_verified<F: FnMut(&str)>(
         .get(url)
         .call()
         .map_err(|e| StageError::new(format!("download failed for {url}: {e}")))?;
-    install_download(resp.into_reader(), dst, expected_bytes, expected_sha256, progress, log)
+    Ok(resp.into_reader())
+}
+
+// Only the network reader can block on a stalled connection. The installer owns
+// its exact temp file and can unwind normally even while that read is pending.
+// The setup helper handles one file, so exit also releases any blocked socket.
+struct SetupReader<'a> {
+    chunks: mpsc::Receiver<std::io::Result<Vec<u8>>>,
+    current: std::io::Cursor<Vec<u8>>,
+    stop: &'a AtomicBool,
+}
+
+impl<'a> SetupReader<'a> {
+    fn new(mut input: impl Read + Send + 'static, stop: &'a AtomicBool) -> Self {
+        let (tx, chunks) = mpsc::sync_channel(1);
+        std::thread::spawn(move || loop {
+            let mut bytes = vec![0; 65536];
+            let result = input.read(&mut bytes).map(|n| {
+                bytes.truncate(n);
+                bytes
+            });
+            let done = !matches!(&result, Ok(v) if !v.is_empty());
+            if tx.send(result).is_err() || done {
+                break;
+            }
+        });
+        Self {
+            chunks,
+            current: Default::default(),
+            stop,
+        }
+    }
+}
+
+impl Read for SetupReader<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        loop {
+            if self.stop.load(Ordering::Acquire) {
+                return Err(std::io::Error::other("Setup cancelled."));
+            }
+            let n = self.current.read(buf)?;
+            if n != 0 || buf.is_empty() {
+                return Ok(n);
+            }
+            match self.chunks.recv_timeout(Duration::from_millis(100)) {
+                Ok(Ok(bytes)) if bytes.is_empty() => return Ok(0),
+                Ok(result) => self.current = std::io::Cursor::new(result?),
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(_) => return Err(std::io::Error::other("Download interrupted.")),
+            }
+        }
+    }
 }
 
 fn install_download(
@@ -203,8 +268,10 @@ fn install_download(
     mut log: impl FnMut(&str),
 ) -> Result<()> {
     let tmp = temp_beside(dst);
+    // Never truncate or clean up a pre-existing entry, even on a nonce collision.
+    let out = File::create_new(&tmp)?;
     let res = (|| -> Result<String> {
-        let mut out = File::create(&tmp)?;
+        let mut out = out;
         let mut hasher = Sha256::new();
         let mut buf = vec![0u8; 1 << 20];
         let mut total = 0u64;
@@ -270,7 +337,17 @@ pub fn ensure_model<F: FnMut(&str)>(path: &Path, spec: &ModelSpec, log: F) -> Re
 }
 
 pub fn ensure_model_with_progress(
-    path: &Path, spec: &ModelSpec, mut log: impl FnMut(&str), progress: impl FnMut(u64),
+    path: &Path, spec: &ModelSpec, log: impl FnMut(&str), progress: impl FnMut(u64),
+) -> Result<PathBuf> {
+    ensure_model_cancellable(path, spec, log, progress, None)
+}
+
+pub fn ensure_model_cancellable(
+    path: &Path,
+    spec: &ModelSpec,
+    mut log: impl FnMut(&str),
+    progress: impl FnMut(u64),
+    stop: Option<&AtomicBool>,
 ) -> Result<PathBuf> {
     if path.is_file() {
         verify_model(path, spec)?;
@@ -283,7 +360,19 @@ pub fn ensure_model_with_progress(
         return Ok(path.to_path_buf());
     }
     let url = format!("{HF_BASE}/{}", spec.hf_file);
-    download_verified(&url, path, spec.bytes, spec.sha256, progress, &mut log)?;
+    if let Some(stop) = stop {
+        let reader = download_reader(&url, path, spec.bytes, &mut log)?;
+        install_download(
+            SetupReader::new(reader, stop),
+            path,
+            spec.bytes,
+            spec.sha256,
+            progress,
+            &mut log,
+        )?;
+    } else {
+        download_verified(&url, path, spec.bytes, spec.sha256, progress, &mut log)?;
+    }
     // Also fetch the CC BY-NC-SA 4.0 license file alongside model.onnx (best-effort)
     if let Some(parent) = path.parent() {
         let lic_url = format!("{HF_BASE}/{}", spec.license_file);
@@ -354,7 +443,14 @@ pub(crate) fn cache_deconv_upsampling(upstream: &Path) -> Result<(PathBuf, bool)
 
 /// Ensure Siril's open SPCC JSON database (`osc_sensors.json`, `osc_filters.json`, `wb_refs.json`)
 /// is available locally, downloading the tarball from GitLab if needed.
-pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
+pub fn ensure_spcc_db<F: FnMut(&str)>(log: F) -> Result<PathBuf> {
+    ensure_spcc_db_cancellable(log, None)
+}
+
+pub fn ensure_spcc_db_cancellable(
+    mut log: impl FnMut(&str),
+    stop: Option<&AtomicBool>,
+) -> Result<PathBuf> {
     let dir = spcc_db_dir();
     if dir.join("osc_sensors").is_dir() && dir.join("wb_refs").is_dir() {
         return Ok(dir);
@@ -367,9 +463,12 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
         .call()
         .map_err(|e| StageError::new(format!("cannot download SPCC database: {e}")))?;
     let mut gz_bytes = Vec::new();
-    resp.into_reader()
-        .take(50_000_000)
-        .read_to_end(&mut gz_bytes)?;
+    let mut reader = resp.into_reader().take(50_000_000);
+    if let Some(stop) = stop {
+        SetupReader::new(reader, stop).read_to_end(&mut gz_bytes)?;
+    } else {
+        reader.read_to_end(&mut gz_bytes)?;
+    }
 
     let parent = dir.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(parent)?;
@@ -381,6 +480,9 @@ pub fn ensure_spcc_db<F: FnMut(&str)>(mut log: F) -> Result<PathBuf> {
         let dec = GzDecoder::new(&gz_bytes[..]);
         let mut archive = Archive::new(dec);
         for entry in archive.entries()? {
+            if stop.is_some_and(|flag| flag.load(Ordering::Acquire)) {
+                return Err(StageError::new("Setup cancelled."));
+            }
             let mut entry = entry?;
             let path = entry.path()?.into_owned();
             // Strip leading `siril-spcc-database-main/` component
@@ -462,4 +564,80 @@ fn interrupted_model_download_cleans_up_and_retries_offline() {
     install(data).unwrap();
     assert_eq!(fs::read(&dst).unwrap(), data);
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn cancelling_stalled_second_model_preserves_other_jobs_and_can_retry() {
+    use std::net::{TcpListener, TcpStream};
+
+    let root = std::env::temp_dir().join(format!("darkroom-setup-{}", rand::random::<u64>()));
+    let dir = root.join("denoise");
+    fs::create_dir_all(&dir).unwrap();
+    let first = root.join("bge/model.onnx");
+    let second = dir.join("model.onnx");
+    let data = [42; 16384];
+    let hash = hex::encode(Sha256::digest(data));
+    let install = |dst: &Path, reader: &mut dyn Read| {
+        install_download(reader, dst, data.len() as u64, &hash, |_| {}, |_| {})
+    };
+    fs::create_dir(root.join("bge")).unwrap();
+    install(&first, &mut &data[..]).unwrap();
+    let previous = dir.join(format!(".model.onnx.{}.0123abcd.tmp", std::process::id()));
+    let other = dir.join(".model.onnx.123.12345678.tmp");
+    let library = root.join("library/project.json");
+    let version = root.join("versions/edit.json");
+    for path in [&previous, &other, &library, &version] {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, b"keep").unwrap();
+    }
+    let directory = dir.join(".model.onnx.123.deadbeef.tmp");
+    fs::create_dir(&directory).unwrap();
+    #[cfg(unix)]
+    let link = dir.join(".model.onnx.123.abcdef12.tmp");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&first, &link).unwrap();
+    let existing = fs::read_dir(&dir).unwrap().count();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (mut server, _) = listener.accept().unwrap();
+    // Leave the stream open with no further data until cleanup has completed.
+    let stop = AtomicBool::new(false);
+    let (tx, rx) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let cancel = &stop;
+        let dst = &second;
+        let hash = &hash;
+        scope.spawn(move || {
+            let reader = SetupReader::new(client, cancel);
+            let result = install_download(
+                reader, dst, data.len() as u64, hash,
+                |pct| tx.send(Some(pct)).unwrap(),
+                |_| {},
+            );
+            assert!(result.unwrap_err().to_string().contains("cancelled"));
+            tx.send(None).unwrap();
+        });
+        for block in data[..8192].chunks(4096) {
+            server.write_all(block).unwrap();
+            assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().is_some());
+        }
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), existing + 1);
+        stop.store(true, Ordering::Release);
+        while rx.recv_timeout(Duration::from_secs(2)).unwrap().is_some() {}
+        drop(server);
+    });
+    assert!(!second.exists());
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), existing);
+    let retry = AtomicBool::new(false);
+    install(&second, &mut SetupReader::new(std::io::Cursor::new(data), &retry)).unwrap();
+    assert!(directory.is_dir());
+    #[cfg(unix)]
+    assert_eq!(fs::read_link(link).unwrap(), first);
+    for path in [&first, &second] {
+        assert_eq!(fs::read(path).unwrap(), data);
+    }
+    for path in [&previous, &other, &library, &version] {
+        assert_eq!(fs::read(path).unwrap(), b"keep");
+    }
+    fs::remove_dir_all(root).unwrap();
 }

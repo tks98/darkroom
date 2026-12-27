@@ -34,6 +34,11 @@ fn workspace() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdout().write_all(&stage_preview::render(&folder, stage.to_str().unwrap_or(""), before_color)?)?;
         return Ok(());
     }
+    if work == std::path::Path::new("--export-final") {
+        let result = editor::export_final(serde_json::from_reader(std::io::stdin().lock())?)?;
+        println!("@scan {result}");
+        return Ok(());
+    }
     if work == std::path::Path::new("--editor") {
         let result = editor::execute(serde_json::from_reader(std::io::stdin().lock())?)?;
         println!("@scan {result}");
@@ -54,7 +59,15 @@ fn workspace() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if work == std::path::Path::new("--setup") {
-        return setup::execute(args.next().and_then(|s| s.into_string().ok()).as_deref());
+        let action = args.next().and_then(|s| s.into_string().ok());
+        let watch = args.next().is_some_and(|s| s == "--watch-stdin");
+        return setup::execute(action.as_deref(), watch);
+    }
+    if work == std::path::Path::new("--recovery-preview") {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        let jpeg = session::recovery_preview(serde_json::from_reader(std::io::stdin().lock())?)?;
+        println!("@scan {}", serde_json::json!({"jpeg":STANDARD.encode(jpeg)}));
+        return Ok(());
     }
     if work == std::path::Path::new("--validate-finals") {
         #[derive(serde::Deserialize)]
@@ -189,7 +202,7 @@ mod desktop_tests {
         edits["trimLeft"] = json!(10.);
         edits["trimTop"] = json!(10.);
         let dest = root.join("desktop.tif");
-        call(json!({"op":"export","work":work,"revision":info["revision"],"edits":edits,"destination":dest}));
+        call(json!({"op":"export","format":"tif","work":work,"revision":info["revision"],"edits":edits,"destination":dest}));
         assert_eq!(fs::read(preview.join("preview.tif")).unwrap(),fs::read(dest).unwrap());
         fs::remove_dir_all(root).unwrap();
     }

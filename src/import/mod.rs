@@ -4,6 +4,8 @@ use serde::Deserialize;
 mod catalog;
 pub(crate) mod exposures;
 mod single;
+mod recovery;
+pub use recovery::recovery_preview;
 #[path = "living.rs"]
 mod living;
 use serde_json::json;
@@ -331,6 +333,7 @@ pub fn execute() -> Result<()> {
         });
         pipeline::run_pipeline_observed(work, resolved, "stack", "finish", false, false,
             |stage| println!("@stage {stage}"))?;
+        recovery::verify_finish(work)?;
         Ok(())
     })
 }
@@ -473,6 +476,9 @@ fn with_lights(q: Request, subs: PathBuf, process: impl FnOnce(&Path, &config::S
             return Err("The project exposure source changed. Start a new import.".into());
         }
         process(&work, &resolved)?;
+        if q.recovery_id.is_some() {
+            checkpoint(&work, &identity, true)?;
+        }
     } else {
         let detail = q.scan_detail;
         let dark_name = dark.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy());
