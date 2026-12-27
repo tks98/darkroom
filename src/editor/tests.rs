@@ -1,4 +1,3 @@
-
 use super::*;
 struct Project(PathBuf);
 impl Drop for Project {
@@ -131,4 +130,29 @@ fn invalid_recipes_and_stale_projects_fail_closed() {
     let limited = p.run(json!({"op":"open"})).unwrap();
     assert_eq!(limited["presets"], json!({}));
     assert!(!p.0.join("versions").exists());
+}
+
+#[test]
+fn canvas_modes_never_change_the_recipe_or_export_overlays() {
+    let p = Project::new();
+    let id = p.run(json!({"op":"open"})).unwrap()["revision"].clone();
+    let q = json!({"op":"preview","revision":id,"edits":{"trimLeft":25.0,"mid":0.36}});
+    let mut c = q.clone();
+    c["canvas"] = json!("crop");
+    let full = p.run(c.clone()).unwrap();
+    assert_eq!(full["width"], 96);
+    assert_eq!(full["edits"], q["edits"]);
+    c["canvas"] = json!("compare");
+    let split = p.run(c.clone()).unwrap();
+    assert_eq!(split["width"], 72);
+    let mut before = q.clone();
+    before["before"] = json!(true);
+    assert_eq!(split["comparison"], p.run(before).unwrap()["jpeg"]);
+    assert_eq!(split["jpeg"], p.run(q.clone()).unwrap()["jpeg"]);
+    assert!(!split["histogram"].as_str().unwrap().is_empty());
+    c["reference"] = json!({"mid":0.36,"trimLeft":75.0});
+    assert_eq!(p.run(c.clone()).unwrap()["comparison"], split["jpeg"]);
+    c["op"] = json!("save");
+    c["name"] = json!("overlay");
+    assert!(p.run(c).is_err());
 }

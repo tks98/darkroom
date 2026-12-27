@@ -273,7 +273,7 @@ fn nested_groups_and_selection_recovery() {
     let resume = |files: &[PathBuf]| exposures::prepare(&work, &roots, files, true);
     fs::write(work.join("Exposures/desktop.ini"), b"metadata").unwrap();
     assert_eq!(resume(&chosen).unwrap(), list);
-    assert!(resume(&paths[..2]).is_err());
+    assert!(resume(&paths[..2]).unwrap_err().to_string().contains("exposure list or original lights changed"));
     assert_eq!(pipeline::select_subs(&list, "Light_*.fit").unwrap().0, chosen);
     assert!(exposures::read(&list, Some(&night)).is_err());
 

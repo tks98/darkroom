@@ -30,7 +30,8 @@ impl Entry {
     ) -> Result<Self> {
         let id = glib::uuid_string_random().to_string();
         let work = pictures.join("Darkroom").join(format!("Session-{id}"));
-        let request = json!({"recovery_id":id,"subs":source,"digest":scan["digest"],"group":scan["group"],
+        let excluded = scan["excluded"].as_array().cloned().unwrap_or_default();
+        let request = json!({"recovery_id":id,"subs":source,"digest":scan["digest"],"group":scan["group"],"excluded":excluded,
             "parent":scan["parent"],"skip_dark":skip_dark,"look":scan["look"],"image_mode":scan["imageMode"],"mode":scan["mode"].as_str().unwrap_or("recommended"),"separate":false,"work":work});
         let label = if scan["imageFormat"].is_string() {
             scan["target"].as_str().unwrap_or("Photograph").to_owned()
@@ -39,6 +40,10 @@ impl Entry {
                 "{} · {} frames",
                 scan["target"].as_str().unwrap_or("Photograph"),
                 scan["count"]
+                    .as_u64()
+                    .unwrap_or_default()
+                    .saturating_sub(excluded.len() as u64)
+                    + scan["priorCount"].as_u64().unwrap_or_default()
             )
         };
         let file = index.join(format!("{id}.json"));
@@ -228,7 +233,7 @@ mod tests {
         let source = dir.join("Light");
         let e = Entry::new(
             source.clone(),
-            &json!({"target":"M 42","count":12,"digest":"fixed","look":"nebula","parent":dir.join("earlier"),"mode":"detail"}),
+            &json!({"target":"M 42","count":12,"digest":"fixed","look":"nebula","parent":dir.join("earlier"),"priorCount":7,"excluded":[0,4],"mode":"detail"}),
             true,
             &dir,
             &index,
@@ -250,6 +255,8 @@ mod tests {
             .contains("exposure drive"));
         fs::create_dir(&source).unwrap();
         let r = restored.resume_request().unwrap();
+        assert_eq!(restored.label, "M 42 · 17 frames");
+        assert_eq!(r["excluded"], json!([0, 4]));
         assert_eq!(r["resume"], true);
         assert_eq!(r["skip_dark"], true);
         assert_eq!(r["recovery_id"], e.request["recovery_id"]);

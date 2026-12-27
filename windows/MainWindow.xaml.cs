@@ -15,6 +15,8 @@ public sealed partial class MainWindow : Window
     private bool closed;
     private string? source, project, parent;
     private JsonElement scan;
+    private int[] excluded = [];
+    private string? priorProject;
     private Project? pending;
     private string[] missing = [];
     private readonly List<string> groupIds = [];
@@ -103,7 +105,7 @@ public sealed partial class MainWindow : Window
         if (active != null || closed) return;
         using var cts = active = new();
         Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
-            Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = false;
+            ReviewFrames.IsEnabled = Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = false;
         Cancel.Visibility = cancel ? Visibility.Visible : Visibility.Collapsed;
         Progress.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = true;
@@ -126,7 +128,7 @@ public sealed partial class MainWindow : Window
             active = null;
             Progress.Visibility = Cancel.Visibility = Visibility.Collapsed;
             Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
-                Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = true;
+                ReviewFrames.IsEnabled = Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = true;
             UpdateProcessingAvailability();
         }
     }
@@ -244,12 +246,39 @@ public sealed partial class MainWindow : Window
             timer.Stop();
             Toolbar.Visibility = Body.Visibility = Visibility.Collapsed;
             EditorHost.Visibility = Visibility.Visible;
+            // Window close and Alt+F4 must protect drafts just like the editor button.
+            void OnClosing(Microsoft.UI.Windowing.AppWindow sender, Microsoft.UI.Windowing.AppWindowClosingEventArgs args)
+            {
+                if (editor.CanClose) return;
+                args.Cancel = true;
+                editor.RequestClose(() => Close());
+            }
+            var window = AppWindow;
+            window.Closing += OnClosing;
             try { await editor.Show(EditorHost); }
             finally {
+                window.Closing -= OnClosing;
                 EditorHost.Visibility = Visibility.Collapsed;
                 Toolbar.Visibility = Body.Visibility = Visibility.Visible;
             }
         }, false);
+
+    private async void PreviousProject(object sender, RoutedEventArgs e) =>
+        await Job("Opening previous project", async ct => {
+            if (priorProject is not string path) return;
+            var saved = await Task.Run(() => Project.Find(path), ct);
+            await OpenItem(saved ?? new Project(path, Path.GetFileName(path)), ct);
+        });
+
+    private async void ReviewSelection(object sender, RoutedEventArgs e) =>
+        await Job("Preparing frame previews", async ct => {
+            var review = await Engine.Run(["--session"], new { subs = source, parent, scan_detail = "review",
+                digest = scan.GetProperty("digest").GetString(), group = scan.GetProperty("group").GetString() }, Report, ct);
+            var choice = await FrameReview.Show(Body.XamlRoot, review.GetProperty("cards"), excluded);
+            if (choice == null) return;
+            excluded = choice;
+            ReviewFrames.Content = $"Review frames · {excluded.Length} excluded";
+        });
 
     private async void AddNight(object sender, RoutedEventArgs e) =>
         await Job("Choose additional exposures", async ct =>
@@ -260,6 +289,8 @@ public sealed partial class MainWindow : Window
     private async Task Inspect(string path, string? group, CancellationToken ct, string? previous = null)
     {
         parent = previous;
+        excluded = [];
+        ReviewFrames.Content = "Review frames…";
         pending = null;
         Resume.Visibility = Visibility.Collapsed;
         phase = "Inspecting exposures";
@@ -310,9 +341,9 @@ public sealed partial class MainWindow : Window
             Recipe.Items.Add(mode.GetProperty("label").GetString());
         }
         Recipe.SelectedIndex = selected;
-        Look.Visibility = Visibility.Visible;
+        ReviewFrames.Visibility = Look.Visibility = Visibility.Visible;
         if (scan.TryGetProperty("imageFormat", out var format)) {
-            Look.Visibility = Visibility.Collapsed;
+            ReviewFrames.Visibility = Look.Visibility = Visibility.Collapsed;
             Look.SelectedIndex = 0;
             Details.Text = $"{format} · {scan.GetProperty("width")} × {scan.GetProperty("height")} px";
             Advice.Text = modes.GetArrayLength() > 1 ? "Choose linear for an unstretched stack. Full processing requires model setup." : "Ready for editing.";
@@ -338,7 +369,7 @@ public sealed partial class MainWindow : Window
     }
 
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>
-        await Job("Preparing project", ct => Process(Project.New(source!, scan, Looks[Look.SelectedIndex], parent, SelectedRecipe ?? throw new IOException("Choose a processing mode.")), false, ct));
+        await Job("Preparing project", ct => Process(Project.New(source!, scan, Looks[Look.SelectedIndex], parent, SelectedRecipe ?? throw new IOException("Choose a processing mode."), excluded), false, ct));
 
     private async void ResumeProject(object sender, RoutedEventArgs e)
     {
@@ -351,7 +382,7 @@ public sealed partial class MainWindow : Window
         await Task.Run(() =>
         {
             if (!resume) { item.Save(); return; }
-            if (Project.Find(item.Work) != item || !item.HasCheckpoint)
+            if (!item.Matches(Project.Find(item.Work)) || !item.HasCheckpoint)
                 throw new IOException("This project has changed. Open it again from the library.");
             if (item.ImageMode == null ? !Directory.Exists(item.Source) : !File.Exists(item.Source))
                 throw new IOException("Reconnect the original source and try again. " + item.Source);
@@ -450,6 +481,8 @@ public sealed partial class MainWindow : Window
         await Task.Run(item.Save, ct);
         ct.ThrowIfCancellationRequested();
         Display(item.Work);
+        priorProject = item.Parent;
+        Prior.Visibility = priorProject == null ? Visibility.Collapsed : Visibility.Visible;
         pending = null;
         Resume.Visibility = Visibility.Collapsed;
         Heading.Text = item.Title;

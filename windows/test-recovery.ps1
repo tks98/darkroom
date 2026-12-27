@@ -2,7 +2,8 @@
 # A unique project is retained for inspection. No input or calibration files change.
 param(
     [Parameter(Mandatory)][string]$Subs,
-    [string]$Engine = "$env:LOCALAPPDATA\Darkroom Preview\engine\workspace.exe"
+    [string]$Engine = "$env:LOCALAPPDATA\Darkroom Preview\engine\workspace.exe",
+    [switch]$ExcludeFirst
 )
 $ErrorActionPreference = "Stop"
 $Engine = (Resolve-Path -LiteralPath $Engine).Path
@@ -40,11 +41,28 @@ if (!$data.digest) { throw 'Choose a single compatible group.' }
 if ($data.frames.Count -or $data.previews.Count) { throw 'Summary scan included per-frame data.' }
 $request = @{subs=$Subs;work=$work;group=$data.group;digest=$data.digest;look=$data.look;
              separate=$false;mode='recommended';recovery_id=$id;resume=$false}
+if ($ExcludeFirst) {
+    if ($data.count -lt 3) { throw 'Provide at least three lights for selection recovery.' }
+    $review = Invoke-Session @{subs=$Subs;group=$data.group;digest=$data.digest;scan_detail='review'}
+    $cards = (($review -split [char]10 | Where-Object { $_.StartsWith('@scan ') } | Select-Object -Last 1).Substring(6) | ConvertFrom-Json).cards
+    if ($cards.Count -ne $data.count -or !$cards[0].jpeg) { throw 'Missing exposure previews.' }
+    $request.excluded = @(0)
+}
 Write-Output "Testing in $work"
 $null = Invoke-Session $request
 $hash = (Get-FileHash "$work\final.tif").Hash
 $stack = (Get-Item "$work\stack.fit").LastWriteTimeUtc
 $request.resume = $true
+if ($ExcludeFirst) {
+    $selection = (Get-Content -LiteralPath "$work\.darkroom-import.json" -Raw | ConvertFrom-Json).import
+    if ($selection.files.Count -ne ($data.count - 1) -or $selection.excluded.Count -ne 1) {
+        throw 'Unexpected exposure selection.'
+    }
+    $request.excluded = @(1)
+    $null = Invoke-Session $request -Reject
+    $request.excluded = @(0)
+    Write-Output 'Rejected a changed frame selection with the same exposure count.'
+}
 $request.recovery_id = 'wrong'
 $null = Invoke-Session $request -Reject
 $request.recovery_id = $id

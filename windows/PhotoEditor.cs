@@ -10,7 +10,7 @@ namespace Darkroom;
 
 // The helper owns the recipe, looks, validation, rendering and version store.
 // Native controls only hold the current draft and the last displayed preview.
-internal sealed class PhotoEditor
+internal sealed partial class PhotoEditor
 {
     private readonly Grid view = new();
     private readonly Image picture = new() { Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
@@ -57,7 +57,7 @@ internal sealed class PhotoEditor
         };
         scroll.Content = tools;
         Grid.SetColumn(scroll, 1);
-        view.Children.Add(picture);
+
         view.Children.Add(scroll);
         AutomationProperties.SetName(picture, "Photograph preview");
         AutomationProperties.SetName(name, "Version name");
@@ -68,26 +68,16 @@ internal sealed class PhotoEditor
         tools.Children.Add(nav);
         undo.Click += (_, _) => Preview(-1);
         redo.Click += (_, _) => Preview(1);
-        close.Click += async (_, _) =>
-        {
-            if (HasUnsavedChanges()) {
-                var confirm = new ContentDialog {
-                    XamlRoot = view.XamlRoot, Title = "Discard unsaved edits?",
-                    Content = "Save a version to reopen these edits later. Your original and saved versions will stay unchanged.",
-                    PrimaryButtonText = "Discard edits", CloseButtonText = "Keep editing", DefaultButton = ContentDialogButton.Close
-                };
-                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
-            }
-            done.TrySetResult(true);
-        };
+        close.Click += (_, _) => RequestClose();
         tools.Children.Add(message);
         tools.Children.Add(before);
-        before.Click += (_, _) => Preview();
+        before.Click += (_, _) => { loading = true; mode.SelectedIndex = 0; mask.SelectedIndex = 0; loading = false; Preview(); };
+        BuildCanvas();
         AutomationProperties.SetName(mask, "Photograph or mask");
         foreach (var item in state.GetProperty("views").EnumerateArray()) mask.Items.Add(item.GetString());
         mask.SelectedIndex = 0;
         tools.Children.Add(mask);
-        mask.SelectionChanged += (_, _) => { if (!loading) { before.IsChecked = false; Preview(); } };
+        mask.SelectionChanged += (_, _) => { if (!loading) { loading = true; mode.SelectedIndex = 0; before.IsChecked = false; loading = false; Preview(); } };
         var presets = state.GetProperty("presets");
         if (presets.EnumerateObject().Any()) Add("Choose a look…", () => Choices(presets, false));
         Add("Suggest selective edits", () => Choices(presets, true));
@@ -137,6 +127,27 @@ internal sealed class PhotoEditor
         (target ?? tools).Children.Add(button);
     }
 
+    private bool confirmingClose;
+    internal bool CanClose => done.Task.IsCompleted || (!writing && !confirmingClose && !HasUnsavedChanges());
+
+    internal async void RequestClose(Action? closeWindow = null)
+    {
+        if (writing || confirmingClose) return;
+        confirmingClose = true;
+        try {
+            if (HasUnsavedChanges()) {
+                var confirm = new ContentDialog {
+                    XamlRoot = view.XamlRoot, Title = "Discard unsaved edits?",
+                    Content = "Save a version to reopen these edits later. Your original and saved versions will stay unchanged.",
+                    PrimaryButtonText = "Discard edits", CloseButtonText = "Keep editing", DefaultButton = ContentDialogButton.Close
+                };
+                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+            }
+            if (done.TrySetResult(true)) closeWindow?.Invoke();
+        } catch (Exception ex) { message.Text = ex.Message; }
+        finally { confirmingClose = false; }
+    }
+
     private bool HasUnsavedChanges()
     {
         var draft = Values();
@@ -147,15 +158,24 @@ internal sealed class PhotoEditor
 
     private void Versions(JsonElement result)
     {
+        loading = true;
+        reference.Items.Clear();
+        reference.Items.Add("Original");
         saved.Items.Clear();
         versions = result.GetProperty("versions");
-        foreach (var v in versions.EnumerateArray()) saved.Items.Add(v.GetProperty("name").GetString());
+        foreach (var v in versions.EnumerateArray()) {
+            saved.Items.Add(v.GetProperty("name").GetString());
+            reference.Items.Add(v.GetProperty("name").GetString());
+        }
+        reference.SelectedIndex = 0;
+        loading = false;
         saved.IsEnabled = saved.Items.Count > 0;
     }
 
     private void Set(JsonElement edits, bool reset, bool render = true)
     {
         loading = true;
+        mode.SelectedIndex = 0;
         if (reset) foreach (var (key, value) in defaults) sliders[key].Value = value;
         if (edits.ValueKind == JsonValueKind.Object)
             foreach (var item in edits.EnumerateObject()) sliders[item.Name].Value = item.Value.GetDouble();
@@ -167,7 +187,7 @@ internal sealed class PhotoEditor
 
     private Dictionary<string, double> Values() => sliders.ToDictionary(p => p.Key, p => p.Value.Value);
 
-    private static async Task<BitmapImage> Decode(JsonElement jpeg)
+    internal static async Task<BitmapImage> Decode(JsonElement jpeg)
     {
         using var stream = new InMemoryRandomAccessStream();
         using (var writer = new DataWriter(stream)) {
@@ -209,7 +229,10 @@ internal sealed class PhotoEditor
                 gallery.Children.Add(button);
             }
             message.Text = "Choose a look to preview it.";
-        } catch (Exception ex) { if (!request.IsCancellationRequested) message.Text = ex.Message; }
+        } catch (Exception ex) { if (!request.IsCancellationRequested) {
+            message.Text = ex.Message;
+            if (Mode == "sky" && ex.Message.Contains("catalogue required")) catalogue.Visibility = Visibility.Visible;
+        } }
         finally { if (pending == request) pending = null; scroll.IsEnabled = true; }
     }
 
@@ -221,6 +244,9 @@ internal sealed class PhotoEditor
             scroll.IsEnabled = false;
         }
         valid = false;
+        comparison.Source = null;
+        overlay.Children.Clear();
+        catalogue.Visibility = Visibility.Collapsed;
         gallery.Children.Clear();
         pending?.Cancel();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -229,18 +255,30 @@ internal sealed class PhotoEditor
             message.Text = "Updating preview…";
             await Task.Delay(180, request.Token);
             bool original = before.IsChecked == true;
-            var result = await Engine.Run(["--editor"], new { op = "preview", work, revision, edits = Values(), history, step, before = original, mask = mask.SelectedIndex },
+            object? other = Mode == "compare" && reference.SelectedIndex > 0 ? versions[reference.SelectedIndex-1].GetProperty("edits") : null;
+            bool fetch = download && Mode == "sky"; download = false;
+            var result = await Engine.Run(["--editor"], new { op = "preview", work, revision, edits = Values(), history, step, canvas = Mode, reference = other, download = fetch, before = original, mask = mask.SelectedIndex },
                 _ => { }, request.Token);
             var image = await Decode(result.GetProperty("jpeg"));
+            var bars = await Decode(result.GetProperty("histogram"));
+            var otherImage = result.TryGetProperty("comparison",out var alt) ? await Decode(alt) : null;
             if (request.IsCancellationRequested) return;
             if (step != 0) Set(result.GetProperty("edits"), true, false);
             history = result.GetProperty("history");
             undo.IsEnabled = result.GetProperty("canUndo").GetBoolean();
             redo.IsEnabled = result.GetProperty("canRedo").GetBoolean();
             picture.Source = image;
+            histogram.Source = bars;
+            comparison.Source = otherImage;
+            result.TryGetProperty("sky", out sky);
+            aspect = result.GetProperty("width").GetDouble()/result.GetProperty("height").GetDouble();
             valid = true;
+            Draw();
             message.Text = (original ? "Original" : mask.SelectedIndex == 0 ? "Edited" : "Mask preview") + $" · {result.GetProperty("width")} × {result.GetProperty("height")} px";
-        } catch (Exception ex) { if (!request.IsCancellationRequested) message.Text = ex.Message; }
+        } catch (Exception ex) { if (!request.IsCancellationRequested) {
+            message.Text = ex.Message;
+            if (Mode == "sky" && ex.Message.Contains("catalogue required")) catalogue.Visibility = Visibility.Visible;
+        } }
         finally { if (pending == request) pending = null; if (step != 0) scroll.IsEnabled = true; }
     }
 
@@ -249,7 +287,7 @@ internal sealed class PhotoEditor
         if (writing) return;
         if (pending != null) { message.Text = "Wait for the preview before saving."; return; }
         if (!valid) { message.Text = "Resolve the preview error before saving."; return; }
-        if (before.IsChecked == true || mask.SelectedIndex != 0) {
+        if (before.IsChecked == true || mask.SelectedIndex != 0 || Mode != "") {
             message.Text = "Return to the edited photograph before saving.";
             return;
         }
@@ -277,6 +315,7 @@ internal sealed class PhotoEditor
     internal async Task Show(Grid host)
     {
         host.Children.Add(view);
+        Preview();
         try { await done.Task.WaitAsync(token); }
         finally { pending?.Cancel(); host.Children.Remove(view); }
     }

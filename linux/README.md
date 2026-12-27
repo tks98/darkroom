@@ -6,9 +6,9 @@ Linux Beta 1 targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, l
 
 ## Beta 2 source candidate
 
-The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, processing choices, additional nights, visual looks, comparison, cropping, masks, curves, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
+The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, frame review, processing choices, additional nights, visual looks, split comparison, interactive cropping, an RGB histogram, masks, curves, sky identification, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
 
-The published download above is Beta 1. [Build 16](../docs/releases/desktop-beta.2.md) is the Beta 2 candidate. Build the Beta 2 client and workspace helper together. If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
+The published download above is Beta 1. [Build 18](../docs/releases/desktop-beta.2.md) is the Beta 2 editor candidate. Build the Beta 2 client and workspace helper together. If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
 
 **Saved** in the project library means a processing run completed. Darkroom checks both output files when you open the project and again before export. See [final-file checks](../docs/pipeline.md#final-file-checks).
 

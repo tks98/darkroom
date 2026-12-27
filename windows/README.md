@@ -4,9 +4,9 @@ This first Windows desktop build uses WinUI 3 and the same Rust workspace helper
 
 ## Beta 2 source candidate
 
-The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, processing choices, additional nights, visual looks, comparison, cropping, masks, curves, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
+The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, frame review, processing choices, additional nights, visual looks, split comparison, interactive cropping, an RGB histogram, masks, curves, sky identification, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
 
-Build 13 is the [Beta 2 candidate](../docs/releases/desktop-beta.2.md). The packaging script on this branch defaults to Build 16 for [performance testing](../docs/performance.md#desktop-behavior). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
+The [Beta 2 editor candidate](../docs/releases/desktop-beta.2.md) is Build 19 (MSI 0.1.19). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
 
 **Upgrading from Beta 1.** Close Darkroom and install the newer MSI under the same Windows account. Keep the projects and [library records](#continue-an-interrupted-session). You can open and export a finished photo while the originals are disconnected. Before resuming an interrupted project, reconnect the originals at the same drive letter and path. The stacking algorithm changed, so the first resume can rebuild the stack and take as long as a new run.
 
@@ -45,6 +45,7 @@ dotnet tool install wix --version 4.0.6 --tool-path target\wix-tools
 The output lives under `target\windows-preview`. Use a new MSI version for each upgrade. The app carries .NET, the Windows App SDK, DirectML and the Rust workspace helper. The icon uses the same vector artwork as the Mac, rendered by [icon.swift](../macos/release/icon.swift). Models download separately. The build verifies the engine runtime and checks the collected notices against [reviewed hashes](notices.sha256). Review dependency changes before updating them. Keep the source tag in SOURCE.txt aligned with the release.
 
 Run `windows\test-recovery.ps1 -Subs $folder` with a small compatible light folder after installing the preview and its models. It creates a separate temporary project, checks rejection of a wrong recovery identifier and concurrent access, then regenerates a missing TIFF and compares the bytes and stack modification time.
+Add `-ExcludeFirst` with at least three compatible lights to check review thumbnails, one exclusion and rejection of a different selection with the same frame count.
 
 To check the footer, open one Darkroom window on the Windows desktop and wait for setup to finish. Start `.\windows\test-status.ps1` in PowerShell and leave it running. Process a photograph with denoising enabled. Wait for the script to report a pass before exporting. It reads the live footer through Windows UI Automation and checks that the original hardware summary returns after denoising. To test recovery, start the script just before resuming an interrupted job that still needs denoising.
 

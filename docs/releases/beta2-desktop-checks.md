@@ -170,3 +170,44 @@ We used an offline Ubuntu 24.04 x64 VM with the processing models and colour dat
 Installing Build 16 over Build 15 preserved the SHA-256 hashes of both library entries, import records and stacks plus the finished JPEG and TIFF. The library directory retained mode 0700 and the records retained mode 0600. The finished project opened offline and both exports matched the project files byte for byte. Resume asked for the original drive and left the finished photo accessible. After reconnection, the sidebar showed recovery controls and the interrupted project rebuilt its stack with algorithm 7. The finished project kept algorithm 5.
 
 Both projects finished with byte-identical JPEG and TIFF files on this CPU fixture. Uninstall preserved all 12 checked project, export and library files and all nine original hashes.
+
+## Shared editor candidates
+
+These offline x64 VM checks use a copy of a solved 1,499 × 3,481 Orion project, nine 30-second S30 Pro broadband lights and a private model and catalogue cache. Stars were kept. The editor and raw processing tests use separate copies. Neither guest measures hardware acceleration.
+
+### Ubuntu 24.04 amd64, Build 18
+
+Installed the DEB and verified the package files. In GTK, dragged a crop corner to produce a 1,359 × 3,080 view, moved the comparison divider, displayed Orion sky labels and saved a version. Selected eight of nine frames in **Review frames**. The import manifest excluded the correct file. All eight selected frames stacked on the CPU.
+
+The smaller offline Gaia cache lacked coverage for this selection. After supplying the full local catalogue cache, a library resume kept the stack and background files byte-for-byte with unchanged modification times. Colour calibration matched 151 stars in the plate solve. Cancelled during CPU denoising. This test did not run the new stack to completion.
+
+Fixed a library caption that counted excluded frames. Rebuilt and reinstalled the package, repeated the selection and checked the new record showed eight frames. The installed helper read the existing named version, generated nine review cards, rendered a comparison and histogram, undid the edit and exported both formats. Verified the nine originals and five project files against their input hashes. Removed the package. The separate Linux suite passed ten tests, including retained frame counts when adding another night.
+
+### Windows x64, physical hardware
+
+Ran the packaged workspace helper on the build PC using [the recovery test](../../windows/test-recovery.ps1) with `-ExcludeFirst`. The first build correctly rejected a changed selection but gave an unhelpful missing-file error. A different frame list produces a different manifest filename. Build 18 identifies a changed exposure list or missing originals and asks the user to reconnect or import again.
+
+With the corrected helper the nine review cards were available and eight exposures stacked at 1,671 × 3,823. The log recorded Vulkan on a GeForce RTX 3080 Ti (0.9 seconds for stacking) and DirectML for denoising (4.3 seconds after loading). These are individual stage observations on a small fixture. The recovery test rejected a different exclusion of the same size, a wrong recovery ID and concurrent access. Regenerating a missing final TIFF preserved the stack modification time and reproduced the TIFF bytes. A truncated TIFF with a valid JPEG failed validation.
+
+### Windows 11 x64, standard account
+
+Restored the clean offline evaluation VM, verified the Microsoft runtime installer and installed the runtime with administrator credentials. The per-user MSI ran under a standard account. In Build 17, opened the finished Orion project, displayed its RGB histogram, crop outline, split comparison and sky labels, applied a visual look and saved a named version. The version survived an upgrade to Build 18. The installed helper rendered the sky and comparison views, returned all nine thumbnails and exported both formats. The originals and project files passed all 14 checksum checks.
+
+The upgrade exposed two issues. The bottom row of frame review was clipped in a short window. Alt+F4 bypassed the draft confirmation during cropping. Build 19 adjusts the preview height, lets the review panel scroll and shares the discard prompt between the editor and window close actions.
+
+After upgrading to Build 19, verified both selection actions were visible at the default size on a 1,280 × 800 desktop. Excluding the second frame showed eight retained. Dragged a crop, used Alt+F4 and kept editing. The comparison showed the retained 1,238 × 2,866 crop against the version from Build 17. Confirming discard on the next close exited the app. The helper reproduced both Build 18 exports and reported the saved version. MSI removal succeeded. The test wrapper then looked for an unrelated processing project that was absent. A separate post-removal check found the version record and verified all 14 original file hashes.
+
+### Export comparison
+
+Using the same copied project, set the editor recipe to `{"sat":1.75,"levelBlack":0.025}` and exported JPEG and TIFF with the installed helpers. The Linux and Windows hashes differed. We reproduced each VM's hashes separately on the physical PC using the packaged Windows helper and the unpacked Ubuntu package under WSL. We decoded the full files and compared absolute differences across 15,654,057 RGB channel samples per format.
+
+| Format | Samples that differed | Maximum absolute difference |
+| --- | ---: | ---: |
+| 16-bit TIFF | 258 | 2 out of 65,535 |
+| JPEG decoded to 8-bit RGB | 127 | 3 out of 255 |
+
+These observations cover one project and one edit. They do not establish platform-wide numerical tolerances. Byte-for-byte recovery on the same backend remains a separate check.
+
+### Before publishing
+
+Repeat the published Beta 1 upgrade path with these exact installers. Exercise additional nights, disconnected media, accessibility and full processing on each installed build. The tests above cover a clean Windows installation followed by candidate upgrades and a fresh Ubuntu installation followed by a rebuild. They do not replace a new full release qualification.

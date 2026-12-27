@@ -1,6 +1,7 @@
 //! Darkroom for Linux. Processing stays in the workspace executable.
 mod editor;
 mod library;
+mod review;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
@@ -28,7 +29,8 @@ enum Step {
     Groups(PathBuf, Vec<Value>),
     DarkIssue(PathBuf, String, Option<PathBuf>, Option<String>),
     Review(PathBuf, Value, bool),
-    Photo(PathBuf, gtk::gdk::Texture, bool),
+    Photo(PathBuf, gtk::gdk::Texture, bool, Option<PathBuf>),
+    Frames(Vec<Value>),
     Library(Vec<(std::time::SystemTime, library::Entry)>),
     InvalidPhoto(String),
     Saved(PathBuf),
@@ -244,7 +246,12 @@ fn photo(work: PathBuf, tx: &Sender<Event>) -> Result<Step> {
     // GDK textures are immutable. Decode on the worker, then hand GTK a ready paintable.
     let texture = gtk::gdk::Texture::from_filename(work.join("final.jpg"))
         .map_err(|e| format!("Could not display the finished photograph. {e}"))?;
-    Ok(Step::Photo(work, texture, can_add))
+    let previous = library::list(&library::root())
+        .unwrap_or_default()
+        .into_iter()
+        .find(|(_, e)| e.work == work)
+        .and_then(|(_, e)| e.request["parent"].as_str().map(PathBuf::from));
+    Ok(Step::Photo(work, texture, can_add, previous))
 }
 
 fn export(from: &Path, to: PathBuf, tx: &Sender<Event>) -> Result<Step> {
@@ -343,6 +350,9 @@ struct Window {
     new: gtk::Button,
     edit: gtk::Button,
     add: gtk::Button,
+    prior: gtk::Button,
+    frames: gtk::Button,
+    excluded: RefCell<std::collections::BTreeSet<usize>>,
     recipe: gtk::DropDown,
     look: gtk::DropDown,
 }
@@ -459,6 +469,11 @@ impl Window {
     }
 
     fn display(self: &Rc<Self>, step: Step) {
+        if let Step::Frames(cards) = step {
+            self.status.set_label("");
+            review::show(self, cards);
+            return;
+        }
         if let Step::Groups(source, groups) = step {
             self.status.set_label("");
             self.groups(source, groups);
@@ -482,6 +497,10 @@ impl Window {
         self.folder.set_visible(finished);
         self.edit.set_visible(finished);
         self.add.set_visible(false);
+        self.prior.set_visible(false);
+        self.frames.set_visible(false);
+        self.frames.set_label("Review frames…");
+        self.excluded.borrow_mut().clear();
         self.recipe.set_visible(false);
         self.look.set_visible(false);
         self.empty.set_child(None::<&gtk::Widget>);
@@ -546,6 +565,7 @@ impl Window {
                 self.primary.set_label("Process photograph");
             }
             Step::Review(_, scan, skip_dark) => {
+                self.frames.set_visible(true);
                 self.look.set_selected(match scan["look"].as_str() {
                     Some("nebula") => 1,
                     Some("cluster") => 2,
@@ -600,13 +620,16 @@ impl Window {
                 self.primary.set_visible(false);
                 self.new.set_visible(true);
             }
-            Step::Photo(_, texture, can_add) => {
+            Step::Photo(_, texture, can_add, previous) => {
+                self.prior.set_visible(previous.is_some());
                 self.add.set_visible(*can_add);
                 self.title.set_label("Finished photograph");
                 self.details.set_label("Your project is saved. Choose JPEG for sharing or 16-bit TIFF for further editing.");
                 self.picture.set_paintable(Some(texture));
             }
-            Step::Saved(_) | Step::Library(_) | Step::Groups(..) => unreachable!(),
+            Step::Frames(_) | Step::Saved(_) | Step::Library(_) | Step::Groups(..) => {
+                unreachable!()
+            }
         }
         if let Step::Review(_, scan, _) = &step {
             let choices = gtk::StringList::new(&[]);
@@ -697,6 +720,7 @@ impl Window {
                 if scan["imageFormat"].is_string() {
                     selection["imageMode"] = choice.clone();
                 } else {
+                    selection["excluded"] = json!(*self.excluded.borrow());
                     selection["mode"] = choice.clone();
                     selection["look"] = json!(match self.look.selected() {
                         1 => "nebula",
@@ -969,11 +993,16 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         actions.append(item);
     }
     let edit = gtk::Button::with_label("Edit and compare");
+    let prior = gtk::Button::with_label("Open previous project");
+    let frames = gtk::Button::with_label("Review frames…");
+    prior.set_visible(false);
+    frames.set_visible(false);
     let add = gtk::Button::with_label("Add another night");
     edit.set_visible(false);
     add.set_visible(false);
     for b in [
-        &primary, &jpeg, &tiff, &edit, &add, &folder, &new, &single, &library, &open,
+        &frames, &primary, &jpeg, &tiff, &edit, &add, &prior, &folder, &new, &single, &library,
+        &open,
     ] {
         actions.append(b);
     }
@@ -1007,6 +1036,9 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         new: new.clone(),
         edit,
         add,
+        prior,
+        frames,
+        excluded: RefCell::default(),
         recipe,
         look,
     });
@@ -1040,6 +1072,29 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         (&ui.edit, |ui| {
             if let Step::Photo(work, ..) = &*ui.mode.borrow() {
                 editor::open(ui, work.clone());
+            }
+        }),
+        (&ui.frames, |ui| {
+            let request = match &*ui.mode.borrow() {
+                Step::Review(path, scan, skip) => {
+                    json!({"subs":path,"parent":scan["parent"],"group":scan["group"],"digest":scan["digest"],"skip_dark":skip,"scan_detail":"review"})
+                }
+                _ => return,
+            };
+            ui.run("Preparing frame previews", move |tx| {
+                let data = helper(&["--session"], Some(request), tx)?;
+                Ok(Step::Frames(
+                    data["cards"]
+                        .as_array()
+                        .ok_or("Missing exposure review")?
+                        .clone(),
+                ))
+            });
+        }),
+        (&ui.prior, |ui| {
+            if let Step::Photo(_, _, _, Some(previous)) = &*ui.mode.borrow() {
+                let path = previous.clone();
+                ui.run("Checking previous project", move |tx| photo(path, tx));
             }
         }),
         (&ui.add, |ui| {

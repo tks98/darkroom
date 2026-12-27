@@ -96,7 +96,9 @@ pub(super) fn prepare(
     .map_err(|_| changed())?;
     let path = dir.join(filename(&bytes));
     if resume {
-        if read(&path, Some(work))? != files {
+        // A different selection produces a different filename. Explain why the
+        // checkpoint cannot be reused instead of reporting an OS file error.
+        if !path.try_exists()? || read(&path, Some(work))? != files {
             return Err(changed());
         }
     } else {

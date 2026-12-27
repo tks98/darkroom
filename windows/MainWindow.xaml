@@ -34,6 +34,7 @@
        <x:String>Galaxy</x:String><x:String>Nebula</x:String><x:String>Cluster</x:String>
       </ComboBox>
       <TextBlock x:Name="Advice" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+      <Button x:Name="ReviewFrames" Click="ReviewSelection" Content="Review frames…"/>
       <Button x:Name="ProcessButton" Click="ProcessPhoto" Content="Process photograph" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
      </StackPanel>
      <Button x:Name="Resume" Click="ResumeProject" Content="Resume processing" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"/>
@@ -41,6 +42,7 @@
       <Button Click="Export" Tag="jpg" Content="Export JPEG" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
       <Button Click="Export" Tag="tif" Content="Export 16-bit TIFF"/>
       <Button Click="EditPhoto" Content="Edit and compare"/>
+      <Button x:Name="Prior" Click="PreviousProject" Content="Open previous project" Visibility="Collapsed"/>
       <Button x:Name="Additional" Click="AddNight" Content="Add another night"/>
       <Button Click="Reveal" Content="Show project folder"/>
      </StackPanel>

@@ -1,6 +1,7 @@
 //! Native presentation of the workspace editor contract. Keep one render in
 //! flight and replace queued changes with the most recent draft.
 use super::*;
+mod canvas;
 use std::cell::Cell;
 
 async fn request(data: Value) -> Result<Value> {
@@ -12,6 +13,7 @@ async fn request(data: Value) -> Result<Value> {
 struct Editor {
     window: gtk::Window,
     picture: gtk::Picture,
+    canvas: canvas::Canvas,
     status: gtk::Label,
     tools: gtk::Box,
     before: gtk::ToggleButton,
@@ -73,6 +75,12 @@ impl Editor {
         for item in data["versions"].as_array().into_iter().flatten() {
             names.append(item["name"].as_str().unwrap_or("Version"));
         }
+        let refs = gtk::StringList::new(&["Original"]);
+        for v in data["versions"].as_array().into_iter().flatten() {
+            refs.append(v["name"].as_str().unwrap_or_default());
+        }
+        self.canvas.reference.set_model(Some(&refs));
+        self.canvas.reference.set_selected(0);
         self.saved.set_model(Some(&names));
         self.saved.set_selected(0);
         self.saved.set_sensitive(names.n_items() > 1);
@@ -174,6 +182,7 @@ impl Editor {
                 slider.set_value(x);
             }
         }
+        self.canvas.mode.set_selected(0);
         self.view.set_selected(0);
         self.before.set_active(false);
         self.changing.set(false);
@@ -194,6 +203,7 @@ impl Editor {
         }
         self.gallery.set_visible(false);
         self.valid.set(false);
+        self.canvas.catalogue.set_visible(false);
         if step != 0 {
             self.tools.set_sensitive(false);
         }
@@ -216,6 +226,7 @@ impl Editor {
                 let mut data = ui.data("preview");
                 data["history"] = ui.history.borrow().clone();
                 data["step"] = json!(step);
+                ui.canvas_request(&mut data);
                 let result = request(data).await;
                 if step != 0 {
                     ui.tools.set_sensitive(true);
@@ -235,6 +246,7 @@ impl Editor {
                     if step != 0 {
                         ui.populate(&response["edits"], true);
                     }
+                    ui.canvas.update(&response)?;
                     ui.history.replace(response["history"].clone());
                     ui.undo.set_sensitive(response["canUndo"] == true);
                     ui.redo.set_sensitive(response["canRedo"] == true);
@@ -243,7 +255,11 @@ impl Editor {
                         texture,
                         format!(
                             "{} · {} × {} px",
-                            if ui.before.is_active() {
+                            if ui.canvas.mode.selected() == 3 {
+                                "Sky · D3-Celestial"
+                            } else if ui.canvas.mode.selected() == 2 {
+                                "Choose Edit to finish crop"
+                            } else if ui.before.is_active() {
                                 "Original"
                             } else if ui.view.selected() != 0 {
                                 "Mask preview"
@@ -259,7 +275,12 @@ impl Editor {
                         ui.picture.set_paintable(Some(&texture));
                         ui.status.set_label(&text);
                     }
-                    Err(error) => ui.status.set_label(&error),
+                    Err(error) => {
+                        ui.canvas
+                            .catalogue
+                            .set_visible(error.contains("catalogue required"));
+                        ui.status.set_label(&error);
+                    }
                 }
                 break;
             }
@@ -276,7 +297,8 @@ impl Editor {
                 .set_label("Resolve the preview error before saving.");
             return;
         }
-        if self.before.is_active() || self.view.selected() != 0 {
+        if self.before.is_active() || self.view.selected() != 0 || self.canvas.mode.selected() != 0
+        {
             self.status
                 .set_label("Return to the edited photograph before saving.");
             return;
@@ -391,6 +413,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
     });
     let before = gtk::ToggleButton::with_label("Show original");
     tools.append(&before);
+    let canvas = canvas::Canvas::new(&canvas, &tools);
     let views: Vec<_> = state["views"]
         .as_array()
         .ok_or("Missing views")?
@@ -459,6 +482,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
     let ui = Rc::new(Editor {
         window: window.clone(),
         picture,
+        canvas,
         status,
         tools,
         before,
@@ -481,6 +505,8 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         closed: Cell::new(false),
     });
     ui.set_versions(&state);
+    ui.setup_canvas();
+    ui.preview();
     for (button, step) in [(&ui.undo, -1), (&ui.redo, 1)] {
         let weak = Rc::downgrade(&ui);
         button.connect_clicked(move |_| {
@@ -516,14 +542,23 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
     });
     let weak = Rc::downgrade(&ui);
     ui.view.connect_selected_notify(move |_| {
-        if let Some(ui) = weak.upgrade() {
+        if let Some(ui) = weak.upgrade().filter(|ui| !ui.changing.get()) {
+            ui.changing.set(true);
+            ui.canvas.mode.set_selected(0);
+            ui.changing.set(false);
             ui.before.set_active(false);
             ui.preview();
         }
     });
     let weak = Rc::downgrade(&ui);
     ui.before.connect_toggled(move |_| {
-        if let Some(ui) = weak.upgrade() {
+        if let Some(ui) = weak.upgrade().filter(|ui| !ui.changing.get()) {
+            if ui.before.is_active() {
+                ui.changing.set(true);
+                ui.canvas.mode.set_selected(0);
+                ui.view.set_selected(0);
+                ui.changing.set(false);
+            }
             ui.preview();
         }
     });

@@ -1,5 +1,6 @@
 //! Versioned desktop edit contract. All values are absolute. Clients own only
 //! presentation, draft changes and the native file picker.
+mod canvas;
 use crate::{config, experiment, pipeline, selective};
 use std::{collections::HashMap, path::PathBuf};
 pub const KEYS: &[&str] = &[
@@ -193,6 +194,11 @@ pub struct Request {
     edits: Controls,
     #[serde(default)]
     mask: u8,
+    #[serde(default)]
+    canvas: String,
+    reference: Option<Controls>,
+    #[serde(default)]
+    download: bool,
     #[serde(default)]
     before: bool,
     #[serde(default)]
@@ -406,7 +412,12 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
     ) {
         return Err("Unknown editing operation.".into());
     }
-    if q.op != "preview" && (q.before || q.mask != 0) {
+    if !matches!(q.canvas.as_str(), "" | "crop" | "compare" | "sky") {
+        return Err("Unknown canvas mode.".into());
+    }
+    if q.op != "preview"
+        && (q.before || q.mask != 0 || !q.canvas.is_empty() || q.reference.is_some())
+    {
         return Err("Original and mask views are only available in previews.".into());
     }
     let work = q.work.canonicalize()?;
@@ -444,6 +455,38 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
         let frame = render(&work, &base, &q.edits, 0)?;
         let report = serde_json::to_value(crate::analysis::guide(&frame))?;
         let mut suggestions = vec![];
+        let metric = |key: &str| report[key].as_f64().unwrap_or_default();
+        let value = |key: &str| {
+            q.edits
+                .get(key)
+                .or(base.get(key))
+                .copied()
+                .unwrap_or_default()
+        };
+        if can_refinish && metric("upper") > metric("median") + 0.05 {
+            if (metric("bright") >= 0.002
+                || (metric("bright") >= 0.001 && metric("clipped") >= 0.0001))
+                && value("hdr") < 0.45
+            {
+                suggestions.push(json!({"label":"Soften highlights","edits":{"hdr":(value("hdr")+0.3).min(0.5)}}));
+            }
+            if let Some(scatter) = report["scatter"].as_f64() {
+                if scatter >= 0.004 && value("chroma") < 0.6 {
+                    suggestions.push(json!({"label":"Smooth colour noise","edits":{"chroma":(value("chroma")+if scatter>0.01 {0.55} else {0.35}).min(0.65)}}));
+                }
+                if scatter < 0.01
+                    && metric("median") < 0.14
+                    && metric("upper") < 0.7
+                    && metric("clipped") < 0.0005
+                    && metric("bright") < 0.002
+                    && value("mid") > 0.39
+                {
+                    suggestions.push(
+                        json!({"label":"Lift faint detail","edits":{"mid":value("mid")-0.025}}),
+                    );
+                }
+            }
+        }
         for (key, label) in [
             ("subjectLight", "Reveal faint structure"),
             ("skyColor", "Quiet the sky"),
@@ -483,6 +526,9 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
         return Ok(json!({"thumbnails":thumbnails}));
     }
     let draft = q.edits.clone();
+    if q.canvas == "crop" {
+        q.edits.retain(|k, _| !CROP.contains(&k.as_str()));
+    }
     if q.before {
         q.edits.retain(|k, _| CROP.contains(&k.as_str()));
         q.mask = 0;
@@ -492,9 +538,25 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
         return Err("The project changed while rendering.".into());
     }
     match q.op.as_str() {
-        "preview" => Ok(
-            json!({"edits":draft,"history":q.history,"canUndo":q.history.cursor>0,"canRedo":q.history.cursor+1<q.history.entries.len(),"jpeg":preview(&frame,1440)?,"width":frame.width,"height":frame.height}),
-        ),
+        "preview" => {
+            let (w, h) = (frame.width, frame.height);
+            let mut result = json!({"edits":draft,"history":q.history,"canUndo":q.history.cursor>0,"canRedo":q.history.cursor+1<q.history.entries.len(),"jpeg":preview(&frame,1440)?,"width":w,"height":h,"histogram":canvas::histogram(&frame,&draft)?});
+            drop(frame);
+            if q.canvas == "compare" {
+                result["comparison"] = json!(canvas::compare(
+                    &work,
+                    &base,
+                    &draft,
+                    q.reference,
+                    &controls,
+                    (w, h)
+                )?);
+            }
+            if q.canvas == "sky" {
+                result["sky"] = canvas::sky(&work, &draft, q.download)?;
+            }
+            Ok(result)
+        }
         "save" => {
             let name = q.name.as_deref().unwrap_or("").trim();
             if name.is_empty() || name.chars().count() > 80 || name.chars().any(char::is_control) {
