@@ -2,6 +2,14 @@
 
 These tools are in [Desktop Beta 2](releases/desktop-beta.2.md). For Mac, see [one editing session](../macos/README.md#one-editing-session).
 
+## Beta 3 source builds
+
+The published Beta 2 builds keep the behaviour described below. For the [Beta 3 candidates](releases/beta3-desktop-checks.md), these details have changed.
+
+- Interrupted project with a saved photograph? Choose **View** on Linux or open the pending project on Windows. On Mac choose **View last photograph read-only** in the recovery menu. A verified preview can be from an earlier attempt. Resume still needs the originals. Older standalone imports can lack the finish record needed for this check.
+- Full processing needs setup files. Opening a finished photo, editing an already stretched image and stretch-only import can work without those downloads. Cancel stops the setup batch. Retry uses files that finished verification.
+- In Windows and Linux, choose the export format first. Leave off the extension or use a matching one. The app refuses conflicting extensions and existing files. Project JPEG export strips private metadata without recompressing the scans. Project TIFF preserves the original file, which can contain private information. Use the editor to export the current adjustments.
+
 ## Try it on Windows or Linux
 
 1. Open a finished project, choose a folder of original Seestar exposures or use **Open a single image**. JPEG and PNG go straight to editing after import. For a colour TIFF or three-plane RGB FITS stack, choose **Already stretched** if the photo already looks right. For linear data, choose stretch only or full processing. Full processing requires the models and at least 256 pixels on each side.
@@ -30,7 +38,8 @@ The helper reads one JSON request from standard input for `--editor`. Its result
 - Use `--session` with `scan_detail=review`, the selected group and its digest to fetch the ordered review cards on demand. Send the excluded zero-based indices with processing and recovery requests. Changing the group clears the selection.
 - `canvas` selects the crop, comparison or sky preview. For comparison, send the optional reference recipe. Both sides use the current crop. Request a catalogue download only on explicit action. Native clients draw the divider and sky overlays. They stay out of the exported pixels.
 - `before` and `mask` are preview-only. The helper renders before cropping so the local mask stays anchored to the image. Preview JPEGs have a maximum edge of 1,440 pixels. The five look thumbnails are generated serially on demand. Renders still use full-resolution inputs and can be slow on large mosaics.
-- Version files contain a name and a recipe. The Rust helper rechecks the revision after rendering a save or export. It publishes a new file via a temporary sibling and a hard link, so an existing file wins a name collision. Use a local filesystem with hard-link support and copy the finished export to removable media if necessary.
+- Version files contain a name and a recipe. The Rust helper rechecks the revision after rendering a save or export. Beta 2 publishes by hard link. The Beta 3 helper uses a no-replace move, falling back to a hard link if unsupported. If neither is available, save locally and copy the file to the destination.
+- Beta 3 requires `format` (`jpg` or `tif`) for an editor export. For a project copy use `--export-final` with `work`, `destination` and `format`. Both return the actual `saved` path. Use `--recovery-preview` with the original session request to return verified JPEG bytes without completing the library entry.
 
 For a new control, implement the operation and limits in Rust first. Add its label and section to the editor and check that the default leaves older projects unchanged. Update the native Mac control and the cross-client fixture. For an incompatible protocol change, increment the schema and test the old client's error. Keep the raw inputs, full processing recipe and library out of UI fixtures.
 

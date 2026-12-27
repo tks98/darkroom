@@ -45,7 +45,8 @@ jobs:
           New-Item -Type Directory candidate
           Copy-Item target\windows-preview\*.msi candidate
           Get-ChildItem candidate\*.msi | ForEach-Object {
-            "$((Get-FileHash $_).Hash.ToLower())  $($_.Name)" | Set-Content "$($_.FullName).sha256" -Encoding ascii
+            $line = "$((Get-FileHash $_).Hash.ToLowerInvariant())  $($_.Name)" + [char]10
+            [IO.File]::WriteAllText("$($_.FullName).sha256", $line, [Text.Encoding]::ASCII)
           }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
