@@ -19,6 +19,25 @@ The audit baseline was [Desktop Beta 3](releases/desktop-beta.3.md) at [94e5a4e]
 
 P0 blocks a Beta 4 candidate. These are failures of the editing workflow. We found no evidence in these cases of deleted originals, overwritten saved versions or a stale preview bypassing export checks.
 
+## Phase 1 follow-up on the development branch
+
+The observations and line numbers below describe Beta 3. The following changes are local development work. The processing algorithms and export formats are unchanged.
+
+- **Project switching on Mac.** When the library becomes idle, it retries a pending render only if the same request, project and settings are still current. The [Mac integration suite](../macos/tests/main.swift) holds the library busy past the slider deadline, checks that the recovered TIFF matches a direct render byte for byte, then exercises an unavailable project, another edit, cancellation and a successful switch. Selective edits keep the previous frame during an update in the same view. Apply still requires the new frame.
+- **Rejected drafts on Windows and Linux.** The [Rust editor](../src/editor/mod.rs) restores the current accepted entry on the first Undo after a rejected draft. The clients flag failed previews so a failed render with otherwise valid controls can also be retried. The [history tests](../src/editor/tests.rs) and [desktop smoke test](../tests/desktop_smoke.py) cover recovery. Replaying the 1,920 px case with the release-mode helper gave 768 px after the first Undo, 1,920 after the second and 768 after Redo. The invalid crop never became a history entry.
+- **Preview scheduling.** Windows and Linux disable conflicting commands while work is pending. Only slider changes schedule a 90 ms delay. Other actions request a render immediately. Each editor waits for its previous helper to finish before starting the next render. Closing can cancel Looks and suggestions. Saving and exporting stay separate. The 90 ms delay is a first setting to evaluate on real desktops.
+
+### Checks and remaining work
+
+The Rust suites, helper smoke test and Mac integration suite ran on Apple Silicon. The model-dependent deconvolution parity test was skipped. Two additional checks used temporary harnesses.
+
+| Check | Result | Scope |
+| --- | --- | --- |
+| Ubuntu 24.04 arm64, GTK under Xvfb | 13 Linux unit tests passed. A deliberately slow preview was superseded. Ten rapid reversals produced one replacement request and the final frame in about 140 ms. Closing Looks reaped its helper in about 2 ms. Undo, Redo, reset and reopen passed. | The native editor used recorded Rust responses and a delayed test process. A process lock detected no overlap. Times describe a single scheduling check and exclude real image processing. |
+| Windows editor on the Mac build host | The editor sources compiled against WinUI references. The .NET reader cancelled 10 active and 100 queued requests, with 10 successful replacement previews from the Mac Rust helper. | The process test ran on macOS. It exercised neither Windows process termination nor the installed WinUI interface. |
+
+Before qualifying a candidate, run the interaction sequence below on installed WinUI and GTK with real projects. Visually check Mac mask transitions and comparison during continuous edits. Record time to the last visible frame, concurrent helpers, peak memory and close latency. Keep these measurements separate from the Beta 3 helper timings.
+
 ## Reproduction and acceptance
 
 ### P0.1 · Mac project switch

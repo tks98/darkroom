@@ -3,6 +3,41 @@
 use super::*;
 mod canvas;
 use std::cell::Cell;
+use std::time::{Duration, Instant};
+
+// Only disposable preview/guide helpers can be stopped this way. Never
+// interrupt a version write or export. Cancellation may race child startup.
+#[derive(Default)]
+pub(super) struct RenderJob(Mutex<RenderState>);
+
+#[derive(Default)]
+enum RenderState {
+    #[default]
+    Starting,
+    Running(Job),
+    Cancelled,
+}
+
+impl RenderJob {
+    pub(super) fn attach(&self, job: Job) {
+        let mut state = self.0.lock().unwrap();
+        if matches!(*state, RenderState::Cancelled) {
+            let _ = job.lock().unwrap().kill();
+        } else {
+            *state = RenderState::Running(job);
+        }
+    }
+
+    fn cancel(&self) {
+        let state = std::mem::replace(&mut *self.0.lock().unwrap(), RenderState::Cancelled);
+        if let RenderState::Running(job) = state {
+            // The worker owns the lock only during the final wait after EOF.
+            if let Ok(mut child) = job.try_lock() {
+                let _ = child.kill();
+            }
+        }
+    }
+}
 
 async fn request(data: Value) -> Result<Value> {
     gio::spawn_blocking(move || helper(&["--editor"], Some(data), &mpsc::channel().0))
@@ -24,6 +59,7 @@ struct Editor {
     history: RefCell<Value>,
     undo: gtk::Button,
     redo: gtk::Button,
+    close: gtk::Button,
     valid: Cell<bool>,
     name: gtk::Entry,
     versions: RefCell<Value>,
@@ -32,11 +68,71 @@ struct Editor {
     revision: String,
     generation: Cell<u64>,
     pending: Cell<bool>,
+    deadline: Cell<Instant>,
+    active: RefCell<Option<Arc<RenderJob>>>,
+    failed: Cell<bool>,
+    can_undo: Cell<bool>,
+    can_redo: Cell<bool>,
+    commands: [gtk::Button; 3],
+    save: gtk::Button,
+    exports: gtk::Box,
     changing: Cell<bool>,
     closed: Cell<bool>,
 }
 
 impl Editor {
+    fn can_interact(&self) -> bool {
+        self.valid.get() && !self.pending.get() && !self.writing.get() && !self.closed.get()
+    }
+
+    fn update_commands(&self) {
+        let ready = !self.pending.get() && !self.writing.get();
+        self.close.set_sensitive(!self.writing.get());
+        self.undo
+            .set_sensitive(ready && (self.can_undo.get() || self.failed.get()));
+        self.redo
+            .set_sensitive(ready && self.can_redo.get() && !self.failed.get());
+        self.saved.set_sensitive(
+            ready
+                && self
+                    .versions
+                    .borrow()
+                    .as_array()
+                    .is_some_and(|vs| !vs.is_empty()),
+        );
+        for button in &self.commands {
+            button.set_sensitive(ready);
+        }
+        self.save.set_sensitive(self.can_interact());
+        self.exports.set_sensitive(self.can_interact());
+    }
+
+    fn cancel_active(&self) {
+        if let Some(job) = self.active.borrow_mut().take() {
+            job.cancel();
+        }
+    }
+
+    async fn read_preview(&self, data: Value) -> Result<Value> {
+        if self.closed.get() {
+            return Err("Editor closed.".into());
+        }
+        let job = Arc::new(RenderJob::default());
+        self.active.replace(Some(job.clone()));
+        let result = gio::spawn_blocking(move || {
+            run_helper(
+                &["--editor"],
+                Some(data),
+                &mpsc::channel().0,
+                None,
+                Some(&job),
+            )
+        })
+        .await;
+        self.active.take();
+        result.map_err(|_| "Editor worker stopped.".to_owned())?
+    }
+
     fn data(&self, op: &str) -> Value {
         let original = op == "preview" && self.before.is_active();
         let edits: serde_json::Map<_, _> = self
@@ -83,7 +179,7 @@ impl Editor {
         self.canvas.reference.set_selected(0);
         self.saved.set_model(Some(&names));
         self.saved.set_selected(0);
-        self.saved.set_sensitive(names.n_items() > 1);
+        self.update_commands();
         self.changing.set(false);
     }
 
@@ -91,6 +187,8 @@ impl Editor {
         if self.pending.get() {
             return;
         }
+        self.pending.set(true);
+        self.update_commands();
         self.tools.set_sensitive(false);
         self.status.set_label(if guide {
             "Checking the photograph…"
@@ -99,10 +197,14 @@ impl Editor {
         });
         let ui = self.clone();
         glib::spawn_future_local(async move {
-            let result = request(ui.data(if guide { "guide" } else { "looks" })).await;
+            let result = ui
+                .read_preview(ui.data(if guide { "guide" } else { "looks" }))
+                .await;
             if ui.closed.get() {
                 return;
             }
+            ui.pending.set(false);
+            ui.update_commands();
             ui.tools.set_sensitive(true);
             let response = match result {
                 Ok(v) => v,
@@ -189,18 +291,19 @@ impl Editor {
     }
 
     fn preview(self: &Rc<Self>) {
-        self.render(0);
+        self.render(0, false);
     }
-    fn render(self: &Rc<Self>, step: i8) {
+    fn render(self: &Rc<Self>, step: i8, slider: bool) {
+        if self.changing.get() || self.closed.get() || !self.tools.is_sensitive() {
+            return;
+        }
         if step != 0 && self.pending.get() {
             return;
         }
         if step != 0 {
             self.populate(&Value::Null, false);
         }
-        if self.changing.get() || self.closed.get() {
-            return;
-        }
+
         self.gallery.set_visible(false);
         self.valid.set(false);
         self.canvas.catalogue.set_visible(false);
@@ -208,15 +311,26 @@ impl Editor {
             self.tools.set_sensitive(false);
         }
         self.generation.set(self.generation.get() + 1);
+        let delay = if slider {
+            Duration::from_millis(90)
+        } else {
+            Duration::ZERO
+        };
+        self.deadline.set(Instant::now() + delay);
+        self.cancel_active();
         if self.pending.replace(true) {
             return;
         }
+        self.update_commands();
         self.status.set_label("Updating preview…");
         let ui = self.clone();
         glib::spawn_future_local(async move {
             loop {
                 let ticket = ui.generation.get();
-                glib::timeout_future(std::time::Duration::from_millis(180)).await;
+                let remaining = ui.deadline.get().saturating_duration_since(Instant::now());
+                if !remaining.is_zero() {
+                    glib::timeout_future(remaining).await;
+                }
                 if ui.closed.get() {
                     return;
                 }
@@ -226,8 +340,9 @@ impl Editor {
                 let mut data = ui.data("preview");
                 data["history"] = ui.history.borrow().clone();
                 data["step"] = json!(step);
+                data["restore"] = json!(step == -1 && ui.failed.get());
                 ui.canvas_request(&mut data);
-                let result = request(data).await;
+                let result = ui.read_preview(data).await;
                 if step != 0 {
                     ui.tools.set_sensitive(true);
                 }
@@ -248,8 +363,9 @@ impl Editor {
                     }
                     ui.canvas.update(&response)?;
                     ui.history.replace(response["history"].clone());
-                    ui.undo.set_sensitive(response["canUndo"] == true);
-                    ui.redo.set_sensitive(response["canRedo"] == true);
+                    ui.can_undo.set(response["canUndo"] == true);
+                    ui.can_redo.set(response["canRedo"] == true);
+                    ui.failed.set(false);
                     ui.valid.set(true);
                     Ok((
                         texture,
@@ -279,15 +395,21 @@ impl Editor {
                         ui.canvas
                             .catalogue
                             .set_visible(error.contains("catalogue required"));
-                        ui.status.set_label(&error);
+                        ui.failed.set(true);
+                        ui.status
+                            .set_label(&format!("{error} Use Undo to retry the last accepted edit."));
                     }
                 }
+                ui.update_commands();
                 break;
             }
         });
     }
 
     fn write(self: &Rc<Self>, export: Option<(PathBuf, &'static str)>) {
+        if self.closed.get() || self.writing.get() {
+            return;
+        }
         if self.pending.get() {
             self.status.set_label("Wait for the preview before saving.");
             return;
@@ -306,13 +428,15 @@ impl Editor {
         let mut q = self.data(if export.is_some() { "export" } else { "save" });
         if let Some((path, format)) = &export {
             let Some(destination) = path.to_str() else {
-                self.status.set_label("Choose a filename with a UTF-8 path.");
+                self.status
+                    .set_label("Choose a filename with a UTF-8 path.");
                 return;
             };
             q["format"] = json!(format);
             q["destination"] = json!(destination);
         }
         self.writing.set(true);
+        self.update_commands();
         q["name"] = json!(self.name.text().as_str());
         self.tools.set_sensitive(false);
         self.status.set_label("Saving edits…");
@@ -320,6 +444,7 @@ impl Editor {
         glib::spawn_future_local(async move {
             let result = request(q).await;
             ui.writing.set(false);
+            ui.update_commands();
             if ui.closed.get() {
                 return;
             }
@@ -331,7 +456,8 @@ impl Editor {
                         if let Some(file) = response["saved"].as_str() {
                             ui.status.set_label(&format!("Saved {file}"));
                         } else {
-                            ui.status.set_label("The processing engine did not confirm the export.");
+                            ui.status
+                                .set_label("The processing engine did not confirm the export.");
                         }
                     } else {
                         ui.set_versions(&response);
@@ -422,6 +548,10 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
             window.close();
         }
     });
+    // Keep Close accessible during a long gallery or history request.
+    let settings = gtk::Box::new(gtk::Orientation::Vertical, 10);
+    tools.append(&settings);
+    let tools = settings;
     let before = gtk::ToggleButton::with_label("Show original");
     tools.append(&before);
     let canvas = canvas::Canvas::new(&canvas, &tools);
@@ -504,6 +634,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         writing: Cell::new(false),
         undo,
         redo,
+        close,
         valid: Cell::new(true),
         history: RefCell::new(json!({"entries":[],"cursor":0})),
         versions: RefCell::new(Value::Null),
@@ -512,6 +643,14 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         revision: state["revision"].as_str().ok_or("Missing revision")?.into(),
         generation: Cell::new(0),
         pending: Cell::new(false),
+        deadline: Cell::new(Instant::now()),
+        active: RefCell::new(None),
+        failed: Cell::new(false),
+        can_undo: Cell::new(false),
+        can_redo: Cell::new(false),
+        commands: [looks.clone(), guide.clone(), reset.clone()],
+        save: save.clone(),
+        exports: exports.clone(),
         changing: Cell::new(false),
         closed: Cell::new(false),
     });
@@ -522,7 +661,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         let weak = Rc::downgrade(&ui);
         button.connect_clicked(move |_| {
             if let Some(ui) = weak.upgrade() {
-                ui.render(step);
+                ui.render(step, false);
             }
         });
     }
@@ -582,9 +721,11 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
     for (_, slider, _) in &ui.controls {
         let weak = Rc::downgrade(&ui);
         slider.connect_value_changed(move |_| {
-            if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = weak.upgrade().filter(|ui| !ui.changing.get()) {
+                ui.changing.set(true);
                 ui.before.set_active(false);
-                ui.preview();
+                ui.changing.set(false);
+                ui.render(0, true);
             }
         });
     }
@@ -641,9 +782,34 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         }
         if let Some(ui) = owner.borrow_mut().take() {
             ui.closed.set(true);
+            ui.cancel_active();
         }
         glib::Propagation::Proceed
     });
     window.present();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn cancelling_before_or_after_attach_stops_the_preview_child() {
+        for cancel_first in [false, true] {
+            let request = RenderJob::default();
+            let job = Arc::new(Mutex::new(Command::new("sleep").arg("5").spawn().unwrap()));
+            if cancel_first {
+                request.cancel();
+            }
+            request.attach(job.clone());
+            if !cancel_first {
+                request.cancel();
+            }
+            request.cancel();
+            let status = job.lock().unwrap().wait().unwrap();
+            assert_eq!(status.signal(), Some(9));
+        }
+    }
 }

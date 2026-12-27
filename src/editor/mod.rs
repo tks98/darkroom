@@ -209,6 +209,8 @@ pub struct Request {
     history: History,
     #[serde(default)]
     step: i8,
+    #[serde(default)]
+    restore: bool,
 }
 
 // A desktop draft travels with preview requests. Only successful renders
@@ -220,7 +222,13 @@ struct History {
 }
 
 impl History {
-    fn move_to(&mut self, step: i8, edits: &mut Controls, controls: &[Slider]) -> Result<()> {
+    fn move_to(
+        &mut self,
+        step: i8,
+        restore: bool,
+        edits: &mut Controls,
+        controls: &[Slider],
+    ) -> Result<()> {
         const LIMIT: usize = 32;
         if self.entries.is_empty() {
             self.entries.push(
@@ -236,7 +244,11 @@ impl History {
         {
             return Err("Invalid edit history.".into());
         }
-        if step != 0 {
+        // A failed preview never advanced the cursor. Undo first discards
+        // the rejected controls, including edits that failed during rendering.
+        if step == -1 && (restore || check(controls, edits).is_err()) {
+            *edits = self.entries[self.cursor].clone();
+        } else if step != 0 {
             self.cursor = self
                 .cursor
                 .checked_add_signed(step as isize)
@@ -468,7 +480,8 @@ fn process(mut q: Request, root: &Path) -> Result<Value> {
         return Err("The project changed. Reopen the editor before continuing.".into());
     }
     if q.op == "preview" {
-        q.history.move_to(q.step, &mut q.edits, &controls)?;
+        q.history
+            .move_to(q.step, q.restore, &mut q.edits, &controls)?;
     }
     check(&controls, &q.edits)?;
     if q.op == "guide" {

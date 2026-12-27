@@ -70,7 +70,7 @@ fn stage_label(stage: &str) -> String {
 }
 
 fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Value> {
-    run_helper(args, input, tx, None)
+    run_helper(args, input, tx, None, None)
 }
 
 fn run_helper(
@@ -78,6 +78,7 @@ fn run_helper(
     input: Option<Value>,
     tx: &Sender<Event>,
     setup: Option<&SetupJob>,
+    render: Option<&editor::RenderJob>,
 ) -> Result<Value> {
     if setup.is_some_and(SetupJob::stopped) {
         return Err("Setup cancelled.".into());
@@ -102,14 +103,17 @@ fn run_helper(
             .last()
     });
     let mut stdin = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let job = Arc::new(Mutex::new(child));
+    if let Some(render) = render {
+        render.attach(job.clone());
+    }
     let send = input.map(|v| stdin.write_all(v.to_string().as_bytes()));
     if let Some(batch) = setup {
         batch.attach(stdin);
     } else {
         drop(stdin);
     }
-    let output = child.stdout.take().unwrap();
-    let job = Arc::new(Mutex::new(child));
     if args == ["--session"] {
         let _ = tx.send(Event::Started(job.clone()));
     }
@@ -171,9 +175,9 @@ fn setup_error(error: String) -> String {
 
 fn setup(tx: &Sender<Event>, batch: &SetupJob, files: Vec<String>) -> Result<Step> {
     for file in files {
-        run_helper(&["--setup", &file], None, tx, Some(batch)).map_err(setup_error)?;
+        run_helper(&["--setup", &file], None, tx, Some(batch), None).map_err(setup_error)?;
     }
-    let state = run_helper(&["--setup", "check"], None, tx, Some(batch))?;
+    let state = run_helper(&["--setup", "check"], None, tx, Some(batch), None)?;
     if state["runtime"] != true {
         return Err("ONNX Runtime is unavailable.".into());
     }

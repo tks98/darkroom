@@ -156,7 +156,7 @@ impl Editor {
         let weak = Rc::downgrade(self);
         let click = gtk::GestureClick::new();
         click.connect_pressed(move |_, _, x, _| {
-            if let Some(ui) = weak.upgrade().filter(|ui| ui.valid.get()) {
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.can_interact()) {
                 let u = (x / ui.canvas.bars.width().max(1) as f64).clamp(0., 1.);
                 ui.control(if u < 0.5 { "levelBlack" } else { "levelWhite" })
                     .set_value((u.min(1. - u) / 0.49).min(1.));
@@ -233,7 +233,7 @@ impl Editor {
         let drag = gtk::GestureDrag::new();
         let weak = Rc::downgrade(self);
         drag.connect_drag_begin(move |_, a, b| {
-            let Some(ui) = weak.upgrade().filter(|ui| ui.valid.get()) else {
+            let Some(ui) = weak.upgrade().filter(|ui| ui.can_interact()) else {
                 return;
             };
             let [x, y, w, h] = ui.canvas.rect();

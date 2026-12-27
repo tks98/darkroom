@@ -608,6 +608,54 @@ func fixtureSession(_ item:Session) throws -> Session {
     try History(entries:[item.values]).save(item.historyFile)
     return try Session(item.id)
 }
+// Hold the library busy past the coalescing deadline, as when opening
+// an unavailable recent project. No extra interaction should be required.
+do {
+    let switching = Library()
+    switching.current = try fixtureSession(session)
+    switching.adjust("sat",to:1.8,in:0...3)
+    wait { !switching.previewing }
+    switching.adjust("sat",to:1.6,in:0...3)
+    switching.busy = true
+    RunLoop.current.run(until:Date().addingTimeInterval(0.30))
+    precondition(switching.pending != nil && !switching.canFrame)
+    switching.busy = false
+    wait { !switching.previewing }
+    precondition(switching.canFrame && switching.current?.rendered?["sat"] == 1.6)
+    let expected = try Engine.render(work,edits:switching.current!.values)
+    precondition(switching.current?.preview == expected)
+    let recovered = root.appendingPathComponent("after-switch.tif")
+    switching.writeExport(to:recovered,jpeg:false,reveal:false)
+    wait { !switching.busy }
+    let exported = try Data(contentsOf:recovered)
+    precondition(exported == expected)
+    switching.adjust("sat",to:1.4,in:0...3)
+    switching.openProjects([root.appendingPathComponent("missing-project")])
+    wait { !switching.busy }
+    precondition(switching.error != nil && switching.current?.id == session.id)
+    switching.adjust("sat",to:1.3,in:0...3)
+    wait { !switching.previewing }
+    precondition(switching.current?.rendered?["sat"] == 1.3 && switching.canFrame)
+    switching.adjust("sat",to:1.2,in:0...3)
+    switching.busy = true
+    switching.busy = false
+    switching.stopPreview()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+    precondition(!switching.previewing && switching.previewHandle == nil)
+
+    let other = root.appendingPathComponent("other-project",isDirectory:true)
+    try FileManager.default.createDirectory(at:other,withIntermediateDirectories:false)
+    for file in ["stretched.tif", "final.tif", "darkroom.toml"] {
+        try FileManager.default.copyItem(at:work.appendingPathComponent(file),to:other.appendingPathComponent(file))
+    }
+    switching.adjust("sat",to:1.1,in:0...3)
+    switching.openProjects([other])
+    wait { !switching.busy && !switching.previewing }
+    RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+    precondition(switching.current?.id == projectID(other) && switching.current?.preview == nil)
+    precondition(switching.canFrame)
+    print("Pending preview recovery, export and project switch checks passed")
+}
 let edits = Library()
 edits.current = try fixtureSession(cropped)
 let frameBefore = cropped.values.filter { noCrop[$0.key] != nil }

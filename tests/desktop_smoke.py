@@ -82,6 +82,13 @@ def standalone(root):
     project = dict(work=str(work))
     assert call("--validate-finals", project)["valid"]
     editor = call("--editor", dict(project, op="open"))
+    preview = dict(project, op="preview", revision=editor["revision"])
+    good = call("--editor", dict(preview, edits=dict(trimLeft=60)))
+    rejected = dict(preview, edits=dict(trimLeft=60, trimRight=50), history=good["history"])
+    call("--editor", rejected, reject="crop must leave")
+    restored = call("--editor", dict(rejected, step=-1, restore=True))
+    assert restored["jpeg"] == good["jpeg"] and restored["history"] == good["history"]
+    assert restored["canUndo"] and not restored["canRedo"]
     for ext in ("jpg", "tif"):
         output = dict(project, format=ext, destination=str(root / "export"))
         saved = call("--editor", dict(output, op="export", revision=editor["revision"], edits={}))

@@ -59,6 +59,46 @@ fn all_looks_and_masks_render_and_comparisons_keep_framing() {
     }
 }
 #[test]
+fn undo_discards_a_rejected_draft_before_moving_the_cursor() {
+    let p = Project::new();
+    let open = p.run(json!({"op":"open"})).unwrap();
+    let request = |edits: Value, step: i8, history: &Value, restore: bool| {
+        p.run(
+            json!({"op":"preview","revision":open["revision"],"edits":edits,
+                     "step":step,"history":history,"restore":restore}),
+        )
+    };
+    let bad = json!({"trimLeft":60,"trimRight":50});
+    let empty = json!({"entries":[],"cursor":0});
+    assert!(request(bad.clone(), 0, &empty, false).is_err());
+    let start = request(bad.clone(), -1, &empty, true).unwrap();
+    assert_eq!(start["width"], 96);
+    assert_eq!(start["canUndo"], false);
+    let good = request(json!({"trimLeft":60}), 0, &start["history"], false).unwrap();
+    assert!(request(bad.clone(), 0, &good["history"], false).is_err());
+    let restored = request(bad, -1, &good["history"], false).unwrap();
+    assert_eq!(restored["width"], 38);
+    assert_eq!(restored["history"], good["history"]);
+    assert_eq!(restored["canRedo"], false);
+    // A failed decode can also leave individually valid sliders on screen.
+    let retry = request(json!({"trimLeft":55}), -1, &good["history"], true).unwrap();
+    assert_eq!(retry["jpeg"], good["jpeg"]);
+    let undo = request(restored["edits"].clone(), -1, &restored["history"], false).unwrap();
+    assert_eq!(undo["width"], 96);
+    let redo = request(undo["edits"].clone(), 1, &undo["history"], false).unwrap();
+    assert_eq!(redo["jpeg"], good["jpeg"]);
+    let refined = request(
+        json!({"trimLeft":60,"trimRight":10}),
+        0,
+        &good["history"],
+        false,
+    )
+    .unwrap();
+    assert_eq!(refined["width"], 28);
+    assert_eq!(refined["history"]["entries"].as_array().unwrap().len(), 3);
+}
+
+#[test]
 fn history_only_tracks_edits_and_forks_after_undo() {
     let p = Project::new();
     let open = p.run(json!({"op":"open"})).unwrap();

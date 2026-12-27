@@ -38,8 +38,14 @@ internal static class Engine
         });
         var errors = proc.StandardError.ReadToEndAsync();
         JsonElement result = default;
-        if (request != null) await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(request));
-        if (!setup) proc.StandardInput.Close();
+        try {
+            if (request != null) await proc.StandardInput.WriteAsync(JsonSerializer.Serialize(request));
+            if (!setup) proc.StandardInput.Close();
+        } catch (IOException) when (token.IsCancellationRequested && !setup) {
+            // A cancellation can break the input pipe before the exit barrier.
+            await proc.WaitForExitAsync();
+            throw new OperationCanceledException(token);
+        }
         while (await proc.StandardOutput.ReadLineAsync() is string line)
         {
             if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line[6..]);
@@ -53,5 +59,28 @@ internal static class Engine
         if (proc.ExitCode != 0)
             throw new IOException(diagnostic.Length > 0 ? diagnostic : "Processing failed. Check your files and free disk space.");
         return result;
+    }
+}
+
+// Only cancellable previews, looks and suggestions use this queue. Snapshot
+// the controls first so process launch and large JSON replies stay off the UI
+// thread. Cancelling requests termination, the slot waits for actual exit.
+internal sealed class EditorReader
+{
+    private readonly SemaphoreSlim slot = new(1, 1);
+
+    internal async Task<JsonElement> Run(object snapshot, CancellationToken token)
+    {
+        await slot.WaitAsync(token).ConfigureAwait(false);
+        try {
+            return await Task.Run(() => Engine.Run(["--editor"], snapshot, _ => { }, token), token)
+                .ConfigureAwait(false);
+        } finally { slot.Release(); }
+    }
+
+    internal async Task Drain()
+    {
+        await slot.WaitAsync().ConfigureAwait(false);
+        slot.Release();
     }
 }

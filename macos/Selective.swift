@@ -27,6 +27,7 @@ struct SelectiveSheet: View {
     @State private var position = CanvasPosition()
     @State private var operation: OperationHandle?
     @State private var image: NSImage?
+    @State private var displayedMask = 0
     @State private var result: PreviewFrame?
     @State private var failure: String?
 
@@ -47,11 +48,11 @@ struct SelectiveSheet: View {
                         }
                         Text("Drag across the image to draw an ellipse.").foregroundStyle(.cyan)
                     } else {
-                    FrameView(image:image ?? base, before:compare && !mask && result != nil ? base : nil,
+                    FrameView(image:image ?? base, before:compare && !mask && image != nil ? base : nil,
                               split:$split,position:$position)
                         .background(.black).clipShape(RoundedRectangle(cornerRadius:8))
                     HStack {
-                        Toggle("Before / After",isOn:$compare).disabled(mask || result == nil)
+                        Toggle("Before / After",isOn:$compare).disabled(mask || image == nil)
                             .keyboardShortcut("b",modifiers:[])
                         Spacer()
                         Button("Fit") { position = CanvasPosition() }
@@ -162,10 +163,12 @@ struct SelectiveSheet: View {
         operation = nil
         result = nil
         failure = nil
-        image = nil
-        guard mask || proposal != item.values else { return }
-        let showingMask = mask
-        let settings = mask ? proposal.merging(["showMask":curves ? 4 : Double(region.rawValue)]) { _,v in v } : proposal
+        // Keep comparison steady while the next edit renders. Only a new
+        // result may be applied, and a mask must never stand in for a photo.
+        let nextMask = mask ? (curves ? 4 : region.rawValue) : 0
+        if displayedMask != nextMask { image = nil }
+        guard mask || proposal != item.values else { image = nil; return }
+        let settings = mask ? proposal.merging(["showMask":Double(nextMask)]) { _,v in v } : proposal
         let handle = OperationHandle(), work = item.id
         operation = handle
         library.previewQueue.asyncAfter(deadline:.now()+0.16) {
@@ -179,11 +182,13 @@ struct SelectiveSheet: View {
                 guard !handle.cancelled else { return }
                 operation = nil
                 guard let frame = try? response.get(), frame.image.size == base.size else {
+                    image = nil
                     failure = "Preview failed. Check project files and free space."
                     return
                 }
                 image = frame.image
-                if !showingMask { result = frame }
+                displayedMask = nextMask
+                if nextMask == 0 { result = frame }
             }
         }
     }
