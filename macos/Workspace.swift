@@ -72,33 +72,51 @@ struct ComparisonDivider: View {
     }
 }
 
+// A new frame needs one downsample. Resizing the graph or dragging curve
+// handles only redraws the cached bins. Keep AppKit access on the main actor.
 struct Histogram: View, Equatable {
     static func == (lhs: Histogram, rhs: Histogram) -> Bool { lhs.image === rhs.image }
     let image: NSImage
+    @State private var sample: (id: ObjectIdentifier, bins: [[Int]])?
+
+    nonisolated static func bins(_ cg: CGImage) -> [[Int]] {
+        var pixels = [UInt8](repeating: 0, count: 256*256*4)
+        pixels.withUnsafeMutableBytes { bytes in
+            let ctx = CGContext(data: bytes.baseAddress, width: 256, height: 256, bitsPerComponent: 8,
+                bytesPerRow: 1024, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            ctx?.draw(cg, in: CGRect(x: 0,y: 0,width: 256,height: 256))
+        }
+        return (0..<3).map { channel in
+            var bins = [Int](repeating: 0, count: 128)
+            for i in stride(from: channel, to: pixels.count, by: 4) { bins[Int(pixels[i])/2] += 1 }
+            return bins
+        }
+    }
+
     var body: some View {
+        let id = ObjectIdentifier(image)
+        let channels = sample?.id == id ? sample?.bins : nil
         Canvas { context, size in
-            guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
-            var pixels = [UInt8](repeating: 0, count: 256*256*4)
-            pixels.withUnsafeMutableBytes { bytes in
-                let ctx = CGContext(data: bytes.baseAddress, width: 256, height: 256, bitsPerComponent: 8,
-                    bytesPerRow: 1024, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-                ctx?.draw(cg, in: CGRect(x: 0,y: 0,width: 256,height: 256))
-            }
+            guard let channels else { return }
             context.blendMode = .plusLighter
             for (channel, color) in [Color.red, .green, .blue].enumerated() {
-                var bins = [Double](repeating: 0, count: 128)
-                for i in stride(from: channel, to: pixels.count, by: 4) { bins[Int(pixels[i])/2] += 1 }
-                let peak = log(1 + (bins.max() ?? 1))
+                let bins = channels[channel]
+                let peak = log(1 + Double(bins.max() ?? 1))
                 var path = Path()
                 path.move(to: CGPoint(x: 0, y: size.height))
                 for i in bins.indices {
-                    path.addLine(to: CGPoint(x: size.width * Double(i)/127, y: size.height * (1 - log(1 + bins[i])/peak)))
+                    path.addLine(to: CGPoint(x: size.width * Double(i)/127, y: size.height * (1 - log(1 + Double(bins[i]))/peak)))
                 }
                 context.stroke(path, with: .color(color.opacity(0.85)), lineWidth: 1)
                 path.addLine(to: CGPoint(x: size.width, y: size.height))
                 context.fill(path, with: .color(color.opacity(0.32)))
             }
         }.background(.black.opacity(0.32)).clipShape(RoundedRectangle(cornerRadius: 6))
+        .task(id:id) {
+            guard !Task.isCancelled, let cg = image.cgImage(forProposedRect:nil,context:nil,hints:nil) else { return }
+            let bins = await Task.detached(priority:.userInitiated) { Self.bins(cg) }.value
+            if !Task.isCancelled { sample = (id,bins) }
+        }
         .accessibilityLabel("Sampled RGB histogram, log scale")
     }
 }
@@ -308,6 +326,8 @@ struct Workspace: View {
                         if library.showingLooks { ResultPanel(library:library, item:item) }
                         else { inspector(item, image) }
                     }
+                } else if let recovery = library.indexRecovery {
+                    IndexRecoveryView(library:library,recovery:recovery)
                 } else if library.job == nil && (!library.projects.recent.isEmpty || library.projects.interrupted?.isEmpty == false) {
                     ProjectBrowser(library:library)
                 } else {
@@ -443,7 +463,7 @@ struct Workspace: View {
                     set:{ next in library.adjust(key,to:invert ? 1-next : next,in:range) }),
                     in: min(range.lowerBound,invert ? 1-value : value)...max(range.upperBound,invert ? 1-value : value),
                     onEditingChanged: { active in
-                        if active { library.dragging = true } else { library.finishGesture() }
+                        if active { library.dragging = true } else { library.endSliderGesture() }
                     }).accessibilityLabel(name)
             }
         }

@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 typealias Settings = [String: Double]
 
@@ -83,6 +84,7 @@ struct Engine {
 
 struct Info: Decodable {
     let values: Settings
+    let presets: [String:Settings]
     let target, camera, look, subs: String?
     let count, exposure: Double?
     var nativeProject: Bool?
@@ -126,6 +128,29 @@ func pixelImage(_ data: Data) -> NSImage? {
     return image
 }
 
+// Only for the Rust helper's single-image, upright preview TIFFs. Decode on
+// the render queue before publishing an immutable image to the canvas. Keep
+// large mosaics lazy, and always export the unmodified 16-bit source bytes.
+struct PreviewFrame {
+    let pixels: Data
+    let image: NSImage
+
+    init(_ pixels: Data) throws {
+        self.pixels = pixels
+        // write_tiff_u16_rgb produces uncompressed RGB16 (six bytes/pixel).
+        // Reading the properties on this source first can defer decoding to
+        // the first draw even when ShouldCacheImmediately is set.
+        if pixels.count <= 96 * 1024 * 1024,
+           let source = CGImageSourceCreateWithData(pixels as CFData,nil),
+           let cg = CGImageSourceCreateImageAtIndex(source,0,[kCGImageSourceShouldCacheImmediately:true] as CFDictionary) {
+            image = NSImage(cgImage:cg,size:NSSize(width:cg.width,height:cg.height))
+        } else {
+            guard let loaded = pixelImage(pixels) else { throw CocoaError(.fileReadCorruptFile) }
+            image = loaded
+        }
+    }
+}
+
 // Finder, directory enumeration and CLI paths may disagree about a trailing slash.
 func projectID(_ work: URL) -> URL {
     URL(fileURLWithPath:work.resolvingSymlinksInPath().standardizedFileURL.path,isDirectory:true)
@@ -141,7 +166,8 @@ struct Session: Identifiable {
     let historyFile: URL
     var history: History
     var values: Settings
-    var preview: Data?
+    var frame: PreviewFrame?
+    var preview: Data? { frame?.pixels }
     var rendered: Settings?
     var name: String { info.name(for:id) }
     var title: String { info.title(for:id) }
@@ -183,7 +209,9 @@ final class Library: ObservableObject {
     @Published var cropImage: NSImage?
     @Published var job: ImportJob?
     @Published var current: Session?
-    @Published var projects: ProjectIndex
+    @Published var projects = ProjectIndex()
+    @Published var indexRecovery: IndexRecovery?
+    var indexBytes: Data?
     @Published var opening = false
     @Published var unavailable = Set<URL>()
     let projectQueue = DispatchQueue(label:"Darkroom.projects",qos:.utility)
@@ -191,8 +219,7 @@ final class Library: ObservableObject {
 
     init(indexFile: URL? = nil) {
         self.indexFile = indexFile
-        projects = indexFile.flatMap { try? Data(contentsOf:$0) }
-            .flatMap { try? PropertyListDecoder().decode(ProjectIndex.self,from:$0) } ?? ProjectIndex()
+        loadProjects()
     }
     let agentQueue = DispatchQueue(label:"Darkroom.agent",qos:.utility)
     let previewQueue = DispatchQueue(label:"Darkroom.preview", qos:.userInitiated)
@@ -234,11 +261,7 @@ final class Library: ObservableObject {
         }
         before = NSImage(cgImage:region,size:crop.size)
     }
-    @Published var shown: NSImage?
-    func display() {
-        guard let item = current else { return }
-        shown = item.preview.flatMap(pixelImage) ?? item.image
-    }
+    var shown: NSImage? { current?.frame?.image ?? current?.image }
     func open() {
         guard canChooseSource else { return }
         let panel = NSOpenPanel()

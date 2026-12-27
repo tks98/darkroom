@@ -2,6 +2,7 @@ use crate::{config::{self, Val}, darks, fits, inspect, paths, pipeline, starnet}
 use serde::Deserialize;
 #[path = "catalog.rs"]
 mod catalog;
+pub(crate) mod exposures;
 mod single;
 #[path = "living.rs"]
 mod living;
@@ -10,8 +11,32 @@ use std::{collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+// Private helper requests. Every mode still inspects every frame and computes
+// the same flags and selection digest. Only the review payload varies.
+#[derive(Clone, Copy, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum ScanDetail {
+    #[default]
+    Full,
+    Review,
+    Samples,
+    Summary,
+}
+
+impl ScanDetail {
+    fn needs_preview(self, i: usize, count: usize) -> bool {
+        match self {
+            Self::Full | Self::Review => true,
+            Self::Samples => i == 0 || i == count / 2 || i + 1 == count,
+            Self::Summary => false,
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct Request {
+    #[serde(default)]
+    scan_detail: ScanDetail,
     subs: PathBuf,
     image_mode: Option<String>,
     #[serde(default)]
@@ -319,7 +344,7 @@ pub fn execute() -> Result<()> {
         let subset = if resume {
             work.join("Exposures").exists() || !q.excluded.is_empty()
         } else {
-            q.parent.is_some() || !q.excluded.is_empty() || pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen
+            q.parent.is_some() || !q.excluded.is_empty() || pipeline::select_subs(&subs, &meta.sub_glob)?.0 != chosen
         };
         if q.mode.is_some() {
             identity["mode"] = json!(mode);
@@ -332,9 +357,9 @@ pub fn execute() -> Result<()> {
         let legacy = resume && fs::read(work.join(".darkroom-import.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|saved| saved["import"]["files"].is_null());
+        let mut roots = prior.roots;
+        if !roots.contains(&subs) { roots.push(subs.clone()); }
         if !legacy {
-            let mut roots = prior.roots;
-            if !roots.contains(&subs) { roots.push(subs.clone()); }
             let mut excluded = prior.excluded;
             excluded.extend(q.excluded.iter().map(|&i| files[i].clone()));
             identity["files"] = json!(chosen);
@@ -343,10 +368,22 @@ pub fn execute() -> Result<()> {
             identity["ancestors"] = json!(prior.ancestors);
             identity["added"] = json!(additions.len());
         }
-        if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob).0 != chosen {
+        if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob)?.0 != chosen {
             return Err("The source folder changed. Start a new import.".into());
         }
-        let inputs = if subset { catalog::links(&work, &chosen, resume)? } else { subs };
+        let inputs = if subset {
+            #[cfg(windows)]
+            let use_list = !resume || !work.join("Exposures").join("Light_00000000.fit").is_symlink();
+            #[cfg(windows)]
+            let path = if use_list {
+                exposures::prepare(&work, &roots, &chosen, resume)?
+            } else {
+                catalog::links(&work, &chosen, true)?
+            };
+            #[cfg(not(windows))]
+            let path = catalog::links(&work, &chosen, resume)?;
+            path
+        } else { subs };
         if !resume {
             let mut settings = recipe(&look, object, filter, separate);
             if let Some((width,round)) = cuts {
@@ -354,7 +391,7 @@ pub fn execute() -> Result<()> {
                 settings.insert(("stack".into(),"keep_round".into()),Val::Float(round));
             }
             pipeline::run_init_with_recipe(&pipeline::InitArgs {
-                work: work.clone(), subs:inputs, no_dark: dark.is_none(), dark, dark_library: None,
+                work: work.clone(), subs:inputs.clone(), no_dark: dark.is_none(), dark, dark_library: None,
                 bias: None, flats: None, camera: Some(camera), look, name: None, force: false,
             }, settings)?;
         }
@@ -362,26 +399,49 @@ pub fn execute() -> Result<()> {
             checkpoint(&work, &identity, resume)?;
         }
         let resolved = config::resolve(&work, None, &HashMap::new(), true)?;
+        if resume && subset && resolved.get_str("target", "subs").map(Path::new) != Some(inputs.as_path()) {
+            return Err("The project exposure source changed. Start a new import.".into());
+        }
         pipeline::set_progress_observer(|unit, done, total| {
             println!("@progress {unit} {done} {total}");
         });
         pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
             |stage| println!("@stage {stage}"))?;
     } else {
-        let previews: Vec<_> = (0..files.len()).map(|_| std::sync::OnceLock::new()).collect();
-        let report = inspect::inspect_files(&subs, &files, dark.as_deref(), |i,data,w,h| {
-            if !q.agent {let _ = previews[i].set(catalog::thumbnail(data,w,h));}
+        let detail = q.scan_detail;
+        let slots = if detail == ScanDetail::Summary { 0 } else { files.len() };
+        let previews: Vec<_> = (0..slots).map(|_| std::sync::OnceLock::new()).collect();
+        let report = inspect::inspect_binned(&subs, &files, dark.as_deref(), |i, data, w, h| {
+            if !q.agent && detail.needs_preview(i, files.len()) {
+                let _ = previews[i].set(catalog::thumbnail(data, w, h));
+            }
         })?;
         let previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
+        if detail == ScanDetail::Review {
+            if q.digest.as_deref() != Some(&digest) {
+                return Err("The exposure group or calibration changed. Scan the folder again.".into());
+            }
+            // Keep paths out of the review payload. Indices refer to this verified selection.
+            let cards: Vec<_> = report.frames.iter().zip(previews).map(|(f,jpeg)| {
+                let note=if f.flags.is_empty() {"No warnings".to_owned()} else { f.flags.join(", ") };
+                let caption=format!("{}\n{} stars · FWHM {:.2} px · Roundness {:.2}\nBackground {:.4} · {}",
+                    f.date_obs.as_deref().unwrap_or("Time unavailable"), f.stars, f.fwhm, f.roundness, f.bkg, note);
+                json!({"caption":caption,"warning":!f.flags.is_empty(),"jpeg":jpeg})
+            }).collect();
+            println!("@scan {}", json!({"cards":cards}));
+            return Ok(());
+        }
         let (look, reason) = recommend(object, filter);
         let dark_delta = dark.as_deref().and_then(|p| darks::read_dark(p, &meta.darks_filename).ok())
             .and_then(|d| d.temp.zip(sv.temp_median)).map(|(a,b)| (a-b).abs());
         println!("@scan {}", json!({
             "target": object, "camera": meta.name, "filter": filter, "exposure": exposure,
             "duplicates": total - files.len(), "group":group, "skipped":catalog.skipped,"stacks":catalog.stacks,
-            "frames": report.frames, "previews":previews,
+            "frames": if detail == ScanDetail::Full { &report.frames[..] } else { &[] }, "previews":previews,
             "library": library, "issue": issue,
+            "modes":[{"id":"recommended","label":"Recommended stacking"},
+                {"id":"detail","label":"Prioritise detail"},{"id":"integration","label":"Use all usable exposures"}],
             "priorCount":prior.files.len(), "otherLights":incompatible, "priorMode":prior.mode,
             "priorLook":prior.look, "priorSeparate":prior.separate,
             "count": files.len(), "flagged": report.flagged_count, "digest": digest,
@@ -396,6 +456,27 @@ pub fn execute() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reduced_review_payloads_keep_source_indices() {
+        let request = |extra: serde_json::Value| {
+            let mut value = json!({"subs":"lights"});
+            value.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+            serde_json::from_value::<Request>(value).unwrap().scan_detail
+        };
+        let full = request(json!({}));
+        let review = request(json!({"scan_detail":"review"}));
+        let samples = request(json!({"scan_detail":"samples"}));
+        let summary = request(json!({"scan_detail":"summary"}));
+        for (count, expected) in [(1, vec![0]), (2, vec![0, 1]), (3, vec![0, 1, 2]),
+                                  (8, vec![0, 4, 7]), (1501, vec![0, 750, 1500])] {
+            assert!((0..count).all(|i| full.needs_preview(i, count)));
+            assert!((0..count).all(|i| review.needs_preview(i, count)));
+            assert!(!(0..count).any(|i| summary.needs_preview(i, count)));
+            let selected: Vec<_> = (0..count).filter(|&i| samples.needs_preview(i, count)).collect();
+            assert_eq!(selected, expected);
+        }
+    }
+
     #[test]
     fn work_must_be_new_and_outside_inputs() {
         let dir = std::env::temp_dir().join(format!("darkroom-import-{}", std::process::id()));

@@ -80,6 +80,29 @@ pub fn scale_arcsec(focal_mm: f64, pixel_um: f64) -> f64 {
     ARCSEC_PER_RAD * pixel_um * 1e-3 / focal_mm
 }
 
+/// Called only after all three fits succeeded with at least six distinct stars.
+/// Use the final matching radius as the RMS limit. A measured zero is valid.
+pub(crate) fn validate_panel(wcs: &crate::color::TanWcs, rms: f64, scale_deg: f64) -> Result<()> {
+    if !(0.0..=1.5).contains(&rms) {
+        return Err(StageError::new(format!("invalid plate RMS {rms:.3} px (limit 1.5 px)")));
+    }
+    // Apply the triangle search's scale and orthogonality bounds again after
+    // refinement. Invert CD to compare in the same catalogue-to-image direction.
+    let [[a, b], [c, d]] = wcs.cd;
+    let factor = scale_deg / (a * d - b * c).abs();
+    let sx = d.hypot(c) * factor;
+    let sy = b.hypot(a) * factor;
+    let skew = (d * b + c * a).abs() / (d.hypot(c) * b.hypot(a));
+    if !(0.94..=1.06).contains(&sx) || !(0.94..=1.06).contains(&sy)
+        || !(0.0..=0.04).contains(&skew)
+    {
+        return Err(StageError::new(format!(
+            "implausible plate geometry (relative scales {sx:.3}, {sy:.3}, skew {skew:.3})"
+        )));
+    }
+    Ok(())
+}
+
 pub fn mean_pointing(pts: &[(f64, f64)]) -> (f64, f64) {
     let n = pts.len().max(1) as f64;
     let (mut x, mut y, mut z) = (0.0, 0.0, 0.0);
@@ -731,6 +754,69 @@ pub(crate) fn crop_to_data_with_depth(
 mod tests {
     use super::*;
 
+    fn sparse_panel(xy: &[(f64, f64)]) -> (crate::color::TanWcs, Vec<crate::gaia_xp::GaiaXpStar>) {
+        let scale = scale_arcsec(250.0, 2.9) / 3600.0;
+        let wcs = crate::color::TanWcs {
+            crval1: 20.0, crval2: 35.0, crpix1: 256.5, crpix2: 256.5,
+            cd: [[-scale, 0.0], [0.0, scale]],
+        };
+        let cat = xy.iter().map(|&(x, y)| {
+            let (ra, dec) = wcs.pixel_to_sky(x, y);
+            crate::gaia_xp::GaiaXpStar { ra, dec, mag: 8.0, flux: [0.0; 343] }
+        }).collect();
+        (wcs, cat)
+    }
+
+    const FIELD: [(f64, f64); 6] = [
+        (58.0, 99.0), (426.0, 66.0), (180.0, 300.0),
+        (478.0, 430.0), (63.0, 398.0), (286.0, 202.0),
+    ];
+
+    #[test]
+    fn sparse_panel_with_six_measured_matches_survives() {
+        let (_, cat) = sparse_panel(&FIELD);
+        let mut xy = FIELD;
+        xy[5].0 += 0.4;
+        let (fit, n, rms) = crate::color::solve_panel(&xy, &cat, 20.0, 35.0, 512, 512, 250.0, 2.9).unwrap();
+        assert_eq!(n, 6);
+        assert!(rms > 0.0 && rms < 0.2);
+        let (x, y) = fit.sky_to_pixel(20.0, 35.0).unwrap();
+        assert!((x - 255.5).hypot(y - 255.5) < 0.2);
+    }
+
+    #[test]
+    fn panel_rejects_unrefined_triangle_and_duplicate_matches() {
+        let mut xy = FIELD;
+        xy[5].0 = 2.0; // Counted in the triangle search, outside the refinement margin.
+        let (_, mut cat) = sparse_panel(&xy);
+        let solve = |cat: &[_]| crate::color::solve_panel(&xy, cat, 20.0, 35.0, 512, 512, 250.0, 2.9);
+        assert!(solve(&cat).unwrap_err().0.contains("5 distinct"));
+        cat.push(cat[0].clone());
+        assert!(solve(&cat).unwrap_err().0.contains("5 distinct"));
+    }
+
+    #[test]
+    fn panel_rejects_failed_late_refinement() {
+        let (_, cat) = sparse_panel(&FIELD);
+        let mut xy = FIELD;
+        xy[5].0 += 3.5;
+        let err = crate::color::solve_panel(&xy, &cat, 20.0, 35.0, 512, 512, 250.0, 2.9).unwrap_err();
+        assert!(err.0.contains("2.5 px refinement") || err.0.contains("1.5 px refinement"), "{err}");
+    }
+
+    #[test]
+    fn panel_checks_measured_residual_and_both_axes() {
+        let (mut wcs, _) = sparse_panel(&FIELD);
+        let scale = wcs.cd[1][1];
+        for rms in [f64::NAN, f64::INFINITY, 1.51] {
+            assert!(validate_panel(&wcs, rms, scale).is_err());
+        }
+        wcs.cd = [[-2.0 * scale, 0.0], [0.0, 0.5 * scale]];
+        assert!(validate_panel(&wcs, 0.1, scale).is_err());
+        wcs.cd = [[-scale, 0.05 * scale], [0.0, scale]];
+        assert!(validate_panel(&wcs, 0.1, scale).is_err());
+    }
+
     #[test]
     fn automatic_crop_trims_a_populated_edge_and_shifts_the_solution() {
         let dir = std::env::temp_dir().join(format!("darkroom-mosaic-{}", std::process::id()));
@@ -786,5 +872,53 @@ mod tests {
         depth[5 * 13 + 5] = 2;
         assert_eq!(crop.support(&depth, 13, 13), [2]);
         assert_eq!(CropResult { angle: 0.0, x: 6, y: 6, ..crop }.support(&depth, 13, 13), [20]);
+    }
+
+    #[test]
+    fn rotated_auto_crop_is_an_exact_window_of_the_wide_image_and_wcs() {
+        let dir = temp_beside(&std::env::temp_dir().join("darkroom-rotated-mosaic"));
+        fs::create_dir(&dir).unwrap();
+        let mut header = FitsHeader::default();
+        header.set_f64("CRPIX1", 61.5);
+        header.set_f64("CRPIX2", 65.5);
+        header.set_f64("CD1_1", -0.001);
+        header.set_f64("CD2_2", 0.001);
+        // A diagonal strip with a shallow end. A ramp makes subpixel shifts visible.
+        let mut plane = vec![0.0; 128 * 128];
+        let mut depth = vec![0; plane.len()];
+        for i in 0..plane.len() {
+            let (x, y) = (i % 128, i / 128);
+            if x.abs_diff(y) <= 32 && (40..=210).contains(&(x + y)) {
+                plane[i] = (i + 1) as f32 / 16384.0;
+                depth[i] = if x + y < 70 { 1 } else { 18 };
+            }
+        }
+        let run = |mode: &str, counts| {
+            let path = dir.join(format!("{mode}.fit"));
+            let full = dir.join(format!("{mode}_full.fit"));
+            write_rgb_f32_fits(&path, 128, 128, &plane, &plane, &plane, Some(&header), None, &[]).unwrap();
+            let crop = crop_to_data_with_depth(&path, &full, mode, counts, |_| {}).unwrap();
+            (crop, read_fits(&path).unwrap())
+        };
+        let (wide, original) = run("rotate", None);
+        let (auto, trimmed) = run("auto", Some(depth));
+        assert_ne!(wide.angle, 0.0);
+        assert_eq!(auto.angle, wide.angle);
+        let (dx, dy) = (auto.x - wide.x, auto.y - wide.y);
+        assert!(dx + dy > 0);
+        assert!(auto.w * auto.h * 10 >= wide.w * wide.h * 7);
+        for (key, inset) in [("CRPIX1", dx), ("CRPIX2", dy)] {
+            let before = original.header.get_f64(key).unwrap();
+            let after = trimmed.header.get_f64(key).unwrap();
+            assert!((before - after - inset as f64).abs() < 1e-8);
+        }
+        for key in ["CD1_1", "CD1_2", "CD2_1", "CD2_2"] {
+            assert_eq!(original.header.get_f64(key).unwrap(), trimmed.header.get_f64(key).unwrap());
+        }
+        for (row, pixels) in trimmed.data.chunks_exact(auto.w).enumerate() {
+            let start = (row / auto.h * wide.h + row % auto.h + dy) * wide.w + dx;
+            assert_eq!(pixels, &original.data[start..start + auto.w]);
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

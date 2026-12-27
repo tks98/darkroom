@@ -27,7 +27,7 @@ struct SelectiveSheet: View {
     @State private var position = CanvasPosition()
     @State private var operation: OperationHandle?
     @State private var image: NSImage?
-    @State private var result: Data?
+    @State private var result: PreviewFrame?
     @State private var failure: String?
 
     var body: some View {
@@ -170,16 +170,20 @@ struct SelectiveSheet: View {
         operation = handle
         library.previewQueue.asyncAfter(deadline:.now()+0.16) {
             guard !handle.cancelled else { return }
-            let response = Result { try Engine.render(work,edits:settings,handle:handle) }
+            let response = Result {
+                let data = try Engine.render(work,edits:settings,handle:handle)
+                guard !handle.cancelled else { throw CancellationError() }
+                return try PreviewFrame(data)
+            }
             DispatchQueue.main.async {
                 guard !handle.cancelled else { return }
                 operation = nil
-                guard let data = try? response.get(), let frame = pixelImage(data), frame.size == base.size else {
+                guard let frame = try? response.get(), frame.image.size == base.size else {
                     failure = "Preview failed. Check project files and free space."
                     return
                 }
-                image = frame
-                if !showingMask { result = data }
+                image = frame.image
+                if !showingMask { result = frame }
             }
         }
     }

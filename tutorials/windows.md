@@ -19,3 +19,9 @@ Choose **Process photograph**, then **Export JPEG** for sharing or **Export 16-b
 ## If processing stops
 
 Reconnect the original drive, restore internet access if the app needs Gaia data, then open **Library** and select the interrupted project. Choose **Resume processing**. Darkroom checks the saved inputs before reusing earlier stages. [Recovery guide](../windows/README.md#continue-an-interrupted-session)
+
+## Add another night or edit your result
+
+Open the finished project and choose **Add another night**. Keep the earlier exposures connected and select the new folder. Check how many frames Darkroom found before you process. The combined image gets its own project.
+
+To try a different look, choose **Edit and compare**. Select a look, name the edit and choose **Save version**. Use the export buttons inside the editor to save that edit. The project screen exports the original result. [Explore the editing controls](../docs/desktop-editor.md)

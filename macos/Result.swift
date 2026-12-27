@@ -19,22 +19,7 @@ enum Look: String, CaseIterable {
 
     func settings(_ item: Session) -> Settings {
         var values = item.initial
-        let galaxy = item.name == "M31" && item.info.look == "galaxy" && values["yb"] != nil
-        if galaxy && self != .natural {
-            values.merge(["mid":0.4,"black":0.06,"sat":2,"yb":2.1,"sharpen_radius":25,"core_white":0.75]) { _, v in v }
-        }
-        if self == .dramatic || (!galaxy && self == .natural) {
-            let bold = self == .dramatic
-            values["sat"] = min(3, values["sat",default:1] * (bold ? 1.25 : 0.8))
-            values["mid"] = min(0.95,max(0.05,values["mid",default:0.5] + (bold ? -0.04 : 0.03)))
-        }
-        if self == .soft {
-            values["hdr"] = min(1,values["hdr",default:0] + 0.25)
-            values["sat"] = min(3,values["sat",default:1] * 0.92)
-            if let detail = values["sharpen"] { values["sharpen"] = detail * 0.5 }
-        } else if self == .vivid {
-            values["sat"] = min(3,values["sat",default:1] * 1.35)
-        }
+        if let preset = item.info.presets[rawValue] { values.merge(preset) { _, value in value } }
         for key in Set(noCrop.keys).union(neutralRegions.keys) { values[key] = item.values[key] }
         return values
     }
@@ -65,7 +50,6 @@ extension Library {
         guard let item = current else { return }
         closeLooks()
         before = nil
-        display()
         showingLooks = true
         projects.looks = true
         persistProjects()
@@ -109,11 +93,11 @@ extension Library {
         if full == item.initial { cropImage = item.image; return }
         busy = true
         previewQueue.async {
-            let result = Result { try Engine.render(item.id, edits:full) }
+            let result = Result { try PreviewFrame(Engine.render(item.id, edits:full)) }
             DispatchQueue.main.async {
                 self.busy = false
                 guard self.current?.id == item.id else { return }
-                do { self.cropImage = pixelImage(try result.get()) }
+                do { self.cropImage = try result.get().image }
                 catch { self.error = error.localizedDescription }
             }
         }

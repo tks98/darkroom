@@ -27,6 +27,16 @@ pub(crate) struct MapWriter {
     coverage: Option<Vec<u32>>,
 }
 
+pub(crate) fn next_map_dir(stack: &Path) -> Result<PathBuf> {
+    let mut dst = stack.with_extension("maps");
+    let mut index = 1;
+    while dst.try_exists()? {
+        index += 1;
+        dst = stack.with_extension(format!("maps-{index}"));
+    }
+    Ok(dst)
+}
+
 impl MapWriter {
     fn empty(pixels: usize) -> Self {
         Self {
@@ -133,12 +143,7 @@ impl MapWriter {
         let full = self.full_path();
         let digest = crate::models::sha256_file(if full.try_exists()? { &full } else { stack })?;
         fs::write(self.tmp.join("stack.sha256"), format!("{digest}\n"))?;
-        let mut dst = stack.with_extension("maps");
-        let mut index = 1;
-        while dst.try_exists()? {
-            index += 1;
-            dst = stack.with_extension(format!("maps-{index}"));
-        }
+        let dst = next_map_dir(stack)?;
         fs::rename(&self.tmp, &dst)?;
         self.tmp.clear();
         Ok(dst)

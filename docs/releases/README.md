@@ -1,12 +1,18 @@
 # Desktop releases
 
+[Desktop Beta 2](desktop-beta.2.md) covers the upgrade, requirements and changes across all three apps.
+
 ## Combined release
+
+[Desktop Beta 2](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2) groups [Mac Build 25](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.2-build.25), [Windows Build 20](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.2-build.20) and [Linux Build 19](https://github.com/tks98/darkroom/releases/tag/linux-0.1.0-beta.2-build.19). All three packages use the [same source revision](https://github.com/tks98/darkroom/tree/018b44fe3f96a2356aa3311e3549d251e613e41b). The combined tag also includes the final documentation. See [hardware and upgrade results](beta2-desktop-checks.md#frozen-installer-upgrades).
 
 [Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) groups Mac Build 24, Windows Build 9 and Linux Build 15. Each platform retains its own build tag and published checksums. The combined tag identifies the documentation at publication. Use the three named source archives to reproduce the installers.
 
 For a combined release, verify each installer against its platform checksum, compare each source archive with the corresponding build tag and include individual SHA-256 files and a combined checksum list. Link to the tutorials, signing information, known limitations and platform test records. Download the published assets again and check all three README buttons. Keep [stable CLI downloads](https://github.com/tks98/darkroom/releases/tag/v2.0.0) linked by version because GitHub’s Latest link can point to the desktop release.
 
 ## Platform builds
+
+[Local Beta 2 desktop checks](beta2-desktop-checks.md) cover recovery, selection, export integrity and uninstall on Windows and Ubuntu.
 
 [Windows Beta 1, Build 9](windows-0.1.0-beta.1-build.9.md) · [Windows build and test instructions](../../windows/README.md)
 

@@ -1,4 +1,4 @@
-Darkroom for Mac · Beta 1 · Build 24
+Darkroom for Mac · Beta 2 · Build 25
 Apple silicon · macOS Sonoma 14 or later
 
 This beta is ad hoc signed. It has no Apple Developer ID signature or
@@ -92,7 +92,7 @@ Choose Looks → Curves and Levels to adjust RGB or individual channels.
 Drag the orange markers to set the black and white points. Draw an ellipse
 to limit the adjustment. Review it at 100% before applying.
 
-Beta 1 keeps a recovery copy of your edits. If history is damaged, Darkroom
+Darkroom keeps a recovery copy of your edits. If history is damaged, Darkroom
 preserves the unreadable data and tells you what it recovered. File → Show
 Edit History in Finder opens the private history folder. Keep your own backup.
 Close other versions of Darkroom before opening a project.

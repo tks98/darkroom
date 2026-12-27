@@ -48,7 +48,7 @@ darkroom has one GPU code path: the WGSL shaders in `shaders/stack.wgsl`, which 
 | Larger strips and read-ahead | Strips can use up to 1 GB of GPU memory instead of 256 MB. With 1,178 frames, 256 MB gave 7-row strips. Each frame's source window for a strip is 30 to 40 rows, so every source row was read and debayered about 5 times. Each frame also keeps a read-ahead block of rows, so the frames are read about once, in large pieces. M31: 80 s to 42 s on the Mac, 228 s to 104 s on the PC. Output identical. | tks98/darkroom#35 |
 | One debayer kernel | The two RCD debayer passes became one kernel. A 16 × 16 workgroup loads a 22 × 22 tile of the raw mosaic into workgroup memory, and its 18 × 18 tile of green. So the green pass does not go through GPU memory. | tks98/darkroom#40 |
 | Batches of 8 frames | Debayer and warp run on 8 frames per dispatch, with one parameter buffer for all frames and dynamic offsets. This removed hundreds of thousands of small buffer and bind-group allocations. | tks98/darkroom#40 |
-| f16 tiled strip layout | The warped frames for a strip are stored as f16 RGB (8 bytes per pixel), in tiles of 32 pixels × all frames. The stack kernel's 32 threads read one tile together. This halves the memory traffic and doubles the strip height. | tks98/darkroom#40 |
+| f16 tiled strip layout | The original implementation stored warped frames as f16 RGB (8 bytes per pixel), in tiles of 32 pixels × all frames. The stack kernel's 32 threads read one tile together. This halves the memory traffic and doubles the strip height. [Algorithm 7](#gpu-rejection-precision) keeps the layout and changes the encoding. | tks98/darkroom#40 |
 | Sigma clipping without divisions | The winsorized mean used Welford's running mean, which divides once per frame. It now sums the differences from the first value and their squares, which needs only multiply-adds. Output differs by at most 0.00006, at a few pixels. | tks98/darkroom#45 |
 | 32 × 8 workgroups for warp and drizzle | A row of 32 threads writes 32 neighbouring output pixels. So each group of 32 threads (a SIMD group on Apple GPUs, a warp on NVIDIA) writes one contiguous block. | tks98/darkroom#45 |
 | Drizzle stack on all colours at once | The drizzle stack reads R, G and B of a frame in one load, instead of reading the frame three times. 2× drizzle on M81's 261 subs: 14.0 s to 5.7 s on the Mac, with the other changes in that PR. | tks98/darkroom#45 |
@@ -365,3 +365,119 @@ These are single runs. Compilation overlapped both runs, so the timings do not e
 On the [Ubuntu test VM](releases/linux-engine-validation.md), the eight-tile M81 denoise process hit the 4.5 GiB job limit on the first batch. One tile per batch let the same saved colour result finish. Denoising took 580.1 s for 220 tiles, including model setup. The resumed job peaked at about 2.37 GiB in the memory controller. This does not include stacking. The failure gives a lower bound on the original memory requirement and no completed runtime for a speed comparison.
 
 Linux uses the single-tile CPU shape for automatic CPU selection, explicit CPU selection and the fallback after CUDA fails to initialise. Successful CUDA sessions retain eight tiles. The [Intel Vulkan stack test](releases/linux-engine-validation.md#intel-vulkan) covers real exposures. The [WSL 2 test](releases/linux-engine-validation.md#cuda) exercised NVIDIA inference with CPU stacking.
+
+## Beta 2 engine measurements
+
+The local comparison used release builds on a 32 GiB M1 Max against the preceding input-protection build (`8212a4f`). Each command ran in a separate process. Memory is the peak process footprint from macOS `/usr/bin/time -l`, in MiB. It does not isolate GPU allocations.
+
+### Denoise and stretch
+
+The same saved linear colour image went to both builds for each target. These are independent stage checks, separate from the full-session stacks below. A first CoreML run at stride 192 populated the prediction cache. The table gives medians of three alternating runs per build with target strength 0.6, sky strength 0.85 and deconvolution off.
+
+| Target and operation | Previous time | Beta 2 time | Previous peak | Beta 2 peak |
+| --- | ---: | ---: | ---: | ---: |
+| M31 cached denoise | 0.45 s | 0.19 s | 514.1 | 150.5 |
+| M42 cached denoise | 0.43 s | 0.18 s | 461.9 | 140.3 |
+| M31 dual stretch | 0.74 s | 0.53 s | 481.5 | 330.7 |
+| M42 dual stretch | 0.66 s | 0.48 s | 552.0 | 298.1 |
+
+Denoise checks the prediction before fetching the model, releases the input planes after conversion and streams the blends into the atomic FITS writer. Each writer converts at most 1,048,576 samples at a time. The first inference still dominates memory. Single uncached runs peaked at 4,054 and 3,902 MiB on M31 and 3,954 and 3,890 MiB on M42, previous and updated builds respectively.
+
+Dual stretch keeps two display images, blends into the target and preserves FITS row order on output. It skips two intermediate float FITS and two 16-bit TIFF files. The denoised target and sky files, stretched FITS, TIFF, JPEG, mask and both previews matched byte for byte. Both final JPEG and TIFF exports also matched with `--stars keep`. At zero strengths, pixels matched exactly and the history now records that inference was skipped.
+
+### Stack memory
+
+The two-slot Metal upload ring remains unchanged. Debayer scratch now uses up to eight frames per dispatch according to the largest required band and the device binding limit. A 3840 × 2160 full-height band needs 63.28 MiB per slot. A 128 MiB binding fits two. A rotated synthetic Metal test forced eight, two and one slot with identical pixels and all four diagnostic maps. The engine selects CPU before processing strips if even one band or output row cannot fit. I/O failures still surface as errors.
+
+Three alternating runs per release executable used the same multi-night S30 Pro lights, standard quality cuts, 1× minimum framing, automatic RAM budgeting, Metal shared uploads, profiling and a fresh work directory. Each repeat matched its own build's stack file byte for byte. The table gives median wall time and process footprint.
+
+| Field | Retained | Previous wall | Beta 2 wall | Previous peak (MiB) | Beta 2 peak (MiB) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| M31 | 1,178 / 1,467 | 15.65 s | 15.25 s | 8,447 | 8,412 |
+| M42 | 703 / 816 | 8.51 s | 8.49 s | 8,594 | 8,549 |
+
+The M31 runs ranged from 15.22 to 16.95 seconds across builds. These small differences do not establish a stacking speedup. The main measured savings came during strength changes and stretching. Both builds used the same available 30-second dark. It was 9.4 °C warmer than the median M31 exposure and 11.9 °C warmer for M42. The comparison checks engine consistency with fixed calibration.
+
+## GPU rejection precision
+
+Stack algorithm 7 keeps the eight-byte scratch and strip slots. Most RGB samples now use three signed 19-bit values with one six-bit exponent and a format flag. Separate half floats still encode extreme channel ratios, missing pixels and feather weights below one. The CPU computes the small diagonal terms of the warp relative to the identity in double precision. The GPU interpolates from the fractional displacement before adding it to the integer pixel index. Calibrated CFA storage, the upload ring and drizzle are unchanged.
+
+The nine-light M42 check isolated two sources of rounding. Simulating both intermediate half-float writes on CPU reduced disagreements with the old Metal rejection counts from 27,380 to 2,898. With the original CPU as reference, higher precision RGB alone left 1,412 differences. Computing the displacement on GPU reduced that to 1,048. Subtracting the identity component before narrowing the coefficients reduced it to 235. This uses the union of the low and high count differences from `stack --maps`, counting each colour separately.
+
+Release builds on M1 Max used the same inputs in new work directories. The short tests used five warm alternating runs each without maps. Median wall time rose from 215 to 224 ms on M42 and from 252 to 265 ms on M31. For the full sessions below, each Metal build ran once with the same dark, quality cuts and minimum framing as in [the previous memory check](#stack-memory). The timings cover the stack phase after registration. Peak process footprint changed by less than 7 MiB on each field.
+
+| Field | Retained | Metal phase, 6 → 7 | Mean absolute difference from CPU × 10⁶, 6 → 7 | Samples differing by more than 0.0001, 6 → 7 |
+| --- | ---: | ---: | ---: | ---: |
+| M42 | 703 / 816 | 5.38 → 5.67 s | 0.617 → 0.012 | 319 → 3 of 15,654,057 |
+| M31 | 1,178 / 1,467 | 9.32 → 9.85 s | 0.403 → 0.009 | 118 → 3 of 17,359,392 |
+
+These are individual RGB samples from the linear FITS files. The largest remaining absolute differences were 0.000273 on M42 and 0.000276 on M31. The extra precision cost about 5–6% in the Metal phase in these runs. End-to-end stack time varied in both directions. See the [finished M42 comparison](releases/beta2-desktop-checks.md#rejection-follow-up-on-stack-algorithm-7) and [mosaic measurements](releases/mosaic-validation.md) for the limits of the improvement.
+
+## Import and desktop responsiveness after the Beta 2 candidates
+
+The following measurements compare a local optimization branch with the [Beta 2 installer source](https://github.com/tks98/darkroom/tree/15d5aff7562ab52f7266f51d0d241682fcfca45d). They use release builds on the M1 Max above. The draft installers do not contain these changes.
+
+### Opening an exposure folder
+
+CLI inspection and desktop import now use the stacker's 32-row calibration code. Only bad-pixel repair needs the two extra rows on either side. Inspection builds the 2×2 luminance samples once for both star counts and thumbnails. Callers that request the original calibrated sensor pixels still receive them. Quality scoring, duplicate detection and the selection digest cover the same inputs.
+
+The private helper can limit the review response. Mac keeps individual frame reports and JPEGs. Linux requests first, middle and last previews with the original frame indices. Windows requests the totals without frame reports or images. This has no effect on which frames go into the stack.
+
+| 96 full-size lights | Previous scan | Full review | Linux request | Windows request | Peak footprint, previous → full |
+|---|---:|---:|---:|---:|---:|
+| M31 | 630 ms | 500 ms | 500 ms | 480 ms | 581 → 263 MiB |
+| M42 | 720 ms | 540 ms | 540 ms | 540 ms | 608 → 299 MiB |
+
+Each value is the median of three warm helper processes after one initial pass per mode, reversing the order each round. M31 used no dark and M42 used a 30-second master. These are Mac helper timings, including process launch and writing the response. The Windows and Linux columns measure their respective requests on the same Mac. The complete results matched, including every preview, metric and flag. On M31 the response fell from 1,005,579 bytes to 31,767 for Linux and 616 for Windows. All shared fields and requested thumbnails matched.
+
+Two additional passes per build opened each complete multi-night session with its 30-second dark. The full helper response matched byte for byte. M31 had 92 flagged exposures out of 1,467. M42 had 15 out of 816. The following ranges show both runs because filesystem caching can make a large difference.
+
+| Full review | Previous seconds | Updated seconds | Previous peak (MiB) | Updated peak (MiB) |
+|---|---:|---:|---:|---:|
+| M31 | 5.42–5.58 | 4.33–4.35 | 678–712 | 340–361 |
+| M42 | 3.00–3.09 | 1.79–2.81 | 657–658 | 315–319 |
+
+On the 96-frame selections, the standalone `inspect --json` command took 180 → 130 ms for M31 and 290 → 170 ms for M42. These are medians of three alternating warm runs after an initial pass. The JSON reports matched after excluding elapsed time.
+
+### Processing and editing
+
+Background extraction releases the planar FITS data after conversion and corrects the interleaved pixels in place. Gaussian filters visit contiguous pixels in the original tap order. The box filter maintains one running sum per column instead of transposing the frame twice. Finish avoids a copy with HDR off and skips a target mask when keeping stars with neutralization off.
+
+| Standalone command | Previous time → new | Previous peak → new |
+|---|---:|---:|
+| M31 background extraction | 490 → 410 ms | 859 → 711 MiB |
+| M42 background extraction | 410 → 390 ms | 777 → 655 MiB |
+| M31 finish | 530 → 510 ms | 710 → 649 MiB |
+| M42 finish | 420 → 410 ms | 566 → 518 MiB |
+
+These are medians of five alternating pairs after warmup, using the process footprint from macOS `time -l`. Each stack used nine 30-second S30 Pro exposures without a dark or StarNet. Finish used HDR 0.5 and chroma 0.6. Background maps, corrected FITS, JPEGs and TIFFs matched byte for byte. Timing ranges overlap. The memory savings were more consistent.
+
+The same two projects ran through the persistent editing helper with a fresh process for each sequence. Median time to the first HDR preview fell from 459 to 438 ms on M31 and from 360 to 342 ms on M42. Changing saturation after a mask and subject detail edit took 414 and 321 ms respectively, down from 444 and 347 ms. Five warm sequences per build produced identical 16-bit previews. These times include the helper writing the TIFF and exclude UI scheduling and display.
+
+Full CLI runs used the galaxy and nebula presets with stars kept, Metal stacking and Core ML denoising. Three alternating pairs per target forced every stage with the prediction cache removed. All 12 runs completed. Every checked FITS, TIFF and JPEG matched byte for byte. M31 median wall time went from 14.00 to 13.98 s and M42 from 11.27 to 11.17 s. Denoising accounted for about 84% of the time. These differences do not establish an end-to-end speedup.
+
+Before those repeats, one optimized M42 process aborted inside Apple MPSGraph during its first Core ML prediction with a shape and stride rank assertion. Resuming from the saved colour stage succeeded and reproduced the files. The inference code, model and batch shapes were unchanged. The cause is unresolved. A recurrence warrants comparing the same input on both builds with a separate, fresh Core ML cache.
+
+On the M1 Max, six fresh helper processes replayed denoise from the same nine-exposure M42 colour result, alternating the regular cache and a separate initially empty model cache. Each run removed the saved prediction before inference (stride 192, batch 8). All six denoised FITS files matched byte for byte. None reproduced the abort.
+
+The Mac app now retries once in a fresh helper after a denoise-stage SIGABRT with the specific MPSGraphTensorData rank assertion. This uses the normal exposure-project resume checks. It does not change CLI inference or retry single-image imports. A separate test injected that signal and diagnostic at the denoise stage, then ran the real helper again. Stacking and colour calibration each ran once. All 14 FITS, TIFF and JPEG files matched an uninterrupted run byte for byte. This tests recovery, not the cause of the original abort.
+
+### Desktop behavior
+
+- The Mac submits a queued render on slider release instead of waiting out the 180 ms coalescing interval. It decodes ordinary preview TIFFs on the render queue and reuses the image on Apply. TIFFs larger than 96 MiB keep lazy decoding. The histogram samples off the main thread and reuses its bins across redraws. A synthetic 2,000 × 3,773 RGB16 test measured about 26 ms of image preparation and sampling moved off the UI thread. This is component time, not a frame rate.
+- Windows loads library thumbnails when their rows appear. Elapsed text updates on timer ticks and phase changes while the progress bar still follows individual updates.
+- Linux reads library records and decodes finished photos on a worker. The main loop receives completion directly instead of waiting for the next 200 ms progress tick. In a GLib harness on Mac, the median wait after 11 synthetic jobs fell from about 103 ms to under 1 ms.
+
+On 26 December 2026, [Linux Build 17](https://github.com/tks98/darkroom/actions/runs/51971841862) from `a526b77` passed an installed desktop test on an offline Ubuntu 24.04 x86-64 VM. The installed client and helper matched the build artifacts. This was a CPU test with models and colour data staged in advance. It used nine 1024 × 1280 central crops of 30-second S30 Pro M42 exposures, without a master dark or StarNet.
+
+After cancellation, Resume requested the disconnected exposure folder. Reconnecting it resumed at colour calibration with an unchanged stack. Both exports matched the project's JPEG and 16-bit TIFF byte for byte. With the source offline again, the app reopened the saved photograph after relaunch from a library containing the real project and 200 synthetic entries. The library directory and record had permissions 0700 and 0600. Removing the package preserved the original crops, stack, project marker, finished files, exports and library record.
+
+On the RTX 3080 Ti PC, Windows Build 14's helper used Vulkan stacking and DirectML for background extraction and denoising on nine 1024 × 1280 M42 crops. A second build with a fresh Rust target directory produced byte-identical stack, background-corrected, colour-calibrated, denoised, stretched, JPEG and TIFF files. Both helpers rejected an incorrect recovery ID, a concurrent writer and a truncated TIFF. They regenerated a missing TIFF byte for byte without touching the stack timestamp.
+
+The Windows packaging script previously waited on the entire Cargo process tree. On one build it stayed blocked after Cargo reported success and exited, with an MSVC background process still running. Waiting for Cargo itself and streaming its JSON records to the notice checker let both builds finish. An invalid manifest stopped packaging before an MSI was produced.
+
+On the offline Windows 11 Enterprise LTSC x64 VM, a standard account installed Build 14 after an administrator installed the Microsoft runtime. We cancelled M42 after background correction, restarted and tried to resume with the exposures offline. The app requested the missing folder. After reconnection, processing finished in 47 seconds on CPU with unchanged stack and background timestamps and hashes. Both exports matched their project files.
+
+In a 201-entry library (one real project and 200 test records), the first thumbnail stayed blank on Builds 14 and 15. Changing the order moved the problem to the new first project. Build 16 loads the first preview when the dialog opens and the remaining previews as rows appear. After upgrading through Build 15 to 16, the first and last previews appeared, including after rapid scrolling. A broken JPEG left its own preview blank. With the exposure folder offline, M42 reopened and exported both formats byte for byte. The library record was unchanged.
+
+A new Build 16 project processed the same nine crops in 53 seconds on the VM's CPU. Its finished JPEG and TIFF matched the offline exports of the upgraded project byte for byte. Removing the app preserved the checked stack and background files, both exports, the original project record and all nine source hashes. All 514 files in the Build 16 MSI matched the staged files. These were offline, passive MSI installs with local models and catalogue data. The [candidate checks](releases/beta2-desktop-checks.md) describe the earlier builds.

@@ -52,6 +52,7 @@ let labels = (1...5).map { n in
 }
 precondition(Set(labels).count == 5 && labels.allSatisfy { $0.count < 45 })
 try FileManager.default.removeItem(at:longName)
+precondition(Set(session.info.presets.keys) == Set(Look.allCases.map(\.rawValue)))
 var values = session.initial
 for key in ["sharpen", "hdr", "gamma"] {
     precondition(!DraftRenderer.supports([key:0.2], [key:0.5]))
@@ -83,7 +84,9 @@ for i in 1...11 {
     values["sat"] = Double(i) / 10
     library.edit(values)
 }
-library.finishGesture()
+precondition(library.pending != nil)
+library.endSliderGesture()
+precondition(library.pending == nil && library.previewHandle != nil)
 precondition(library.current!.history.index == 1)
 values["sat"] = 1.95
 library.edit(values)
@@ -93,6 +96,21 @@ wait { !library.previewing }
 precondition(library.draft == nil)
 let direct = try Engine.render(work, edits:values)
 precondition(library.current?.preview == direct)
+// Display the 16-bit helper TIFF without changing its channel order, pixel
+// dimensions or exported bytes. Compare histogram samples to the AppKit path.
+let oldDisplay = pixelImage(direct)!
+let firstDisplay = library.shown!
+precondition(oldDisplay.size == firstDisplay.size)
+let cgBefore = oldDisplay.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+let cgAfter = firstDisplay.cgImage(forProposedRect:nil,context:nil,hints:nil)!
+precondition(cgBefore.bitsPerComponent == 16 && cgAfter.bitsPerComponent == 16)
+let channels = Histogram.bins(cgAfter)
+precondition(channels.count == 3 && channels.allSatisfy { $0.count == 128 && $0.reduce(0,+) == 256*256 })
+precondition(channels == Histogram.bins(cgBefore))
+library.refresh()
+precondition(library.shown === firstDisplay && !library.previewing)
+precondition((try? PreviewFrame(Data())) == nil)
+print("Prepared preview and histogram checks passed")
 library.step(-1)
 library.step(-1)
 precondition(library.current!.values == session.initial && library.current!.preview == nil)
@@ -326,6 +344,63 @@ precondition(retry.error?.contains("source is unavailable") == true && retry.job
 precondition(retry.error?.contains(missing.path) == true)
 try FileManager.default.createDirectory(at:missing,withIntermediateDirectories:false)
 try interrupted.checkRecoveryFiles()
+// Inject a helper failure without crashing the test process. A retry must
+// preserve the complete request and use the same validated recovery path.
+precondition(DenoiseAbort.matches("MPSGraphTensorData.mm:266: shape.count = 0 != strides.count = 4"))
+precondition(!DenoiseAbort.matches("MPSGraphTensorData.mm: another error"))
+precondition(!DenoiseAbort.matches("shape.count = 0 != strides.count = 4"))
+do {
+    var attempts = [ImportRequest]()
+    var retries = 0
+    try interrupted.process(resume:false, handle:OperationHandle(), onRetry:{ retries += 1 }) { payload in
+        attempts.append(payload)
+        if attempts.count == 1 { throw DenoiseAbort() }
+    }
+    precondition(retries == 1 && attempts.count == 2)
+    precondition(attempts[0].resume == false && attempts[1].resume == true)
+    var expected = request
+    expected.resume = true
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    let actualBytes = try encoder.encode(attempts[1])
+    let expectedBytes = try encoder.encode(expected)
+    precondition(actualBytes == expectedBytes)
+
+    attempts.removeAll()
+    do {
+        try interrupted.process(resume:true, handle:OperationHandle(), onRetry:{}) { payload in
+            attempts.append(payload)
+            throw DenoiseAbort()
+        }
+        preconditionFailure("Repeated failure hidden")
+    } catch is DenoiseAbort { precondition(attempts.count == 2) }
+
+    let cancelled = OperationHandle()
+    do {
+        try interrupted.process(resume:false, handle:cancelled, onRetry:{ preconditionFailure() }) { _ in
+            cancelled.cancel()
+            throw DenoiseAbort()
+        }
+        preconditionFailure("Cancelled operation restarted")
+    } catch is CancellationError {}
+    do {
+        try interrupted.process(resume:false, handle:OperationHandle(), onRetry:{ preconditionFailure() }) { _ in
+            throw CocoaError(.fileWriteOutOfSpace)
+        }
+        preconditionFailure("Disk error hidden")
+    } catch let error as CocoaError { precondition(error.code == .fileWriteOutOfSpace) }
+
+    var singleRequest = request
+    singleRequest.image_mode = "linear"
+    let single = InterruptedImport(id:token, folder:work, request:singleRequest, scan:scan)
+    do {
+        try single.process(resume:false, handle:OperationHandle(), onRetry:{ preconditionFailure() }) { _ in
+            throw DenoiseAbort()
+        }
+        preconditionFailure("Single-image import restarted")
+    } catch is DenoiseAbort {}
+    print("Bounded Core ML recovery and cancellation passed")
+}
 func recoveryWithDark(skip: Bool) -> InterruptedImport {
     var payload = request
     payload.library = root.appendingPathComponent("Missing darks").path
@@ -413,7 +488,7 @@ precondition(returning.setup == nil && returning.current?.id == session.id)
 returning.stopPreview()
 print("First-launch checks passed")
 
-let timed = Info(values:[:],target:"M42",camera:nil,look:nil,subs:nil,count:31,exposure:30)
+let timed = Info(values:[:],presets:[:],target:"M42",camera:nil,look:nil,subs:nil,count:31,exposure:30)
 precondition(timed.integration == "15m 30s")
 precondition(Info.exposureTime(330) == "5m 30s" && Info.exposureTime(0) == nil)
 precondition(WorkProgress.elapsed(.infinity) == "—")
@@ -571,7 +646,6 @@ camera.magnify(100,at:.zero,image:photoSize,viewport:viewport,scale:2)
 precondition(camera.zoom == 8)
 let versions = Library()
 versions.current = try fixtureSession(cropped)
-versions.display()
 versions.refresh()
 wait { versions.canFrame }
 precondition(versions.saveVersion("  Portrait  "))
@@ -645,10 +719,13 @@ testLibrary.current = try fixtureSession(session)
 let proposed = session.initial.merging(["hdr":0.3]) { _, new in new }
 let provisional = try Engine.render(work, edits:proposed)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
-testLibrary.acceptPreview(provisional,settings:proposed,source:session)
+let prepared = try PreviewFrame(provisional)
+testLibrary.acceptPreview(prepared,settings:proposed,source:session)
+precondition(testLibrary.shown === prepared.image)
 precondition(testLibrary.current?.preview == provisional && !testLibrary.previewing)
 precondition(testLibrary.current?.history.index == 1)
-testLibrary.acceptPreview(original,settings:gentle,source:session)
+testLibrary.acceptPreview(try PreviewFrame(original),settings:gentle,source:session)
+precondition(testLibrary.shown === prepared.image)
 precondition(testLibrary.current?.preview == provisional && testLibrary.current?.values == proposed)
 testLibrary.step(-1)
 precondition(testLibrary.current?.preview == nil && testLibrary.current?.values == session.initial)
@@ -713,7 +790,6 @@ print("Revision navigation and source protection passed")
 // A scoped edit can travel through the CLI without disclosing the project path.
 let agentLibrary = Library()
 agentLibrary.current = try fixtureSession(cropped)
-agentLibrary.display()
 agentLibrary.refresh()
 wait { agentLibrary.canExport }
 let snap = try AgentSnapshot(cropped)
@@ -889,3 +965,6 @@ do {
 let intactSession = try Session(isolated)
 precondition(intactSession.values == changed)
 print("Stale history write rejected")
+
+try testLibraryRecovery(root)
+try testHistoryRecovery(root)

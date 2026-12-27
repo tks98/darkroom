@@ -37,6 +37,8 @@ struct InterruptedImport: Codable, Identifiable {
     var adjustments: Settings?
     var stage = "prepare"
 
+    var recoveryAction: String { scan.imageFormat == nil ? "Resume processing" : "Restart processing" }
+
     var sourceSummary: String {
         let source = URL(fileURLWithPath:request.subs, isDirectory:scan.imageFormat == nil)
         let name = source.lastPathComponent
@@ -54,7 +56,30 @@ struct InterruptedImport: Codable, Identifiable {
         if let dark = request.library, request.skip_dark != true { required.append(("calibration", dark)) }
         if let (kind, path) = required.first(where:{ !FileManager.default.fileExists(atPath:$0.1) }) {
             throw NSError(domain:"Darkroom",code:4,userInfo:[NSLocalizedDescriptionKey:
-                "The \(kind) is unavailable. Reconnect the drive or restore the original location, then choose Resume processing. Your saved progress is still in the library.\n\n" + path])
+                "The \(kind) is unavailable. Reconnect the drive or restore the original location, then choose \(recoveryAction). This import is still in the library.\n\n" + path])
+        }
+    }
+
+    // A native assertion stops the helper before ONNX Runtime can return an
+    // error. Retry only the known denoising abort, once in a fresh process.
+    // Resume makes Rust recheck the input digest, marker, recipe and outputs.
+    func process(resume: Bool, handle: OperationHandle, onRetry: () -> Void,
+                 attempt: (ImportRequest) throws -> Void) throws {
+        var payload = request
+        payload.resume = resume
+        if resume { try checkRecoveryFiles() }
+        guard !handle.cancelled else { throw CancellationError() }
+        do {
+            try attempt(payload)
+        } catch let failure as DenoiseAbort {
+            guard !handle.cancelled else { throw CancellationError() }
+            guard scan.imageFormat == nil, payload.image_mode == nil,
+                  payload.work == folder.path, payload.recovery_id == id.uuidString else { throw failure }
+            try checkRecoveryFiles()
+            payload.resume = true
+            onRetry()
+            guard !handle.cancelled else { throw CancellationError() }
+            try attempt(payload)
         }
     }
 
@@ -65,6 +90,16 @@ struct InterruptedImport: Codable, Identifiable {
         case "starnet": return "Star separation"
         default: return stage.capitalized
         }
+    }
+}
+
+struct DenoiseAbort: LocalizedError {
+    var errorDescription: String? {
+        "Core ML stopped while reducing noise. Your originals are unchanged. You can try again from the project library."
+    }
+
+    static func matches(_ line: String) -> Bool {
+        line.contains("MPSGraphTensorData") && line.contains("shape.count = 0 != strides.count = 4")
     }
 }
 
@@ -107,6 +142,7 @@ struct ImportJob {
     var stageCaption = ""
     var started = ContinuousClock.now
     var progress: WorkProgress?
+    var retryingDenoise = false
 
     mutating func update(_ value: WorkProgress) {
         guard stage == (value.unit == "tiles" ? "denoise" : "stack") else { return }
@@ -182,6 +218,7 @@ extension Engine {
         handle.attach(process)
         var pending = Data(), result: Data?
         var diagnostic = ""
+        var denoising = false, shapeAssertion = false
         while true {
             let bytes = output.fileHandleForReading.availableData
             if bytes.isEmpty { break }
@@ -195,11 +232,18 @@ extension Engine {
                     result = Data(pending.dropFirst(6))
                 } else {
                     let line = String(decoding:pending,as:UTF8.self)
-                    if line.hasPrefix("@stage ") { onStage(String(line.dropFirst(7))) }
+                    if line.hasPrefix("@stage ") {
+                        denoising = line == "@stage denoise"
+                        shapeAssertion = false
+                        onStage(String(line.dropFirst(7)))
+                    }
                     else if line.hasPrefix("@progress ") {
                         if let value = WorkProgress(String(line.dropFirst(10))) { onProgress(value) }
                     }
-                    else if !line.isEmpty { diagnostic = String(line.suffix(800)) }
+                    else if !line.isEmpty {
+                        diagnostic = String(line.suffix(800))
+                        if denoising && DenoiseAbort.matches(line) { shapeAssertion = true }
+                    }
                 }
                 pending.removeAll(keepingCapacity:true)
             }
@@ -208,6 +252,11 @@ extension Engine {
         }
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
+            // A process abort may leave its final diagnostic without a newline.
+            if denoising, process.terminationReason == .uncaughtSignal, process.terminationStatus == SIGABRT,
+               shapeAssertion || DenoiseAbort.matches(String(decoding:pending,as:UTF8.self)) {
+                throw DenoiseAbort()
+            }
             throw NSError(domain:"Darkroom", code:1, userInfo:[NSLocalizedDescriptionKey:
                 diagnostic.isEmpty ? "Processing stopped. Check disk space and the project logs." : diagnostic])
         }
@@ -226,7 +275,7 @@ extension Library {
     }
 
     var canChooseSource: Bool {
-        setup == nil && job == nil && cropImage == nil && !busy && !opening &&
+        indexRecovery == nil && setup == nil && job == nil && cropImage == nil && !busy && !opening &&
             !dragging && !comparingStacks && !exploring && !selecting && !analyzing
     }
 
@@ -394,14 +443,13 @@ extension Library {
 
     func forgetImport(_ id: UUID) {
         guard !busy else { return }
+        let previous = projects.interrupted
         projects.interrupted?.removeAll { $0.id == id }
-        persistProjects()
+        if !persistProjects() { projects.interrupted = previous }
     }
 
     private func runImport(_ pending: InterruptedImport, resume: Bool) {
         let folder = pending.folder
-        var request = pending.request
-        request.resume = resume
         busy = true
         let handle = OperationHandle()
         importing = handle
@@ -415,24 +463,31 @@ extension Library {
         job?.started = .now
         job?.progress = nil
         job?.stage = "prepare"
-        let payload = request
+        job?.retryingDenoise = false
         DispatchQueue.global(qos:.userInitiated).async {
             let result = Result {
-                if resume { try pending.checkRecoveryFiles() }
-                _ = try Engine.run(payload, handle:handle, onProgress:{ value in
+                try pending.process(resume:resume, handle:handle, onRetry:{
                     DispatchQueue.main.async {
                         guard self.importing === handle else { return }
-                        self.job?.update(value)
-                    }
-                }) { stage in
-                    DispatchQueue.main.async {
-                        guard self.importing === handle else { return }
+                        self.job?.retryingDenoise = true
                         self.job?.progress = nil
-                        self.job?.stage = stage
-                        self.previewInput(for:stage,folder:folder,owner:handle)
-                        if let i = self.projects.interrupted?.firstIndex(where:{ $0.id == pending.id }) {
-                            self.projects.interrupted?[i].stage = stage
-                            self.persistProjects()
+                    }
+                }) { payload in
+                    _ = try Engine.run(payload, handle:handle, onProgress:{ value in
+                        DispatchQueue.main.async {
+                            guard self.importing === handle else { return }
+                            self.job?.update(value)
+                        }
+                    }) { stage in
+                        DispatchQueue.main.async {
+                            guard self.importing === handle else { return }
+                            self.job?.progress = nil
+                            self.job?.stage = stage
+                            self.previewInput(for:stage,folder:folder,owner:handle)
+                            if let i = self.projects.interrupted?.firstIndex(where:{ $0.id == pending.id }) {
+                                self.projects.interrupted?[i].stage = stage
+                                self.persistProjects()
+                            }
                         }
                     }
                 }
@@ -550,7 +605,8 @@ struct ImportView: View {
     }
 
     var cancelButton: some View {
-        Button(library.stopping ? "Stopping…" : library.job?.stage == nil ? "Cancel" : "Stop and save progress") { library.cancelImport() }
+        let stop = library.job?.scan?.imageFormat == nil ? "Stop and save progress" : "Stop processing"
+        return Button(library.stopping ? "Stopping…" : library.job?.stage == nil ? "Cancel" : stop) { library.cancelImport() }
             .keyboardShortcut(.cancelAction).disabled(library.stopping)
     }
 
@@ -597,13 +653,19 @@ struct ImportView: View {
                                 .accessibilityLabel(job.spokenStep(i,current:index))
                                 .foregroundStyle(i < index ? Color.green : i == index ? Color.white : Color.secondary)
                         }
+                        if stage == "denoise" && job.retryingDenoise {
+                            Text("Core ML stopped. Retrying noise reduction once using the saved project.")
+                        }
                         if stage == "color" {
                             Text("A new field may need a Gaia star catalogue download. Keep your internet connection active.")
                         }
                     }.frame(maxWidth:.infinity,alignment:.leading).padding(.vertical,8)
                 }.frame(minWidth:280,maxWidth:370)
             }.frame(maxHeight:380)
-            Text("Resume from the library. Darkroom checks completed steps before reusing them.").foregroundStyle(.secondary)
+            Text(scan.imageFormat == nil
+                 ? "Resume from the library. Darkroom checks completed steps before reusing them."
+                 : "If interrupted, restart from the library. Darkroom processes the image again from the beginning.")
+                .foregroundStyle(.secondary)
             cancelButton
         }.frame(maxWidth:700).padding(20)
     }

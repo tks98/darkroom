@@ -5,7 +5,7 @@ import SwiftUI
 func checkWorkspaceLayout(_ session: Session) {
     let library = Library()
     library.current = session
-    library.display()
+    precondition(library.shown === session.image)
     let window = NSWindow(contentRect:NSRect(x:0,y:0,width:980,height:520),
                           styleMask:.borderless, backing:.buffered, defer:false)
     func views(_ root:NSView) -> [NSView] {

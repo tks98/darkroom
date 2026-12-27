@@ -580,6 +580,33 @@ pub fn plate_solve(
     focal_mm: f64,
     pixel_um: f64,
 ) -> Result<(TanWcs, usize, f64)> {
+    plate_solve_impl(img_xy, cat, ra0, dec0, width, height, focal_mm, pixel_um, false)
+}
+
+pub(crate) fn solve_panel(
+    img_xy: &[(f64, f64)],
+    cat: &[GaiaXpStar],
+    ra0: f64,
+    dec0: f64,
+    width: usize,
+    height: usize,
+    focal_mm: f64,
+    pixel_um: f64,
+) -> Result<(TanWcs, usize, f64)> {
+    plate_solve_impl(img_xy, cat, ra0, dec0, width, height, focal_mm, pixel_um, true)
+}
+
+fn plate_solve_impl(
+    img_xy: &[(f64, f64)],
+    cat: &[GaiaXpStar],
+    ra0: f64,
+    dec0: f64,
+    width: usize,
+    height: usize,
+    focal_mm: f64,
+    pixel_um: f64,
+    mosaic: bool,
+) -> Result<(TanWcs, usize, f64)> {
     if img_xy.len() < 6 || cat.len() < 6 {
         return Err(StageError::new(format!(
             "plate solve: too few stars ({} image, {} catalogue)",
@@ -630,7 +657,11 @@ pub fn plate_solve(
     let mut best_m: Option<[[f64; 3]; 2]> = None;
     let mut best_inliers = 0usize;
     let mut checked = 0usize;
-    let stop_inliers = (img_xy.len() / 2).min(45);
+    let mut stop_inliers = (img_xy.len() / 2).min(45);
+    // A triangle alone must not stop the search on a sparse panel.
+    if mosaic {
+        stop_inliers = stop_inliers.max(6);
+    }
 
     'outer: for it in &img_tris {
         let gx = (it.ba / cell).floor() as i32;
@@ -733,6 +764,7 @@ pub fn plate_solve(
     for tol in [5.0, 2.5, 1.5] {
         let mut pairs = Vec::new();
         let mut matched_idx = Vec::new();
+        let mut nearest = mosaic.then(|| vec![None; img_xy.len()]);
         for ci in 0..cat_ra.len() {
             let Some((px, py)) = wcs.sky_to_pixel(cat_ra[ci], cat_dec[ci]) else { continue };
             if px < 4.0 || px >= (width as f64 - 4.0) || py < 4.0 || py >= (height as f64 - 4.0) {
@@ -751,15 +783,37 @@ pub fn plate_solve(
                 if let Some((xi, eta)) = tan_project_deg(cat_ra[ci], cat_dec[ci], wcs.crval1, wcs.crval2) {
                     let dx = img_xy[ii].0 - (crpix1 - 1.0);
                     let dy = img_xy[ii].1 - (crpix2 - 1.0);
+                    // Blends must not inflate a panel's support or bias its fit.
+                    if let Some(nearest) = &mut nearest {
+                        if let Some((k, distance)) = nearest[ii] {
+                            if best_d < distance {
+                                pairs[k] = (dx, dy, xi, eta);
+                                matched_idx[k] = (ci, ii);
+                                nearest[ii] = Some((k, best_d));
+                            }
+                            continue;
+                        }
+                        nearest[ii] = Some((pairs.len(), best_d));
+                    }
                     pairs.push((dx, dy, xi, eta));
                     matched_idx.push((ci, ii));
                 }
             }
         }
         if pairs.len() < 6 {
+            if mosaic {
+                return Err(StageError::new(format!(
+                    "only {} distinct star matches at {tol} px refinement (need 6)", pairs.len()
+                )));
+            }
             break;
         }
-        let Some((cx, cy)) = fit_affine_lsq(&pairs) else { break };
+        let Some((cx, cy)) = fit_affine_lsq(&pairs) else {
+            if mosaic {
+                return Err(StageError::new("singular plate refinement"));
+            }
+            break;
+        };
         let new_cd = [[cx[0], cx[1]], [cy[0], cy[1]]];
         let shift_wcs = TanWcs {
             crval1: wcs.crval1,
@@ -782,12 +836,17 @@ pub fn plate_solve(
                 let dx = px2 - img_xy[ii].0;
                 let dy = py2 - img_xy[ii].1;
                 sum_sq += dx * dx + dy * dy;
+            } else if mosaic {
+                return Err(StageError::new("cannot measure plate residual"));
             }
         }
         rms = (sum_sq / matched_idx.len() as f64).sqrt();
         n_final = matched_idx.len();
     }
 
+    if mosaic {
+        crate::mosaic::validate_panel(&wcs, rms, scale_deg)?;
+    }
     Ok((wcs, n_final, rms))
 }
 

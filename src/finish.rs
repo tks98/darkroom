@@ -175,48 +175,61 @@ fn galaxy_mask(lum: &[f32], w: usize, h: usize, sky: f32, sig: f32) -> Vec<f32> 
         .collect()
 }
 
-/// Mean over a (2r+1)-wide window along each row, with half-sample symmetric borders
-/// (d c b a | a b c d), the same as scipy's `uniform_filter(mode="reflect")`.
-fn box_rows(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; w * h];
-    let n = (2 * r + 1) as f64;
-    out.par_chunks_mut(w).enumerate().for_each(|(y, dst)| {
-        let row = &src[y * w..(y + 1) * w];
-        let at = |i: isize| -> f64 {
-            // reflect an index into 0..w
-            let period = 2 * w as isize;
-            let mut k = i.rem_euclid(period);
-            if k >= w as isize {
-                k = period - 1 - k;
-            }
-            row[k as usize] as f64
-        };
-        let mut sum: f64 = (-(r as isize)..=(r as isize)).map(at).sum();
-        for x in 0..w {
-            dst[x] = (sum / n) as f32;
-            let xi = x as isize;
-            sum += at(xi + r as isize + 1) - at(xi - r as isize);
-        }
-    });
-    out
-}
-
-fn transpose(src: &[f32], w: usize, h: usize) -> Vec<f32> {
-    let mut out = vec![0.0f32; w * h];
-    out.par_chunks_mut(h).enumerate().for_each(|(x, col)| {
-        for y in 0..h {
-            col[y] = src[y * w + x];
-        }
-    });
-    out
-}
-
-/// Box mean over a (2r+1) x (2r+1) window.
+/// Box mean with half-sample symmetric borders. Keep the running sums
+/// in f64 and round to f32 between passes, as in the transposed version.
 pub fn box_mean(src: &[f32], w: usize, h: usize, r: usize) -> Vec<f32> {
-    let rows = box_rows(src, w, h, r);
-    let t = transpose(&rows, w, h);
-    let cols = box_rows(&t, h, w, r);
-    transpose(&cols, h, w)
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let reflect = |i: isize, len: usize| {
+        let period = 2 * len as isize;
+        let k = i.rem_euclid(period);
+        k.min(period - 1 - k) as usize
+    };
+    let n = (2 * r + 1) as f64;
+    let radius = r as isize;
+    // Reuse the column pairs for every row, including radii larger than w.
+    let shifts: Vec<_> = (1..w).map(|x| {
+        (reflect(x as isize + radius, w), reflect(x as isize - 1 - radius, w))
+    }).collect();
+    let mut rows = vec![0.0; w * h];
+    rows.par_chunks_mut(w).enumerate().for_each(|(y, dst)| {
+        let row = &src[y * w..(y + 1) * w];
+        let mut sum: f64 = (-radius..=radius).map(|i| row[reflect(i, w)] as f64).sum();
+        dst[0] = (sum / n) as f32;
+        for (v, &(add, remove)) in dst[1..].iter_mut().zip(&shifts) {
+            sum += row[add] as f64 - row[remove] as f64;
+            *v = (sum / n) as f32;
+        }
+    });
+
+    // One accumulator per column lets both input and output stream in row
+    // order, without two full-image transposes or restarting sums mid-column.
+    let row = |i| {
+        let start = reflect(i, h) * w;
+        &rows[start..start + w]
+    };
+    // Match the signed-zero identity of the horizontal iterator sum.
+    let mut sums = vec![-0.0f64; w];
+    for i in -radius..=radius {
+        for (sum, &v) in sums.iter_mut().zip(row(i)) {
+            *sum += v as f64;
+        }
+    }
+    let mut out = vec![0.0; w * h];
+    for (y, dst) in out.chunks_exact_mut(w).enumerate() {
+        if y != 0 {
+            let add = row(y as isize + radius);
+            let remove = row(y as isize - 1 - radius);
+            for x in 0..w {
+                sums[x] += add[x] as f64 - remove[x] as f64;
+            }
+        }
+        for (v, &sum) in dst.iter_mut().zip(&sums) {
+            *v = (sum / n) as f32;
+        }
+    }
+    out
 }
 
 /// Self-guided filter (He, Sun and Tang): an edge-preserving blur of `p`. Edges with a local
@@ -579,6 +592,13 @@ pub fn render_finish<F: FnMut(&str)>(
     let sat = p.sat as f32;
 
     let apply_base_tone = |src: &[f32]| -> Vec<f32> {
+        let compressed;
+        let src = if p.hdr > 0.0 {
+            compressed = hdr_compress(src, w, h, p.hdr);
+            &compressed
+        } else {
+            src
+        };
         let mut g = vec![0.0f32; src.len()];
         g.par_chunks_mut(3)
             .zip(src.par_chunks(3))
@@ -601,13 +621,13 @@ pub fn render_finish<F: FnMut(&str)>(
         log(&format!("palette {}", p.palette));
     }
     let (mut out_img, ref_for_crop, ref_name) = if p.stars == "keep" {
-        let mut g = apply_base_tone(&hdr_compress(&orig.data, w, h, p.hdr));
+        let mut g = apply_base_tone(&orig.data);
         apply_palette(&mut g, &p.palette);
-        let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
-        let mut lcopy = lum.clone();
-        let sky = median_f32(&mut lcopy);
-        let gm = galaxy_mask(&lum, w, h, sky, sky_sigma(&lum, sky));
         if p.neutral {
+            let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
+            let mut lcopy = lum.clone();
+            let sky = median_f32(&mut lcopy);
+            let gm = galaxy_mask(&lum, w, h, sky, sky_sigma(&lum, sky));
             neutralize(&mut g, &gm, &mut log);
         }
         (RgbImage::new(w, h, g), orig, "stretched")
@@ -633,7 +653,7 @@ pub fn render_finish<F: FnMut(&str)>(
         // HDR and palette mapping work on the starless nebula layer only, so recombined stars keep
         // their natural colour. (With stars = "keep" there is no starless layer, so the palette
         // above recolours the stars too.)
-        let mut g = apply_base_tone(&hdr_compress(&sl.data, w, h, p.hdr));
+        let mut g = apply_base_tone(&sl.data);
         apply_palette(&mut g, &p.palette);
         let lum: Vec<f32> = g.chunks_exact(3).map(|c| (c[0] + c[1] + c[2]) * (1.0 / 3.0)).collect();
         let mut lcopy = lum.clone();

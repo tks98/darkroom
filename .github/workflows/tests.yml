@@ -22,7 +22,7 @@ jobs:
   rust:
     name: cargo test & build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 25
+    timeout-minutes: 35
     strategy:
       fail-fast: false
       matrix:
@@ -37,8 +37,19 @@ jobs:
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
       - name: Test
         run: cargo test --locked
+      - name: Desktop editing and workspace contract
+        run: cargo test --locked --example workspace
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Compile the native Windows editor and XAML
+        if: runner.os == 'Windows'
+        run: dotnet build windows/Darkroom.csproj -c Release
+      - name: Test the native Linux editor and library
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libadwaita-1-dev
+          cargo test --manifest-path linux/Cargo.toml --locked
       - name: Native editor integration checks
         if: runner.os == 'macOS'
         run: bash macos/test.sh

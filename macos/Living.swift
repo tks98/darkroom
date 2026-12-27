@@ -16,7 +16,7 @@ extension Session {
         }
         guard values != initial else { return }
         history.record(values)
-        try history.save(historyFile)
+        history = try history.save(historyFile)
     }
 }
 

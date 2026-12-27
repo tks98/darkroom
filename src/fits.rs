@@ -28,7 +28,108 @@ pub struct FitsHeader {
     pub history: Vec<String>,
 }
 
+fn unsupported_wcs_key(key: &str) -> bool {
+    matches!(key, "A_ORDER" | "B_ORDER" | "AP_ORDER" | "BP_ORDER")
+        || ["PV1_", "PV2_", "CPDIS", "D2IMDIS"].iter().any(|prefix| key.starts_with(prefix))
+}
+
 impl FitsHeader {
+    /// A missing duration makes the total unknown. Mixed stacks have no common EXPTIME.
+    pub(crate) fn set_stack_exposures(&mut self, exposures: impl Iterator<Item = Option<f64>>) {
+        for key in ["EXPTIME", "EXPOSURE", "LIVETIME"] {
+            self.remove(key);
+        }
+        let mut common = None;
+        let mut total = 0.0;
+        for exposure in exposures {
+            let Some(seconds) = exposure else { return };
+            if total == 0.0 {
+                common = Some(seconds);
+            } else if common != Some(seconds) {
+                common = None;
+            }
+            total += seconds;
+        }
+        if total.is_finite() && total > 0.0 {
+            self.set_f64("LIVETIME", total);
+            if let Some(seconds) = common {
+                self.set_f64("EXPTIME", seconds);
+            }
+        }
+    }
+
+    pub(crate) fn clear_wcs(&mut self) {
+        self.cards.retain(|k, _| !unsupported_wcs_key(k));
+        for key in ["CTYPE1", "CTYPE2", "CUNIT1", "CUNIT2", "RADESYS", "EQUINOX", "LONPOLE", "LATPOLE",
+            "CRVAL1", "CRVAL2", "CRPIX1", "CRPIX2", "CDELT1", "CDELT2", "CD1_1",
+            "CD1_2", "CD2_1", "CD2_2", "PC1_1", "PC1_2", "PC2_1", "PC2_2",
+            "CROTA1", "CROTA2", "PLTSOLVD"] {
+            self.remove(key);
+        }
+    }
+
+    const CD: [&'static str; 4] = ["CD1_1", "CD1_2", "CD2_1", "CD2_2"];
+
+    /// Only propagate solutions representable by the writer's safe keyword set.
+    fn supported_reference_pixel(&self) -> Option<[f64; 2]> {
+        const PC: [&str; 4] = ["PC1_1", "PC1_2", "PC2_1", "PC2_2"];
+        let has_cd = Self::CD.iter().any(|k| self.cards.contains_key(*k));
+        let has_pc = PC.iter().any(|k| self.cards.contains_key(*k));
+        let supported = matches!((self.get_str("CTYPE1"), self.get_str("CTYPE2")),
+            (Some("RA---TAN"), Some("DEC--TAN")) | (Some("LINEAR"), Some("LINEAR")) | (None, None));
+        if !supported || self.get_str("PLTSOLVD") == Some("F")
+            || self.cards.keys().any(|key| unsupported_wcs_key(key))
+            || (has_cd && has_pc) {
+            return None;
+        }
+        self.get_f64("CRVAL1")?;
+        let dec = self.get_f64("CRVAL2")?;
+        // TAN headers often spell out the default pole. Other pole choices
+        // cannot be discarded without changing the solution.
+        if self.cards.contains_key("LONPOLE") || self.cards.contains_key("LATPOLE") {
+            if self.get_str("CTYPE1") != Some("RA---TAN")
+                || (self.cards.contains_key("LONPOLE") && self.get_f64("LONPOLE")? != if dec == 90. { 0. } else { 180. })
+                || (self.cards.contains_key("LATPOLE") && self.get_f64("LATPOLE")? != dec) {
+                return None;
+            }
+        }
+        for k in ["CROTA1", "CROTA2", "CDELT1", "CDELT2"] {
+            if self.cards.contains_key(k) {
+                self.get_f64(k)?;
+            }
+        }
+        if !has_cd && (self.get_f64("CDELT1")? == 0.0 || self.get_f64("CDELT2")? == 0.0) {
+            return None;
+        }
+        // Unspecified CD elements default to zero. PC defaults to identity.
+        let keys = if has_cd { Self::CD } else { PC };
+        let mut m = if has_cd { [0.; 4] } else { [1., 0., 0., 1.] };
+        for (entry, key) in m.iter_mut().zip(keys) {
+            if self.cards.contains_key(key) {
+                *entry = self.get_f64(key)?;
+            }
+        }
+        let det = m[0] * m[3] - m[1] * m[2];
+        (det.is_finite() && det != 0.).then_some([self.get_f64("CRPIX1")?, self.get_f64("CRPIX2")?])
+    }
+
+    pub(crate) fn transform_wcs(&mut self, ox: i32, oy: i32, drizzle: usize) {
+        let Some([cx, cy]) = self.supported_reference_pixel() else {
+            self.clear_wcs();
+            return;
+        };
+        // FITS centres are one-based. Scale distances from the first pixel edge.
+        let scale = drizzle as f64;
+        for (key, offset, value) in [("CRPIX1", ox, cx), ("CRPIX2", oy, cy)] {
+            self.set_f64(key, (value - offset as f64 - 0.5) * scale + 0.5);
+        }
+        for key in Self::CD.into_iter().chain(["CDELT1", "CDELT2"]) {
+            if let Some(value) = self.get_f64(key) {
+                self.set_f64(key, value / scale);
+            }
+        }
+    }
+
     pub fn get_str(&self, key: &str) -> Option<&str> {
         self.cards.get(key).map(|s| s.as_str())
     }
@@ -508,9 +609,14 @@ pub(crate) fn build_header_bytes(
             }
         }
         if let Some(sc) = stack_count {
-            if let Some(e) = rh.get_f64("EXPTIME").or_else(|| rh.get_f64("EXPOSURE")) {
+            let exposure = rh.get_f64("EXPTIME").or_else(|| rh.get_f64("EXPOSURE"));
+            if let Some(e) = exposure {
                 push_card(&mut hdr, &fmt_f64_card("EXPTIME", e));
-                push_card(&mut hdr, &fmt_f64_card("LIVETIME", e * (sc as f64)));
+            }
+            // Light stacks supply a measured total. Calibration masters use uniform subs.
+            let total = if channels == 3 { rh.get_f64("LIVETIME") } else { None };
+            if let Some(seconds) = total.or_else(|| exposure.map(|e| e * sc as f64)) {
+                push_card(&mut hdr, &fmt_f64_card("LIVETIME", seconds));
             }
         }
         for &key in SAFE_NUM_KEYS {
@@ -554,14 +660,26 @@ fn write_planes_atomic(
     planes: &[&[f32]],
     hdr: &[u8],
 ) -> Result<()> {
-    let npix = width * height;
-    for p in planes {
-        if p.len() != npix {
-            return Err(StageError::new(
-                "plane buffer length mismatch when writing FITS",
-            ));
-        }
+    let npix = width.checked_mul(height).ok_or_else(|| StageError::new("FITS size overflow"))?;
+    if planes.iter().any(|p| p.len() != npix) {
+        return Err(StageError::new("plane buffer length mismatch when writing FITS"));
     }
+    write_samples_atomic(path, npix, planes.len(), hdr, false, |c, i| planes[c][i])
+}
+
+// The data and endian conversion buffers stay bounded even for large mosaics.
+// General FITS exports historically sanitize nonfinite values. Computed blends
+// instead fail before publication, so a bad prediction cannot replace an image.
+fn write_samples_atomic(
+    path: &Path,
+    npix: usize,
+    channels: usize,
+    hdr: &[u8],
+    reject_nonfinite: bool,
+    sample: impl Fn(usize, usize) -> f32 + Sync,
+) -> Result<()> {
+    let data_bytes = npix.checked_mul(channels).and_then(|n| n.checked_mul(4))
+        .ok_or_else(|| StageError::new("FITS size overflow"))?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             fs::create_dir_all(parent)?;
@@ -572,25 +690,25 @@ fn write_planes_atomic(
         let f = File::create(&tmp)?;
         let mut w = BufWriter::with_capacity(4 << 20, f);
         w.write_all(hdr)?;
-        let mut be_words: Vec<u32> = vec![0u32; npix];
-        for plane in planes {
-            if npix >= 262_144 {
-                be_words
-                    .par_iter_mut()
-                    .zip(plane.par_iter())
-                    .for_each(|(dst, &v)| {
-                        let clean = if v.is_finite() { v } else { 0.0 };
-                        *dst = clean.to_bits().to_be();
-                    });
-            } else {
-                for (dst, &v) in be_words.iter_mut().zip(plane.iter()) {
-                    let clean = if v.is_finite() { v } else { 0.0 };
-                    *dst = clean.to_bits().to_be();
-                }
+        let mut be_words = vec![0u32; npix.min(1 << 20)];
+        for c in 0..channels {
+            for start in (0..npix).step_by(1 << 20) {
+                let n = (npix - start).min(be_words.len());
+                let words = &mut be_words[..n];
+                words.par_chunks_mut(16_384).enumerate().try_for_each(|(block, chunk)| {
+                    let offset = start + block * 16_384;
+                    for (i, word) in chunk.iter_mut().enumerate() {
+                        let v = sample(c, offset + i);
+                        if reject_nonfinite && !v.is_finite() {
+                            return Err(StageError::new("nonfinite FITS output sample"));
+                        }
+                        *word = if v.is_finite() { v.to_bits().to_be() } else { 0 };
+                    }
+                    Ok::<_, StageError>(())
+                })?;
+                w.write_all(bytemuck::cast_slice(words))?;
             }
-            w.write_all(bytemuck::cast_slice(&be_words))?;
         }
-        let data_bytes = planes.len() * npix * 4;
         let pad = (BLOCK - (data_bytes % BLOCK)) % BLOCK;
         if pad > 0 {
             w.write_all(&vec![0u8; pad])?;
@@ -638,19 +756,26 @@ pub fn write_hwc_f32_fits(
     ref_header: Option<&FitsHeader>,
     history: &[String],
 ) -> Result<()> {
-    let npix = width * height;
-    if hwc.len() != npix * 3 {
+    let npix = width.checked_mul(height).ok_or_else(|| StageError::new("FITS size overflow"))?;
+    if npix.checked_mul(3) != Some(hwc.len()) {
         return Err(StageError::new("HWC buffer length mismatch when writing FITS"));
     }
-    let mut r = vec![0.0f32; npix];
-    let mut g = vec![0.0f32; npix];
-    let mut b = vec![0.0f32; npix];
-    for i in 0..npix {
-        r[i] = hwc[i * 3];
-        g[i] = hwc[i * 3 + 1];
-        b[i] = hwc[i * 3 + 2];
-    }
-    write_rgb_f32_fits(path, width, height, &r, &g, &b, ref_header, None, history)
+    let hdr = build_header_bytes(width, height, 3, ref_header, history, None);
+    write_samples_atomic(path, npix, 3, &hdr, false, |c, i| hwc[3 * i + c])
+}
+
+/// Stream computed RGB samples directly into a temporary FITS in plane order.
+/// The callback receives a channel and a linear pixel index in FITS orientation.
+pub(crate) fn write_computed_rgb_fits(
+    path: &Path,
+    header: &FitsHeader,
+    history: &[String],
+    sample: impl Fn(usize, usize) -> f32 + Sync,
+) -> Result<()> {
+    let (w, h) = (header.width, header.height);
+    let npix = w.checked_mul(h).ok_or_else(|| StageError::new("FITS size overflow"))?;
+    let hdr = build_header_bytes(w, h, 3, Some(header), history, None);
+    write_samples_atomic(path, npix, 3, &hdr, true, sample)
 }
 
 /// Write a 32-bit float 2D monochrome / CFA FITS (`(height, width)`) atomically.
@@ -670,6 +795,73 @@ pub fn write_mono_f32_fits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn streamed_planes_match_interleaved_and_failed_write_preserves_destination() {
+        let path = temp_beside(&std::env::temp_dir().join("chunked.fit"));
+        let (w, h) = (1025, 1025); // one full chunk, a partial chunk, and FITS block padding
+        let planes: Vec<_> = (0..3).map(|c| {
+            (0..w * h).map(|i| (i + c * w * h) as f32 / 65536.).collect::<Vec<_>>()
+        }).collect();
+        let rgb: Vec<_> = (0..w * h).flat_map(|i| [planes[0][i], planes[1][i], planes[2][i]]).collect();
+        write_rgb_f32_fits(&path, w, h, &planes[0], &planes[1], &planes[2], None, None, &[]).unwrap();
+        let expected = fs::read(&path).unwrap();
+        assert_eq!(expected.len() % BLOCK, 0);
+        write_hwc_f32_fits(&path, w, h, &rgb, None, &[]).unwrap();
+        assert!(fs::read(&path).unwrap() == expected);
+        let image = read_fits(&path).unwrap();
+        assert!(image.to_hwc().unwrap() == rgb);
+        let result = write_computed_rgb_fits(&path, &image.header, &[], |c, i| {
+            if c == 2 && i == w * h - 1 { f32::INFINITY } else { 0. }
+        });
+        assert!(result.is_err());
+        assert!(fs::read(&path).unwrap() == expected);
+        fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn stack_exposures_drop_stale_totals_when_a_duration_is_unknown() {
+        let mut hdr = FitsHeader::default();
+        hdr.set_f64("EXPOSURE", 17.);
+        hdr.set_stack_exposures([Some(2.5), Some(2.5)].into_iter());
+        assert_eq!(hdr.get_f64("EXPTIME"), Some(2.5));
+        assert_eq!(hdr.get_f64("LIVETIME"), Some(5.));
+        hdr.set_stack_exposures([Some(2.5), None].into_iter());
+        for key in ["EXPTIME", "EXPOSURE", "LIVETIME"] {
+            assert_eq!(hdr.get_str(key), None);
+        }
+    }
+
+    #[test]
+    fn stack_scales_cdelt_and_preserves_pc_but_drops_unsupported_solutions() {
+        let mut hdr = FitsHeader::default();
+        hdr.set_str("CTYPE1", "RA---TAN");
+        hdr.set_str("CTYPE2", "DEC--TAN");
+        hdr.set_str("PLTSOLVD", "T");
+        hdr.set_f64("RA", 42.);
+        for (k, value) in [
+            ("CRVAL1", 42.), ("CRVAL2", 17.), ("CRPIX1", 20.), ("CRPIX2", 22.),
+            ("CDELT1", -0.001), ("CDELT2", 0.001), ("PC1_2", 0.12), ("PC2_1", -0.12),
+        ] {
+            hdr.set_f64(k, value);
+        }
+        hdr.set_f64("LONPOLE", 180.);
+        hdr.set_f64("LATPOLE", 17.);
+        hdr.transform_wcs(-4, 2, 2);
+        assert_eq!(hdr.get_f64("CRPIX1"), Some(47.5));
+        assert_eq!(hdr.get_f64("CRPIX2"), Some(39.5));
+        assert_eq!(hdr.get_f64("CDELT1"), Some(-0.0005));
+        assert_eq!(hdr.get_f64("CDELT2"), Some(0.0005));
+        assert_eq!(hdr.get_f64("PC1_2"), Some(0.12));
+        for (k, value) in [("CTYPE1", "RA---TAN-SIP"), ("PV1_1", "1"), ("CRPIX1", "NaN"),
+            ("CDELT2", "0"), ("LONPOLE", "15"), ("PLTSOLVD", "F"), ("PC2_1", "invalid")] {
+            let mut unsupported = hdr.clone();
+            unsupported.set_str(k, value);
+            unsupported.transform_wcs(1, 1, 2);
+            assert_eq!(unsupported.cards.len(), 1, "{k}");
+            assert_eq!(unsupported.get_f64("RA"), Some(42.));
+        }
+    }
 
     #[test]
     fn roundtrip_rgb_and_privacy_filter() {

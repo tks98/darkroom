@@ -3,14 +3,14 @@
 Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your computer.
 
 <p align="center">
-  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.24-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
-  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.9-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
-  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.1/Darkroom-0.1.0-beta.1-build.15-linux-amd64.deb"><img src="docs/images/button_linux_2026-12-21.svg" width="276" alt="Download Darkroom for Linux (Ubuntu DEB)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.0-beta.2-build.25-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.20-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.0-beta.2-build.19-linux-amd64.deb"><img src="docs/images/button_linux_2026-12-21.svg" width="276" alt="Download Darkroom for Linux (Ubuntu DEB)"></a>
 </p>
 
 <p align="center">
-  Beta 1 · Apple silicon, macOS 14+ · Windows 11 x64 · Ubuntu 24.04 amd64<br>
-  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/desktop-beta.1">Release notes and checksums</a>
+  Beta 2 · Apple silicon, macOS 14+ · Windows 11 x64 · Ubuntu 24.04 amd64<br>
+  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/desktop-beta.2">Release notes and checksums</a>
 </p>
 
 ## Example photographs
@@ -30,6 +30,12 @@ I photographed Andromeda (left) and Orion (right) with a Seestar S30 Pro under a
 The Andromeda comparison uses one night in Seestar and three in Darkroom. Both Orion stacks use two nights, with different frame counts. The examples show what I got from each workflow. The exposure times and processing settings differ. [Tuning](docs/tuning.md#colour-and-sharpening) covers the colour and sharpening choices.
 
 </details>
+
+## What’s new in Beta 2
+
+You can now review individual exposures, combine nights and save multiple edits on all three desktops. Start with a Seestar folder or open a single photograph. Compare your edits with the original, then export the version you like. See [Mac editing](macos/README.md#one-editing-session) or the [Windows and Linux editor](docs/desktop-editor.md).
+
+**Upgrading from Beta 1?** Back up your projects and library first. You can open a finished photograph offline. Resuming an older stack needs the original exposures and can take as long as a new run. [Upgrade guide and release notes](docs/releases/desktop-beta.2.md)
 
 ## Your first photograph
 

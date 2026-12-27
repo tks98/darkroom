@@ -9,6 +9,7 @@ Start with a folder of original Seestar exposures and follow Orion from import t
 
 ## Go further
 
+- [Add another night, compare edits and save versions on Windows or Linux](../docs/desktop-editor.md)
 - [Compare your result with photographs from other Seestar sessions](../docs/gallery.md)
 - [Combine more nights in a Mac project](../macos/README.md#living-projects)
 - [Fine-tune curves, stars and background on Mac](../macos/README.md#selective-edits)

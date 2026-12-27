@@ -13,9 +13,10 @@ use crate::config::{
     self, camera_preset_names, is_preset_path, load_camera, parse_balance, parse_center,
     parse_crop_spec, render_config, resolve, CropSpec, Settings, Val, CONFIG_NAME,
 };
-use crate::darks::{self, Survey};
+use crate::darks;
 use crate::error::{Result, StageError};
 use crate::finish::{run_finish, FinishParams};
+use crate::import::exposures;
 use crate::mosaic;
 use crate::onnx::{run_bge, run_deconv, run_denoise};
 use crate::paths::{
@@ -46,8 +47,8 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
-        // 5: automatic mosaic crops exclude shallow edges. Other stacks still use v4.
-        "stack" => 5,
+        // 7: retain RGB precision and fractional offsets before GPU rejection.
+        "stack" => 7,
         // Retry weak Gaia solutions before SPCC.
         "color" => 3,
         // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.
@@ -65,14 +66,21 @@ pub fn algorithm_version(stage: &str) -> u32 {
     }
 }
 
-pub fn select_subs(subs: &Path, sub_glob: &str) -> (Vec<PathBuf>, bool) {
-    let every = darks::list_subs(subs, "*.fit");
-    let chosen = darks::list_subs(subs, sub_glob);
-    if !chosen.is_empty() {
-        (darks::unique_lights(chosen), true)
-    } else {
-        (darks::unique_lights(every), false)
+// Resolve the glob once. A failed scan must not trigger the all-FITS fallback.
+fn discover(subs: &Path, glob: &str, work: Option<&Path>) -> Result<(Vec<PathBuf>, bool)> {
+    if exposures::is_list(subs) {
+        return Ok((exposures::read(subs, work)?, true));
     }
+    let files = darks::list_subs(subs, glob)?;
+    if files.is_empty() && glob != "*.fit" {
+        return Ok((darks::list_subs(subs, "*.fit")?, false));
+    }
+    Ok((files, true))
+}
+
+pub fn select_subs(subs: &Path, glob: &str) -> Result<(Vec<PathBuf>, bool)> {
+    let (files, matched) = discover(subs, glob, None)?;
+    Ok((if exposures::is_list(subs) { files } else { darks::unique_lights(files) }, matched))
 }
 
 pub fn selection_digest(files: &[PathBuf]) -> String {
@@ -171,6 +179,11 @@ pub fn finish_params_from_settings(s: &Settings) -> Result<FinishParams> {
 }
 
 pub struct StackTable {
+    // One checked selection for the skip key, input timestamps and actual stack.
+    files: Vec<PathBuf>,
+    matched: bool,
+    protected: Vec<PathBuf>,
+    sources: serde_json::Value,
     pub subs: PathBuf,
     pub cal: Calibration,
     pub calibration_digest: Option<String>,
@@ -201,28 +214,29 @@ fn calibration_paths<'a>(
     cal.dark.iter().chain(other_darks).chain(&cal.bias).chain(&cal.flats)
 }
 
-fn lights_survey(subs: &Path, glob: &str) -> Result<Survey> {
-    if !subs.is_dir() {
-        return Err(StageError::new(format!(
-            "subs directory not found: {}",
-            subs.display()
-        )));
+fn scan_error(work: Option<&Path>, error: StageError) -> StageError {
+    let count = work.and_then(|w| fs::read(w.join("logs/stack.params.json")).ok())
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .and_then(|v| v["params"]["subs_count"].as_u64());
+    match count {
+        Some(n) => StageError::new(format!("{error}. The previous stack used a selection of {n} exposures. Check the source folders before retrying.")),
+        None => error,
     }
-    let (files, _) = select_subs(subs, glob);
-    if files.is_empty() {
-        return Err(StageError::new(format!(
-            "no FITS files (*.fit, *.fits, *.fts) in {}",
-            subs.display()
-        )));
-    }
-    darks::survey(&files)
 }
 
 pub fn build_stack_table(s: &Settings, work: Option<&Path>, force_masters: bool) -> Result<StackTable> {
-    stack_table(s, work, force_masters, None)
+    stack_table(s, work, force_masters, None, "stack", false)
 }
 
-fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_dir: Option<&Path>) -> Result<StackTable> {
+pub(crate) fn stack_for_output(s: &Settings, work: &Path, stem: &str, maps: bool) -> Result<StackTable> {
+    stack_table(s, Some(work), false, None, stem, maps)
+}
+
+fn stack_table(
+    s: &Settings, work: Option<&Path>, force_masters: bool, preview_dir: Option<&Path>,
+    stem: &str, maps: bool,
+) -> Result<StackTable> {
+    validate_stem(stem, "stack")?;
     let subs_s = s.get_str("target", "subs").ok_or_else(|| {
         StageError::new(
             "the stack stage needs --subs and --dark (or --dark-library / --no-dark), or [target] subs and dark in darkroom.toml",
@@ -233,39 +247,39 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
             "the stack stage needs --subs and --dark (or --dark-library / --no-dark), or [target] subs and dark in darkroom.toml",
         )
     })?;
-    let subs = resolve_path(&expand_str(subs_s));
+    let subs = exposures::resolve(&expand_str(subs_s));
     if work.is_some_and(|w| resolve_path(w).starts_with(&subs)) {
         return Err(StageError::new("choose a work directory outside the raw subs folder"));
     }
     let glob = s.camera_meta.sub_glob.clone();
-    let mut sv: Option<Survey> = None;
-
-    let dark: Option<PathBuf> = if dark_s == "none" {
+    let (lights, matched) = discover(&subs, &glob, work).map_err(|e| scan_error(work, e))?;
+    if lights.is_empty() {
+        return Err(scan_error(work, StageError::new(format!(
+            "no FITS files (*.fit, *.fits, *.fts) in {}", subs.display()
+        ))));
+    }
+    let files = if exposures::is_list(&subs) {
+        lights.clone()
+    } else {
+        darks::unique_lights(lights.clone())
+    };
+    let mut sv = None;
+    let mut dark_candidates = Vec::new();
+    let mut library = None;
+    let dark = if dark_s == "none" {
         println!("dark: none (stacking without dark subtraction)");
         None
     } else if dark_s == "auto" {
-        let lib_s = s.get_str("target", "dark_library").ok_or_else(|| {
-            StageError::new(
-                "dark = \"auto\" needs a dark library: set [target] dark_library or pass --dark-library DIR",
-            )
-        })?;
-        let survey = lights_survey(&subs, &glob)?;
-        if survey.exposures.len() > 1 {
-            return Err(StageError::new(
-                "the subs have more than one exposure time; stack them separately or give one master dark with --dark",
-            ));
-        }
-        let picked = darks::select_dark(
-            &expand_str(lib_s),
-            &s.camera_meta,
-            survey.exposure(),
-            survey.gain(),
-            survey.temp_median,
-            Some(&survey),
-            |m| println!("{m}"),
-        )?;
+        let lib_s = s.get_str("target", "dark_library").ok_or_else(|| StageError::new(
+            "dark = \"auto\" needs a dark library: set [target] dark_library or pass --dark-library DIR",
+        ))?;
+        let lib = expand_str(lib_s);
+        let survey = darks::survey(&files)?;
+        let (picked, candidates) = crate::stack_sources::pick_darks(&lib, s, &survey, |m| println!("{m}"))?;
+        dark_candidates = candidates;
         sv = Some(survey);
-        Some(resolve_path(&picked))
+        library = Some(resolve_path(&lib));
+        Some(picked)
     } else {
         Some(resolve_path(&expand_str(dark_s)))
     };
@@ -279,20 +293,30 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
         .filter(|&v| v != "none")
         .map(|v| resolve_path(&expand_str(v)));
 
+    let supplied = [dark.as_deref(), bias_opt.as_deref(), flats_opt.as_deref()];
+    let mosaic_on = s.get_bool("stack", "mosaic");
+    let crop_coverage = s.get_i64("stack", "crop_coverage") as u8;
+    let mosaic_crop = s.get_str("stack", "mosaic_crop").unwrap_or("auto");
+    let protected: Vec<_> = supplied.iter().flatten().map(|p| p.to_path_buf())
+        .chain(s.config_path.iter().cloned()).chain(library.iter().cloned()).collect();
     if let Some(w) = work {
         let work_dir = resolve_path(w);
-        for source in dark.iter().chain(&bias_opt).chain(&flats_opt) {
-            if source.is_dir() && work_dir.starts_with(source) {
-                return Err(StageError::new("choose a work directory outside the calibration frames"));
-            }
+        if supplied.into_iter().flatten().chain(library.as_deref())
+            .any(|source| source.is_dir() && work_dir.starts_with(source))
+        {
+            return Err(StageError::new("choose a work directory outside the calibration frames"));
+        }
+        if preview_dir.is_none() {
+            let inputs = lights.iter().chain([&subs]).chain(&protected)
+                .chain(dark_candidates.iter().map(|(_, p)| p));
+            crate::stack_guard::check(&work_dir, stem,
+                mosaic_on && crop_coverage == 0 && mosaic_crop != "none",
+                maps, supplied, inputs.map(PathBuf::as_path))?;
         }
     }
     let cal = if dark.is_some() || bias_opt.is_some() || flats_opt.is_some() {
-        if sv.is_none() && subs.is_dir() {
-            match lights_survey(&subs, &glob) {
-                Ok(survey) => sv = Some(survey),
-                Err(e) => println!("WARNING: cannot check calibration frames against lights: {e}"),
-            }
+        if sv.is_none() {
+            sv = Some(darks::survey(&files)?);
         }
         calib::prepare_for_stack(
             work,
@@ -309,50 +333,30 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
         Calibration::default()
     };
 
-    let mosaic_on = s.get_bool("stack", "mosaic");
     let framing_s = s.get_str("stack", "framing").unwrap_or("min");
-    let crop_coverage = s.get_i64("stack", "crop_coverage") as u8;
     let framing = if mosaic_on || crop_coverage > 0 {
         Framing::Max
     } else {
         Framing::parse(framing_s).unwrap_or(Framing::Min)
     };
 
-    let dark_candidates = if dark_s == "auto" {
-        if let Some(lib_s) = s.get_str("target", "dark_library") {
-            let lib = resolve_path(&expand_str(lib_s));
-            if let Ok(cands) = darks::select_dark_candidates(
-                &lib,
-                &s.camera_meta,
-                sv.as_ref().and_then(|x| x.exposure()),
-                sv.as_ref().and_then(|x| x.gain()),
-                sv.as_ref(),
-            ) {
-                cands
-                    .into_iter()
-                    .filter_map(|d| d.temp.map(|t| (t, resolve_path(&d.path))))
-                    .collect()
-            } else {
-                Vec::new()
-            }
-        } else {
-            Vec::new()
-        }
-    } else {
-        Vec::new()
-    };
-
     // A replacement master can carry an older timestamp than the existing stack.
     let mut master_hash = Sha1::new();
-    let mut has_masters = false;
+    let mut hashes = HashMap::new();
     for path in calibration_paths(&cal, &dark_candidates) {
-        calib::hash_frame_identity(&mut master_hash, path, path)?;
-        has_masters = true;
+        hashes.insert(path.as_path(), calib::hash_frame_identity(&mut master_hash, path, path)?);
     }
+    let calibration_digest = (!hashes.is_empty()).then(|| hex::encode(master_hash.finalize()));
+    let sources = if preview_dir.is_none() {
+        crate::stack_sources::capture(&cal, supplied, &hashes, &dark_candidates, library.as_ref().and(sv.as_ref()))?
+    } else {
+        serde_json::Value::Null
+    };
     Ok(StackTable {
+        files, matched, protected, sources,
         subs,
         cal,
-        calibration_digest: has_masters.then(|| hex::encode(master_hash.finalize())),
+        calibration_digest,
         dark_candidates,
         sub_glob: glob,
         framing,
@@ -362,7 +366,7 @@ fn stack_table(s: &Settings, work: Option<&Path>, force_masters: bool, preview_d
         keep_bkg: s.get_f64("stack", "keep_bkg"),
         keep_stars: s.get_f64("stack", "keep_stars"),
         mosaic: mosaic_on,
-        mosaic_crop: s.get_str("stack", "mosaic_crop").unwrap_or("auto").to_string(),
+        mosaic_crop: mosaic_crop.to_owned(),
         focal: s.get_f64("color", "focal"),
         pixel: s.get_f64("color", "pixel"),
         drizzle: s.get_i64("stack", "drizzle").max(1) as usize,
@@ -396,7 +400,7 @@ pub(crate) fn preview_stack(work: &Path, s: &Settings, frames: bool) -> Result<(
         dir.mode(0o700);
     }
     dir.create(&scratch)?;
-    let result = stack_table(s, Some(work), false, Some(&scratch)).and_then(|table| {
+    let result = stack_table(s, Some(work), false, Some(&scratch), "stack", false).and_then(|table| {
         stack_with_report(work, &table, "stack", Some(Report { only: true, frames }), false)
     });
     let cleanup = fs::remove_dir_all(&scratch);
@@ -414,23 +418,17 @@ pub(crate) fn stack_with_report(
 ) -> Result<()> {
     let work = resolve_path(work);
     let preview = report.is_some_and(|r| r.only);
+    let sub_files = table.files.clone();
     if !preview {
+        validate_stem(out_stem, "stack")?;
+        let inputs = sub_files.iter().chain(&table.protected)
+            .chain(calibration_paths(&table.cal, &table.dark_candidates));
+        crate::stack_guard::check(&work, out_stem,
+            table.mosaic && table.crop_coverage == 0 && table.mosaic_crop != "none",
+            maps, [None; 3], inputs.map(PathBuf::as_path))?;
         fs::create_dir_all(&work)?;
     }
-    if !table.subs.is_dir() {
-        return Err(StageError::new(format!(
-            "subs directory not found: {}",
-            table.subs.display()
-        )));
-    }
-    let (sub_files, matched) = select_subs(&table.subs, &table.sub_glob);
-    if sub_files.is_empty() {
-        return Err(StageError::new(format!(
-            "no FITS files (*.fit, *.fits, *.fts) in {}",
-            table.subs.display()
-        )));
-    }
-    if !matched {
+    if !table.matched {
         println!(
             "stack: no file in {} matches {}; stacking every FITS file there ({})",
             table.subs.display(),
@@ -451,14 +449,6 @@ pub(crate) fn stack_with_report(
     }
 
     let stacked = work.join(format!("{out_stem}.fit"));
-    validate_stem(out_stem, "stack")?;
-    let exists = stacked.exists();
-    let dest = resolve_path(&stacked);
-    if sub_files.iter().chain(calibration_paths(&table.cal, &table.dark_candidates))
-        .any(|p| *p == dest || (exists && resolve_path(p) == dest))
-    {
-        return Err(StageError::new(format!("refusing to overwrite an input: {}", stacked.display())));
-    }
     let mut slog = if preview { StageLog::stdout_only() } else { StageLog::create(&work, "stack")? };
     let cfg = StackConfig {
         subs: sub_files,
@@ -689,18 +679,19 @@ fn params_file(work: &Path, stage: &str) -> Result<PathBuf> {
     Ok(logs_dir(work)?.join(format!("{stage}.params.json")))
 }
 
-pub fn forget_params(work: &Path, stage: &str) {
+pub fn forget_params(work: &Path, stage: &str) -> Result<()> {
+    // The encoders replace two separate files. If interrupted between renames,
+    // do not let a mixed pair fall back to legacy validation on the next open.
+    if stage == "finish" {
+        return write_bytes_atomic(
+            &params_file(work, stage)?,
+            br#"{"stage":"finish","incomplete":true}"#,
+        );
+    }
     if let Ok(p) = params_file(work, stage) {
         let _ = fs::remove_file(p);
     }
-}
-
-// Only the new auto mosaic crop changes pixels in v5. Still compare the full
-// request and parameters, including the previous explicit crop mode.
-fn same_algorithm(stage: &str, previous: u64, params: &serde_json::Value) -> bool {
-    let current = u64::from(algorithm_version(stage));
-    previous == current || (stage == "stack" && previous == 4 && current == 5
-        && params["mosaic_crop"] != "auto")
+    Ok(())
 }
 
 pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Result<()> {
@@ -713,6 +704,8 @@ pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Re
     });
     if stage == "stack" {
         rec["output_sha256"] = crate::models::sha256_file(&work.join(STACK_FILE))?.into();
+    } else if stage == "finish" {
+        rec["finals"] = crate::finals::fingerprints(work)?;
     }
     write_bytes_atomic(
         &p,
@@ -753,6 +746,7 @@ fn stack_request(s: &Settings) -> serde_json::Value {
         if let Some(path) = s.get_str("target", key) {
             let name = match path {
                 "auto" | "none" => path.to_owned(),
+                _ if key == "subs" => exposures::resolve(&expand_str(path)).display().to_string(),
                 _ => resolve_path(&expand_str(path)).display().to_string(),
             };
             request.insert(key.into(), name.into());
@@ -762,29 +756,31 @@ fn stack_request(s: &Settings) -> serde_json::Value {
     serde_json::Value::Object(request)
 }
 
-fn offline_stack(work: &Path, s: &Settings) -> bool {
+fn offline_stack(work: &Path, s: &Settings) -> Result<bool> {
     let request = stack_request(s);
-    let Some(subs) = request["subs"].as_str().map(Path::new) else { return false };
+    let Some(subs) = request["subs"].as_str().map(Path::new) else { return Ok(false) };
     let offline = |path: &Path| matches!(path.try_exists(), Ok(false));
     let library_missing = request["dark_library"].as_str().is_some_and(|p| offline(Path::new(p)));
     let missing_master = ["dark", "bias", "flats"].iter().any(|&k| {
         request[k].as_str().is_some_and(|p| !matches!(p, "none" | "auto")
             && offline(Path::new(p)) && !calib::was_folder(Some(work), k, Path::new(p)))
     });
-    if !offline(subs) && !library_missing && !missing_master { return false; }
-    let Ok(bytes) = fs::read(work.join("logs/stack.params.json")) else { return false };
-    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return false };
+    if !offline(subs) && !library_missing && !missing_master { return Ok(false); }
+    if exposures::is_list(subs) && exposures::read(subs, Some(work)).is_err() { return Ok(false); }
+    let Ok(bytes) = fs::read(work.join("logs/stack.params.json")) else { return Ok(false) };
+    let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else { return Ok(false) };
     let params = &record["params"];
-    if !same_algorithm("stack", record["algorithm"].as_u64().unwrap_or(1), params)
+    if record["algorithm"].as_u64() != Some(u64::from(algorithm_version("stack")))
         || params["request"] != request {
-        return false;
+        return Ok(false);
     }
     if !offline(subs) {
-        let files = select_subs(subs, &s.camera_meta.sub_glob).0;
-        if params["subs_digest"] != selection_digest(&files) { return false; }
+        let files = select_subs(subs, &s.camera_meta.sub_glob).map_err(|e| scan_error(Some(work), e))?.0;
+        if params["subs_digest"] != selection_digest(&files) { return Ok(false); }
     }
-    let Some(expected) = record["output_sha256"].as_str() else { return false };
-    crate::models::sha256_file(&work.join(STACK_FILE)).is_ok_and(|digest| digest == expected)
+    let Some(expected) = record["output_sha256"].as_str() else { return Ok(false) };
+    crate::stack_sources::verify(work, s, &request, &params["calibration_sources"])?;
+    Ok(crate::models::sha256_file(&work.join(STACK_FILE)).is_ok_and(|digest| digest == expected))
 }
 
 pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> serde_json::Value {
@@ -797,10 +793,10 @@ pub fn stage_params(stage: &str, s: &Settings, table: Option<&StackTable>) -> se
                 m.insert("cpu".into(), serde_json::json!(true));
             }
             m.insert("subs".into(), serde_json::json!(t.subs.display().to_string()));
-            if t.subs.is_dir() {
-                let (files, _) = select_subs(&t.subs, &t.sub_glob);
-                m.insert("subs_count".into(), serde_json::json!(files.len()));
-                m.insert("subs_digest".into(), serde_json::json!(selection_digest(&files)));
+            m.insert("subs_count".into(), serde_json::json!(t.files.len()));
+            m.insert("subs_digest".into(), serde_json::json!(selection_digest(&t.files)));
+            if !t.sources.is_null() {
+                m.insert("calibration_sources".into(), t.sources.clone());
             }
             m.insert(
                 "dark".into(),
@@ -1041,11 +1037,7 @@ fn stage_inputs(work: &Path, stage: &str, s: &Settings, table: Option<&StackTabl
             let Some(t) = table else { return vec![] };
             // Calibration paths and contents have already been checked. Touching a
             // byte-identical master should not force another stack.
-            if t.subs.is_dir() {
-                select_subs(&t.subs, &t.sub_glob).0
-            } else {
-                vec![]
-            }
+            t.files.clone()
         }
         "bge" => vec![work.join(STACK_FILE)],
         "color" => vec![work.join(BGE_FILE)],
@@ -1097,16 +1089,25 @@ pub fn up_to_date(
     let Ok(text) = fs::read_to_string(&rec_path) else {
         return (false, "no record of the parameters of its last run".into());
     };
-    let Ok(rec) = serde_json::from_str::<serde_json::Value>(&text) else {
+    let Ok(mut rec) = serde_json::from_str::<serde_json::Value>(&text) else {
         return (false, "unreadable parameter record".into());
     };
     let was_alg = rec.get("algorithm").and_then(|v| v.as_u64()).unwrap_or(1);
-    if !same_algorithm(stage, was_alg, params) {
+    if was_alg != u64::from(algorithm_version(stage)) {
         let now_alg = algorithm_version(stage);
         return (
             false,
             format!("darkroom's {stage} algorithm changed (version {was_alg} -> {now_alg})"),
         );
+    }
+    // Older stacks have the combined master digest but no independent
+    // evidence. Only enrich a record when every original check still passes.
+    let upgrade = stage == "stack" && rec["params"].is_object()
+        && rec["params"].get("calibration_sources").is_none()
+        && rec["params"]["calibration_digest"].is_string()
+        && rec["output_sha256"].is_string() && params["calibration_sources"].is_object();
+    if upgrade {
+        rec["params"]["calibration_sources"] = params["calibration_sources"].clone();
     }
     if rec.get("params") != Some(params) {
         return (false, "parameters changed".into());
@@ -1116,6 +1117,11 @@ pub fn up_to_date(
     }) {
         return (false, "saved stack changed".into());
     }
+    if stage == "finish" {
+        if let Err(e) = crate::finals::check(work, &rec) {
+            return (false, e.to_string());
+        }
+    }
     if stage == "stack" && table.is_some_and(|t| t.cal.rebuilt) {
         return (false, "calibration masters rebuilt".into());
     }
@@ -1123,9 +1129,6 @@ pub fn up_to_date(
     let oldest_out = outs.iter().filter_map(|p| mtime(p)).min();
     for inp in &ins {
         if !inp.exists() {
-            if stage == "stack" {
-                return (true, format!("inputs not available ({})", inp.display()));
-            }
             return (
                 false,
                 format!("input {} does not exist", inp.file_name().unwrap_or_default().to_string_lossy()),
@@ -1138,6 +1141,14 @@ pub fn up_to_date(
                     format!("{} is newer than output", inp.file_name().unwrap_or_default().to_string_lossy()),
                 );
             }
+        }
+    }
+    if upgrade {
+        // Preserve the verified output hash. A read-only project can still
+        // reuse the online result, even if it cannot save the new evidence.
+        let bytes = serde_json::to_vec_pretty(&rec).expect("JSON record");
+        if let Err(err) = write_bytes_atomic(&rec_path, &bytes) {
+            return (true, format!("could not save checks for offline reuse: {err}"));
         }
     }
     (true, String::new())
@@ -1177,7 +1188,6 @@ pub fn run_pipeline_observed(
     from_explicit: bool, mut started: impl FnMut(&str),
 ) -> Result<()> {
     let work = resolve_path(work);
-    fs::create_dir_all(&work)?;
     let i = STAGES
         .iter()
         .position(|&x| x == from)
@@ -1191,13 +1201,14 @@ pub fn run_pipeline_observed(
     }
     let todo = &STAGES[i..=j];
     let force_all = force || from_explicit;
-    let offline = todo.contains(&"stack") && !force_all && offline_stack(&work, s);
+    let offline = todo.contains(&"stack") && !force_all && offline_stack(&work, s)?;
     let table = if todo.contains(&"stack") && !offline {
         Some(build_stack_table(s, Some(&work), force)?)
     } else {
         None
     };
 
+    fs::create_dir_all(&work)?;
     let mut timings: Vec<(&str, f64)> = Vec::new();
     let mut ran_any = false;
     let mut starnet_checked = false;
@@ -1236,7 +1247,7 @@ pub fn run_pipeline_observed(
             }
             starnet_checked = true;
         }
-        forget_params(&work, stage);
+        forget_params(&work, stage)?;
         started(stage);
         println!("== {stage}");
         let t0 = Instant::now();
@@ -1305,17 +1316,20 @@ pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>
             dest.display()
         )));
     }
-    let subs = resolve_path(&a.subs);
+    let subs = exposures::resolve(&a.subs);
     if work.starts_with(&subs) {
         return Err(StageError::new("choose a work directory outside the raw subs folder"));
     }
-    if !subs.is_dir() {
+    let every = if exposures::is_list(&subs) {
+        exposures::read(&subs, Some(&work))?
+    } else if !subs.is_dir() {
         return Err(StageError::new(format!(
             "subs directory not found: {}",
             subs.display()
         )));
-    }
-    let every = darks::list_subs(&subs, "*.fit");
+    } else {
+        darks::list_subs(&subs, "*.fit")?
+    };
     if every.is_empty() {
         return Err(StageError::new(format!(
             "no FITS files (*.fit, *.fits, *.fts) in {}",
@@ -1356,7 +1370,7 @@ pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>
     let base = resolve(&work, None, &base_ov, false)?;
     let meta = &base.camera_meta;
 
-    let (files, matched) = select_subs(&subs, &meta.sub_glob);
+    let (files, matched) = select_subs(&subs, &meta.sub_glob)?;
     if !matched {
         notes.push(format!(
             "no file in subs matches {}; using every FITS file",

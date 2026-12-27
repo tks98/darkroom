@@ -4,12 +4,13 @@ use darkroom::import as session;
 mod setup;
 #[path = "workspace/stage_preview.rs"]
 mod stage_preview;
-// Private, single-request helper for the macOS workspace prototype.
+use darkroom::editor::{self, KEYS};
+// Private request helper for the native desktop clients.
 use darkroom::{config, experiment, pipeline};
 use std::io::{BufRead, Write};
 use std::{collections::HashMap, path::PathBuf};
 
-const KEYS: &[&str] = &["mid", "black", "hdr", "sat", "chroma", "green", "sharpen", "gamma", "yb", "sharpen_radius", "core_white"];
+
 
 fn main() -> std::process::ExitCode {
     match workspace() {
@@ -33,6 +34,11 @@ fn workspace() -> Result<(), Box<dyn std::error::Error>> {
         std::io::stdout().write_all(&stage_preview::render(&folder, stage.to_str().unwrap_or(""), before_color)?)?;
         return Ok(());
     }
+    if work == std::path::Path::new("--editor") {
+        let result = editor::execute(serde_json::from_reader(std::io::stdin().lock())?)?;
+        println!("@scan {result}");
+        return Ok(());
+    }
     if work == std::path::Path::new("--controls") {
         println!("{}", serde_json::json!({"version":1, "controls":experiment::controls()}));
         return Ok(());
@@ -49,6 +55,17 @@ fn workspace() -> Result<(), Box<dyn std::error::Error>> {
     }
     if work == std::path::Path::new("--setup") {
         return setup::execute(args.next().and_then(|s| s.into_string().ok()).as_deref());
+    }
+    if work == std::path::Path::new("--validate-finals") {
+        #[derive(serde::Deserialize)]
+        struct Project { work: PathBuf }
+        let request: Project = serde_json::from_reader(std::io::stdin().lock())?;
+        darkroom::finals::validate(&request.work)?;
+        let can_add = std::fs::read(request.work.join(".darkroom-import.json")).ok()
+            .and_then(|data| serde_json::from_slice::<serde_json::Value>(&data).ok())
+            .is_some_and(|v| v["import"].is_object() && v["import"]["image"] != true);
+        println!("@scan {}", serde_json::json!({"valid":true,"canAdd":can_add}));
+        return Ok(());
     }
     if work == std::path::Path::new("--session") {
         // Isolate optional child processes (StarNet) for whole-job cancellation.
@@ -114,10 +131,7 @@ fn run(work:PathBuf, output:Option<PathBuf>, changes:HashMap<String,f64>, cache:
         let frame = cache.render(&work.join("stretched.tif"),starless.as_deref(),&params,local,crop)?;
         darkroom::image_io::write_tiff_u16_rgb(&dir.join("preview.tif"),&frame)?;
     } else {
-        let values: HashMap<_, _> = KEYS.iter()
-            .filter(|&&key| starless.is_some() || !matches!(key, "gamma" | "sharpen" | "yb" | "sharpen_radius"))
-            .map(|&key| (key, settings.get_f64("finish", key)))
-            .collect();
+        let values = editor::initial(&settings, starless.is_some());
         let header = darkroom::fits::read_header(&work.join("stack.fit")).ok();
         let marker = std::fs::read(work.join(".darkroom-import.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
@@ -128,6 +142,7 @@ fn run(work:PathBuf, output:Option<PathBuf>, changes:HashMap<String,f64>, cache:
             "roots": marker.as_ref().and_then(|m| m.pointer("/import/roots")),
             "added": marker.as_ref().and_then(|m| m.pointer("/import/added")),
             "values": values,
+            "presets":editor::looks(&values,&settings),
             "subs": root.or_else(|| settings.get_str("target", "subs")),
             "target": settings.get_str("target", "name"),
             "camera": settings.get_str("target", "camera").filter(|s| !config::is_preset_path(s)),
@@ -137,4 +152,44 @@ fn run(work:PathBuf, output:Option<PathBuf>, changes:HashMap<String,f64>, cache:
         }));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod desktop_tests {
+    use super::*;
+    use darkroom::image_io::{self, RgbImage};
+    use serde_json::json;
+    use std::fs;
+
+    #[test]
+    fn mac_and_manifest_editors_export_identical_pixels() {
+        let root = std::env::temp_dir().join(format!("desktop-{:016x}",rand::random::<u64>()));
+        let work = root.join("work");
+        fs::create_dir_all(&work).unwrap();
+        let data = (0..120*80*3).map(|i| ((i*17)%239) as f32 / 239.).collect();
+        let frame = RgbImage::new(120,80,data);
+        for name in ["final.tif","stretched.tif"] {
+            image_io::write_tiff_u16_rgb(&work.join(name),&frame).unwrap();
+        }
+        image_io::write_jpeg_rgb(&work.join("final.jpg"),&frame,95).unwrap();
+        fs::write(work.join("darkroom.toml"),"[finish]\nstars = \"keep\"\n").unwrap();
+        let call = |q| editor::execute(serde_json::from_value(q).unwrap()).unwrap();
+        let info = call(json!({"op":"open","work":work}));
+        let mut edits = info["presets"]["Dramatic"].clone();
+        edits["subjectLight"] = json!(0.22);
+        edits["curveRed2"] = json!(-0.13);
+        edits["maskMode"] = json!(1);
+        let mut mac: HashMap<String,f64> = serde_json::from_value(edits.clone()).unwrap();
+        for (key,x) in [("cropX",12.),("cropY",8.),("cropW",108.),("cropH",72.)] {
+            mac.insert(key.into(),x);
+        }
+        let preview = root.join("mac");
+        run(work.clone(),Some(preview.clone()),mac,&mut experiment::Preview::default()).unwrap();
+        edits["trimLeft"] = json!(10.);
+        edits["trimTop"] = json!(10.);
+        let dest = root.join("desktop.tif");
+        call(json!({"op":"export","work":work,"revision":info["revision"],"edits":edits,"destination":dest}));
+        assert_eq!(fs::read(preview.join("preview.tif")).unwrap(),fs::read(dest).unwrap());
+        fs::remove_dir_all(root).unwrap();
+    }
 }

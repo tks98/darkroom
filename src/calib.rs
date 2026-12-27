@@ -23,6 +23,7 @@ pub struct Calibration {
     pub bias: Option<PathBuf>,
     pub flats: Option<PathBuf>,
     pub rebuilt: bool,
+    pub(crate) frame_digests: BTreeMap<&'static str, String>,
 }
 
 pub fn masters_dir(work: &Path) -> PathBuf {
@@ -48,13 +49,13 @@ pub fn what_kind(kind: &str) -> &'static str {
     }
 }
 
-pub fn frame_files(folder: &Path) -> Vec<PathBuf> {
+pub fn frame_files(folder: &Path) -> Result<Vec<PathBuf>> {
     darks::list_subs(folder, "*.fit")
 }
 
 pub fn survey_of(src: &Path) -> Result<Survey> {
     if src.is_dir() {
-        survey_folder(src, &frame_files(src))
+        survey_folder(src, &frame_files(src)?)
     } else {
         darks::survey(&[src.to_path_buf()])
     }
@@ -390,14 +391,34 @@ pub fn stack_master_frames(
     )
 }
 
-pub(crate) fn hash_frame_identity(h: &mut Sha1, path: &Path, name: &Path) -> Result<()> {
+pub(crate) fn hash_frame_identity(h: &mut Sha1, path: &Path, name: &Path) -> Result<String> {
     // Calibration inputs are few compared to lights. Content survives a remount,
     // and also detects a replacement whose timestamps were preserved.
     let name = name.as_os_str().as_encoded_bytes();
     h.update((name.len() as u64).to_le_bytes());
     h.update(name);
-    h.update(crate::models::sha256_file(path)?.as_bytes());
-    Ok(())
+    let sha = crate::models::sha256_file(path)?;
+    h.update(sha.as_bytes());
+    Ok(sha)
+}
+
+pub(crate) fn frame_digest(folder: &Path, files: &[PathBuf]) -> Result<String> {
+    let mut h = Sha1::new();
+    for p in files {
+        hash_frame_identity(&mut h, p, p.strip_prefix(folder).unwrap_or(p))?;
+    }
+    Ok(hex::encode(h.finalize()))
+}
+
+// Keep this separate from the frames digest so it can be checked with the flats offline.
+fn bias_identity(bias: Option<&Path>) -> Result<serde_json::Value> {
+    Ok(match bias {
+        Some(path) => serde_json::json!({
+            "path": path.display().to_string(),
+            "sha256": crate::models::sha256_file(path)?,
+        }),
+        None => serde_json::Value::Null,
+    })
 }
 
 fn master_params_json(
@@ -406,31 +427,18 @@ fn master_params_json(
     files: &[PathBuf],
     bias: Option<&Path>,
 ) -> Result<serde_json::Value> {
-    let mut h = Sha1::new();
-    for p in files {
-        hash_frame_identity(&mut h, p, p.strip_prefix(folder).unwrap_or(p))?;
-    }
-    if let Some(b) = bias {
-        hash_frame_identity(&mut h, b, b)?;
-    }
-    let digest = hex::encode(h.finalize());
+    let digest = frame_digest(folder, files)?;
     let mut map = serde_json::Map::new();
     map.insert("frames".into(), serde_json::Value::String(folder.display().to_string()));
     map.insert("count".into(), serde_json::Value::Number((files.len() as u64).into()));
     map.insert("digest".into(), serde_json::Value::String(digest));
     if kind == "flats" {
-        map.insert(
-            "bias".into(),
-            serde_json::Value::String(
-                bias.map(|b| b.display().to_string())
-                    .unwrap_or_else(|| "none".into()),
-            ),
-        );
+        map.insert("bias".into(), bias_identity(bias)?);
     }
     Ok(serde_json::Value::Object(map))
 }
 
-fn master_record_path(work: &Path, kind: &str) -> PathBuf {
+pub(crate) fn master_record_path(work: &Path, kind: &str) -> PathBuf {
     let name = match kind {
         "bias" => "master_bias",
         "dark" => "master_dark",
@@ -440,17 +448,21 @@ fn master_record_path(work: &Path, kind: &str) -> PathBuf {
     work.join("logs").join(format!("{name}.params.json"))
 }
 
-fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
+pub(crate) fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
     let p = master_record_path(work, kind);
     let text = fs::read_to_string(p).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
     let out = master_path(work, kind);
-    if let Some(expected) = v.get("output_sha256").and_then(|v| v.as_str()) {
-        if crate::models::sha256_file(&out).ok()? != expected {
-            return None;
-        }
+    let expected = v.get("output_sha256")?.as_str()?;
+    if v["stage"] != format!("master_{kind}") || crate::models::sha256_file(&out).ok()? != expected {
+        return None;
     }
-    v.get("params").cloned()
+    let mut params = v.get("params")?.clone();
+    // Older records with no bias already hashed the frames alone.
+    if kind == "flats" && params["bias"] == "none" {
+        params["bias"] = serde_json::Value::Null;
+    }
+    Some(params)
 }
 
 fn write_master_record(work: &Path, kind: &str, params: &serde_json::Value) -> Result<()> {
@@ -517,6 +529,7 @@ pub(crate) fn prepare_for_stack(
     let bias_unused = sources.contains_key("bias") && sources.contains_key("dark") && !flat_folder;
 
     let mut errors = Vec::new();
+    let mut frame_digests = BTreeMap::new();
     let mut masters: BTreeMap<&str, PathBuf> = BTreeMap::new();
     let mut todo = Vec::new();
 
@@ -526,22 +539,38 @@ pub(crate) fn prepare_for_stack(
             log("bias: not used; the lights get the dark subtracted, which contains the bias, and there are no raw flats to calibrate with it");
             continue;
         }
-        if !src.exists() {
+        let flat_bias = if kind == "flats" {
+            masters.get("bias").map(PathBuf::as_path)
+        } else {
+            None
+        };
+        let pending_bias = kind == "flats" && todo.iter().any(|(k, _, _, _)| *k == "bias");
+        if !src.try_exists()? {
             if let Some(w) = work {
                 let out = master_path(w, kind);
-                let old = read_master_record(w, kind);
-                if out.is_file()
-                    && old
-                        .as_ref()
-                        .and_then(|v| v.get("frames"))
-                        .and_then(|s| s.as_str())
-                        == Some(src.to_string_lossy().as_ref())
-                {
+                if let Some(old) = read_master_record(w, kind).filter(|p| {
+                    p["frames"].as_str() == Some(src.to_string_lossy().as_ref())
+                        && p["count"].as_u64().is_some_and(|n| n > 0)
+                        && p["digest"].as_str().is_some_and(|d| {
+                            d.len() == 40 && d.bytes().all(|b| b.is_ascii_hexdigit())
+                        })
+                }) {
+                    // A queued rebuild makes the existing bias file stale. Stop before
+                    // writing any masters, even if that file still matches the flat.
+                    if kind == "flats"
+                        && (pending_bias || old.get("bias") != Some(&bias_identity(flat_bias)?))
+                    {
+                        return Err(StageError::new(format!(
+                            "cannot verify the master flat with the current bias. Reconnect the flats folder {} to rebuild it",
+                            src.display()
+                        )));
+                    }
                     log(&format!(
                         "{kind}: {} is not available; using {}, built from it earlier",
                         src.display(),
                         out.display()
                     ));
+                    frame_digests.insert(kind, old["digest"].as_str().unwrap().to_owned());
                     masters.insert(kind, out);
                     continue;
                 }
@@ -553,7 +582,7 @@ pub(crate) fn prepare_for_stack(
             ));
             continue;
         }
-        let files = src.is_dir().then(|| frame_files(src));
+        let files = src.is_dir().then(|| frame_files(src)).transpose()?;
         let survey = match &files {
             Some(files) => survey_folder(src, files),
             None => survey_of(src),
@@ -602,13 +631,8 @@ pub(crate) fn prepare_for_stack(
                 "{} is untracked or changed outside darkroom. Move it aside before rebuilding", out.display()
             )));
         }
-        let flat_bias = if kind == "flats" {
-            masters.get("bias").map(PathBuf::as_path)
-        } else {
-            None
-        };
         // Fingerprint the new bias when it is ready, before using it to build the flat.
-        let params = if kind == "flats" && todo.iter().any(|(k, _, _, _)| *k == "bias") {
+        let params = if pending_bias {
             None
         } else {
             Some(master_params_json(kind, src, &files, flat_bias)?)
@@ -617,6 +641,7 @@ pub(crate) fn prepare_for_stack(
             && out.is_file()
             && params.as_ref().is_some_and(|p| record.as_ref() == Some(p));
         if up_to_date {
+            frame_digests.insert(kind, params.as_ref().unwrap()["digest"].as_str().unwrap().to_owned());
             log(&format!(
                 "{kind}: {} is up to date ({} frames from {})",
                 out.display(),
@@ -661,6 +686,7 @@ pub(crate) fn prepare_for_stack(
                 Some(p) => p,
                 None => master_params_json(kind, &src, &files, bias_for_flat)?,
             };
+            frame_digests.insert(kind, params["digest"].as_str().unwrap().to_owned());
             stack_master_frames(kind, &files, &out, bias_for_flat)?;
             if preview_dir.is_none() {
                 write_master_record(w, kind, &params)?;
@@ -671,6 +697,7 @@ pub(crate) fn prepare_for_stack(
     }
 
     Ok(Calibration {
+        frame_digests,
         rebuilt,
         dark: masters.get("dark").cloned(),
         flats: masters.get("flats").cloned(),
@@ -1269,4 +1296,111 @@ pub fn channel_stats_from_samples(chans: &mut [Vec<f32>; 3]) -> ([f32; 3], [f32;
         mads[c] = if d > 1e-6 { d } else { 1e-6 };
     }
     (meds, mads)
+}
+
+#[cfg(test)]
+mod master_tests {
+    use super::*;
+
+    fn frame(path: &Path, level: f32) {
+        write_mono_f32_fits(path, 16, 16, &[level; 256], None, None, &[]).unwrap();
+    }
+
+    fn with_flats(test: impl FnOnce(&Path, &Path, &Path)) {
+        let root = crate::paths::temp_beside(&std::env::temp_dir().join("darkroom-flat"));
+        fs::create_dir(&root).unwrap();
+        let flats = root.join("flats");
+        let bias = root.join("bias.fit");
+        fs::create_dir(&flats).unwrap();
+        frame(&flats.join("one.fit"), 0.25);
+        frame(&bias, 0.015625);
+        test(&root.join("work"), &flats, &bias);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    fn build(work: &Path, flats: &Path, bias: Option<&Path>) -> Result<Calibration> {
+        prepare(Some(work), None, None, bias, Some(flats), false, false, |_| {})
+    }
+
+    #[test]
+    fn offline_flat_requires_the_same_bias() {
+        with_flats(|work, flats, bias| {
+            let original = build(work, flats, Some(bias)).unwrap().flats.unwrap();
+            let bytes = fs::read(&original).unwrap();
+            let disconnected = flats.with_file_name("offline");
+            fs::rename(flats, &disconnected).unwrap();
+            assert!(!build(work, flats, Some(bias)).unwrap().rebuilt);
+            assert!(build(work, flats, None).is_err());
+            frame(bias, 0.03125);
+            let error = build(work, flats, Some(bias)).unwrap_err();
+            assert!(error.to_string().contains("Reconnect the flats folder"));
+            assert_eq!(fs::read(&original).unwrap(), bytes);
+            fs::rename(disconnected, flats).unwrap();
+            assert!(build(work, flats, Some(bias)).unwrap().rebuilt);
+            assert_eq!(read_fits(&original).unwrap().data[0], 0.21875);
+        });
+    }
+
+    #[test]
+    fn offline_flat_distinguishes_no_bias_from_missing_provenance() {
+        with_flats(|work, flats, bias| {
+            build(work, flats, None).unwrap();
+            fs::rename(flats, flats.with_file_name("offline")).unwrap();
+            assert!(!build(work, flats, None).unwrap().rebuilt);
+            assert!(build(work, flats, Some(bias)).is_err());
+
+            let path = master_record_path(work, "flats");
+            let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record["params"].as_object_mut().unwrap().remove("bias");
+            fs::write(&path, record.to_string()).unwrap();
+            assert!(build(work, flats, None).is_err());
+            record["params"]["bias"] = "none".into();
+            fs::write(&path, record.to_string()).unwrap();
+            assert!(!build(work, flats, None).unwrap().rebuilt);
+            record.as_object_mut().unwrap().remove("output_sha256");
+            fs::write(&path, record.to_string()).unwrap();
+            assert!(build(work, flats, None).is_err());
+        });
+    }
+
+    #[test]
+    fn legacy_flat_with_only_a_bias_path_requires_rebuilding_online() {
+        with_flats(|work, flats, bias| {
+            let dark = bias.with_file_name("dark.fit");
+            frame(&dark, 0.0625);
+            let run = || prepare(Some(work), None, Some(&dark), Some(bias), Some(flats), false, false, |_| {});
+            assert!(run().unwrap().bias.is_none()); // The flat still depends on the bias.
+            let path = master_record_path(work, "flats");
+            let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            record["params"]["bias"] = resolve_path(bias).display().to_string().into();
+            fs::write(&path, record.to_string()).unwrap();
+            let offline = flats.with_file_name("offline");
+            fs::rename(flats, &offline).unwrap();
+            assert!(run().is_err());
+            fs::rename(&offline, flats).unwrap();
+            assert!(run().unwrap().rebuilt);
+            fs::rename(flats, &offline).unwrap();
+            assert!(!run().unwrap().rebuilt);
+            frame(bias, 0.03125);
+            assert!(run().is_err());
+        });
+    }
+
+    #[test]
+    fn offline_flat_rejects_pending_bias_before_any_rebuild() {
+        with_flats(|work, flats, bias| {
+            let folder = bias.with_file_name("biases");
+            fs::create_dir(&folder).unwrap();
+            let raw = folder.join("one.fit");
+            fs::rename(bias, &raw).unwrap();
+            build(work, flats, Some(&folder)).unwrap();
+            let master = master_path(work, "bias");
+            let before = fs::read(&master).unwrap();
+            fs::rename(flats, flats.with_file_name("offline")).unwrap();
+            assert!(!build(work, flats, Some(&folder)).unwrap().rebuilt);
+            frame(&raw, 0.03125);
+            assert!(build(work, flats, Some(&folder)).is_err());
+            assert_eq!(fs::read(master).unwrap(), before);
+        });
+    }
 }

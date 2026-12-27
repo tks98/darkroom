@@ -8,7 +8,7 @@ use rayon::prelude::*;
 
 use crate::config::{parse_balance, AutoNum};
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, write_rgb_f32_fits};
+use crate::fits::{read_fits, write_computed_rgb_fits, write_rgb_f32_fits};
 use crate::image_io::{
     bilinear_resize_hwc, check_finite, gaussian_blur_2d, median_f32, percentile_f32,
     write_jpeg_gray, write_jpeg_rgb, write_tiff_u16_rgb, BorderMode, RgbImage,
@@ -368,14 +368,14 @@ pub struct Curve {
     sat_floor: f32,
 }
 
-type Stretched = (usize, usize, Vec<f32>, Vec<f32>, Vec<f32>, bool, crate::fits::FitsHeader, Curve);
+type Stretched = (RgbImage, crate::fits::FitsHeader, Curve);
 
-/// Stretch `src` and write `<output>.fit/.tif/.jpg`. With `fixed`, apply that curve instead
-/// of measuring one on this image.
+/// Keep the display pixels for blending. Only the standalone stretch needs
+/// full-sized FITS and TIFF files here. Both blend inputs get JPEG previews.
 fn stretch_one<F: FnMut(&str)>(
     src: &Path,
     work: &Path,
-    output: &str,
+    preview: Option<&str>,
     p: &StretchParams,
     fixed: Option<&Curve>,
     mut log: F,
@@ -474,32 +474,27 @@ fn stretch_one<F: FnMut(&str)>(
     check_finite(&b, "stretch")?;
 
     let top_down = img.header.is_top_down();
-    let mut hdr = img.header.clone();
+    let mut hdr = img.header;
+    drop(img.data);
     hdr.add_history(format!("darkroom v2 stretch ({})", p.method));
 
-    write_rgb_f32_fits(
-        &work.join(format!("{output}.fit")),
-        w,
-        h,
-        &r,
-        &g,
-        &b,
-        Some(&hdr),
-        None,
-        &[],
-    )?;
-
+    if preview.is_none() {
+        write_rgb_f32_fits(&work.join("stretched.fit"), w, h, &r, &g, &b, Some(&hdr), None, &[])?;
+    }
     let rgb = RgbImage::from_planes(w, h, &r, &g, &b);
+    drop((r, g, b));
     let disp = if top_down { rgb } else { rgb.flip_vertical() };
-    write_tiff_u16_rgb(&work.join(format!("{output}.tif")), &disp)?;
-    write_jpeg_rgb(&work.join(format!("{output}.jpg")), &disp, 95)?;
+    if preview.is_none() {
+        write_tiff_u16_rgb(&work.join("stretched.tif"), &disp)?;
+    }
+    write_jpeg_rgb(&work.join(preview.unwrap_or("stretched.jpg")), &disp, 95)?;
 
     log(&format!(
         "stretch: native ({}) done in {:.2}s",
         p.method,
         t0.elapsed().as_secs_f64()
     ));
-    Ok((w, h, r, g, b, top_down, hdr, curve))
+    Ok((disp, hdr, curve))
 }
 
 pub fn sky_blend_mask(sky_disp: &RgbImage) -> Vec<f32> {
@@ -534,75 +529,51 @@ pub fn run_stretch<F: FnMut(&str)>(
     mut log: F,
 ) -> Result<()> {
     let Some(sky_path) = sky_src else {
-        stretch_one(src, work, "stretched", p, None, &mut log)?;
+        stretch_one(src, work, None, p, None, &mut log)?;
         return Ok(());
     };
 
     // The sky version gets the target's curve. Measured on itself, the cleaner sky would get a
     // harder stretch, and the faint glow around the target would differ between the two
     // versions, leaving a lighter ring where the mask hands over from one to the other.
-    let (w, h, tr, tg, tb, top_down, mut hdr, curve) =
-        stretch_one(src, work, "stretched_target", p, None, &mut log)?;
-    let (sw, sh, sr, sg, sb, _, _, _) =
-        stretch_one(sky_path, work, "stretched_sky", p, Some(&curve), &mut log)?;
-    if (w, h) != (sw, sh) {
-        return Err(StageError::new(format!(
-            "stretch: target ({w}x{h}) and sky ({sw}x{sh}) sizes do not match"
-        )));
+    let (mut target, mut hdr, curve) =
+        stretch_one(src, work, Some("stretched_target.jpg"), p, None, &mut log)?;
+    let (sky, sky_hdr, _) =
+        stretch_one(sky_path, work, Some("stretched_sky.jpg"), p, Some(&curve), &mut log)?;
+    let (w, h) = (target.width, target.height);
+    if (w, h) != (sky.width, sky.height) || hdr.is_top_down() != sky_hdr.is_top_down() {
+        return Err(StageError::new("stretch: target and sky dimensions or row order do not match"));
     }
 
-    let t_rgb = RgbImage::from_planes(w, h, &tr, &tg, &tb);
-    let s_rgb = RgbImage::from_planes(w, h, &sr, &sg, &sb);
-    let t_disp = if top_down { t_rgb } else { t_rgb.flip_vertical() };
-    let s_disp = if top_down { s_rgb } else { s_rgb.flip_vertical() };
-    let mask_disp = sky_blend_mask(&s_disp);
-
-    // Blend display orientation -> TIFF/JPEG
-    let mut disp_out = vec![0.0f32; w * h * 3];
-    for i in 0..w * h {
-        let m = mask_disp[i];
-        let im = 1.0 - m;
-        for c in 0..3 {
-            disp_out[i * 3 + c] = (m * t_disp.data[i * 3 + c] + im * s_disp.data[i * 3 + c]).clamp(0.0, 1.0);
-        }
-    }
-    let out_img = RgbImage::new(w, h, disp_out);
-    write_tiff_u16_rgb(&work.join("stretched.tif"), &out_img)?;
-    write_jpeg_rgb(&work.join("stretched.jpg"), &out_img, 95)?;
-
-    // Blend FITS orientation (flip mask if FITS is bottom-up)
-    let mut fr = vec![0.0f32; w * h];
-    let mut fg = vec![0.0f32; w * h];
-    let mut fb = vec![0.0f32; w * h];
-    for y in 0..h {
-        let my = if top_down { y } else { h - 1 - y };
-        for x in 0..w {
-            let idx = y * w + x;
-            let m = mask_disp[my * w + x];
-            let im = 1.0 - m;
-            fr[idx] = m * tr[idx] + im * sr[idx];
-            fg[idx] = m * tg[idx] + im * sg[idx];
-            fb[idx] = m * tb[idx] + im * sb[idx];
-        }
-    }
+    // Both images are in display order. Reuse the target for the unclamped
+    // blend, and reverse the rows only when the FITS convention requires it.
+    let mask_disp = sky_blend_mask(&sky);
+    target.data.par_chunks_mut(3).zip(sky.data.par_chunks(3)).zip(&mask_disp)
+        .for_each(|((t, s), &m)| {
+            for c in 0..3 {
+                t[c] = m * t[c] + (1.0 - m) * s[c];
+            }
+        });
+    drop(sky);
+    let top_down = hdr.is_top_down();
     hdr.add_history(format!(
         "darkroom: target from {}, sky from {}, blended after the stretch",
         src.file_name().unwrap_or_default().to_string_lossy(),
         sky_path.file_name().unwrap_or_default().to_string_lossy()
     ));
-    write_rgb_f32_fits(&work.join("stretched.fit"), w, h, &fr, &fg, &fb, Some(&hdr), None, &[])?;
+    write_computed_rgb_fits(&work.join("stretched.fit"), &hdr, &[], |c, i| {
+        let pixel = if top_down { i } else { (h - 1 - i / w) * w + i % w };
+        target.data[pixel * 3 + c]
+    })?;
+    target.data.par_iter_mut().for_each(|v| *v = v.clamp(0.0, 1.0));
+    write_tiff_u16_rgb(&work.join("stretched.tif"), &target)?;
+    write_jpeg_rgb(&work.join("stretched.jpg"), &target, 95)?;
 
     // Save 1/3-size mask preview JPEG
     let mw = (w / 3).max(1);
     let mh = (h / 3).max(1);
     let small_mask = bilinear_resize_hwc(&mask_disp, w, h, 1, mw, mh);
     write_jpeg_gray(&work.join("stretched_mask.jpg"), mw, mh, &small_mask, 90)?;
-
-    // Clean up temporary per-version .fit/.tif (keep their .jpg previews)
-    for stem in ["stretched_target", "stretched_sky"] {
-        let _ = std::fs::remove_file(work.join(format!("{stem}.fit")));
-        let _ = std::fs::remove_file(work.join(format!("{stem}.tif")));
-    }
 
     let mean_m = mask_disp.iter().sum::<f32>() / mask_disp.len().max(1) as f32;
     let pct_hi = 100.0 * mask_disp.iter().filter(|&&v| v > 0.5).count() as f64 / mask_disp.len().max(1) as f64;

@@ -58,10 +58,13 @@ impl Prior {
         }
         let mut files = paths(&m["files"])?;
         let mut excluded = paths(&m["excluded"])?;
+        if exposures::is_list(&source) && exposures::read(&source, Some(&parent))? != files {
+            return Err("The previous project's exposure selection changed. Import all nights together.".into());
+        }
         // Alpha 6 stored links for subsets and only a digest for ordinary imports.
         // Never infer an earlier selection from a folder that has since changed.
         if files.is_empty() {
-            files = pipeline::select_subs(&source, "Light_*.fit").0;
+            files = pipeline::select_subs(&source, "Light_*.fit")?.0;
             if m["subset"] == true {
                 files = files
                     .iter()

@@ -90,22 +90,25 @@ impl Catalog {
 
 // Compress a monochrome, locally calibrated overview. Peak 2x2 means
 // preserve stars without allowing a single hot sensel to dominate the tile.
-pub(super) fn thumbnail(data: &[f32], w: usize, h: usize) -> String {
+pub(super) fn thumbnail(lum: &[f32], w: usize, h: usize) -> String {
     if w < 2 || h < 2 {
         return String::new();
     }
     let step = w.max(h).div_ceil(320) * 2;
     let (nx, ny) = (w.div_ceil(step), h.div_ceil(step));
     let mut bins = vec![0f32; nx * ny];
-    for y in (0..h - 1).step_by(2) {
-        for x in (0..w - 1).step_by(2) {
-            let i = y * w + x;
-            let a = (data[i] + data[i + 1] + data[i + w] + data[i + w + 1]) * 0.25;
-            let b = &mut bins[(y / step) * nx + x / step];
-            *b = b.max(a);
+    let span = step / 2;
+    for (y, row) in lum.chunks_exact(w / 2).enumerate() {
+        let dst = &mut bins[(y / span) * nx..][..nx];
+        for (bin, chunk) in dst.iter_mut().zip(row.chunks(span)) {
+            *bin = chunk.iter().copied().fold(*bin, f32::max);
         }
     }
-    let mut sorted = bins.clone();
+    encode_thumbnail(&bins, nx, ny)
+}
+
+fn encode_thumbnail(bins: &[f32], nx: usize, ny: usize) -> String {
+    let mut sorted = bins.to_vec();
     sorted.sort_unstable_by(f32::total_cmp);
     let low = sorted[sorted.len() / 10];
     let range = (sorted[sorted.len() * 99 / 100] - low).max(1e-9);
@@ -162,7 +165,7 @@ pub(super) fn links(work: &Path, files: &[PathBuf], resume: bool) -> Result<Path
             #[cfg(unix)]
             std::os::unix::fs::symlink(src, path)?;
             #[cfg(windows)]
-            std::os::windows::fs::symlink_file(src, path)?;
+            return Err("New Windows imports require an exposure list.".into());
         }
     }
     Ok(dir)
@@ -175,24 +178,43 @@ fn selection_and_preview() {
     for bad in [&[0, 1][..], &[2], &[1, 1]] {
         assert!(selected(&input, bad).is_err());
     }
-    assert!(thumbnail(&[0.1; 63], 7, 9).starts_with("/9j/"));
+    assert!(thumbnail(&[0.1; 12], 7, 9).starts_with("/9j/"));
 }
 
 #[test]
-#[cfg(unix)]
-fn nested_groups_and_link_recovery() {
-    use std::os::unix::fs::symlink;
+fn binned_preview_matches_original_pixel_grid() {
+    // Include an incomplete bin and an unpaired last row and column.
+    let (w, h) = (643usize, 325usize);
+    let step = w.max(h).div_ceil(320) * 2;
+    let (nx, ny) = (w.div_ceil(step), h.div_ceil(step));
+    let mut bins = vec![0.0f32; nx * ny];
+    let mut lum = Vec::new();
+    for y in (0..h - 1).step_by(2) {
+        for x in (0..w - 1).step_by(2) {
+            let sample = ((x * 157 + y * 31) % 1009) as f32 / 1009.0;
+            let bin = &mut bins[y / step * nx + x / step];
+            *bin = bin.max(sample);
+            lum.push(sample);
+        }
+    }
+    assert_eq!(thumbnail(&lum, w, h), encode_thumbnail(&bins, nx, ny));
+}
+
+#[test]
+fn nested_groups_and_selection_recovery() {
     let root = std::env::temp_dir().join(format!("exposure-groups-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
+    let root = root.canonicalize().unwrap();
     let raw = root.join("raw");
     let night = raw.join("field/night");
     fs::create_dir_all(&night).unwrap();
-    symlink(&raw, night.join("loop")).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&raw, night.join("loop")).unwrap();
     let presets = BTreeMap::from([(
         "seestar-s30-pro".into(),
         config::load_camera("seestar-s30-pro", None).unwrap().1,
     )]);
-    let make = |object: &str, seconds: u32| {
+    let make = |object: &str, seconds: u32, gain: u32| {
         let mut header = String::new();
         for (k, v) in [
             ("SIMPLE", "T"),
@@ -205,6 +227,7 @@ fn nested_groups_and_link_recovery() {
             ("FILTER", "'IRCUT'"),
             ("OBJECT", object),
             ("EXPTIME", &seconds.to_string()),
+            ("GAIN", &gain.to_string()),
         ] {
             header.push_str(&format!("{k:<8}= {v:<70}"));
         }
@@ -216,12 +239,13 @@ fn nested_groups_and_link_recovery() {
         ("'NGC224'", 30),
         ("'M 31'", 10),
         ("'M 42'", 30),
+        ("'M 31'", 30),
     ]
     .iter()
     .enumerate()
     {
         let file = night.join(format!("Light_{i}.fit"));
-        let mut header = make(target, *duration);
+        let mut header = make(target, *duration, if i == 4 { 100 } else { 80 });
         header.resize(2880, b' ');
         fs::write(&file, header).unwrap();
         paths.push(file);
@@ -232,13 +256,67 @@ fn nested_groups_and_link_recovery() {
     catalog.walk(&raw, &presets).unwrap();
     assert_eq!(
         (catalog.groups.len(), catalog.skipped, catalog.stacks),
-        (3, 1, 1)
+        (4, 1, 1)
     );
-    assert!(catalog.groups.values().any(|group| group.len() == 2));
-    let dir = links(&root, &paths, false).unwrap();
-    links(&root, &paths, true).unwrap();
-    paths.reverse();
-    assert!(links(&root, &paths, true).is_err());
-    assert!(fs::read_link(dir.join("Light_00000000.fit")).is_ok());
+    let mut chosen = catalog
+        .groups
+        .into_values()
+        .find(|group| group.len() == 2)
+        .unwrap();
+    chosen.sort();
+    assert_eq!(chosen, paths[..2]);
+    chosen.reverse();
+    let work = root.join("work");
+    fs::create_dir(&work).unwrap();
+    let roots = [raw.clone()];
+    let list = exposures::prepare(&work, &roots, &chosen, false).unwrap();
+    let resume = |files: &[PathBuf]| exposures::prepare(&work, &roots, files, true);
+    fs::write(work.join("Exposures/desktop.ini"), b"metadata").unwrap();
+    assert_eq!(resume(&chosen).unwrap(), list);
+    assert!(resume(&paths[..2]).unwrap_err().to_string().contains("exposure list or original lights changed"));
+    assert_eq!(pipeline::select_subs(&list, "Light_*.fit").unwrap().0, chosen);
+    assert!(exposures::read(&list, Some(&night)).is_err());
+
+    pipeline::run_init(&pipeline::InitArgs {
+        work: work.clone(),
+        subs: list.clone(),
+        no_dark: true,
+        dark: None,
+        dark_library: None,
+        bias: None,
+        flats: None,
+        camera: Some("seestar-s30-pro".into()),
+        look: "galaxy".into(),
+        name: None,
+        force: false,
+    })
+    .unwrap();
+    let settings = config::resolve(&work, None, &HashMap::new(), true).unwrap();
+    let table = pipeline::build_stack_table(&settings, Some(&work), false).unwrap();
+    let params = pipeline::stage_params("stack", &settings, Some(&table));
+    assert_eq!(params["subs_count"], 2);
+    assert_eq!(params["subs_digest"], pipeline::selection_digest(&chosen));
+    // An unselected gain can change independently of the chosen group.
+    fs::write(&paths[4], []).unwrap();
+    resume(&chosen).unwrap();
+    let copied = root.join(list.file_name().unwrap());
+    fs::copy(&list, &copied).unwrap();
+    assert!(exposures::read(&copied, None).is_err());
+    let saved = fs::read(&list).unwrap();
+    fs::write(&list, b"[]").unwrap();
+    assert!(resume(&chosen).is_err());
+    assert!(pipeline::build_stack_table(&settings, Some(&work), false).is_err());
+    fs::write(&list, saved).unwrap();
+    fs::write(&chosen[0], []).unwrap();
+    assert!(resume(&chosen).is_err());
+    assert!(pipeline::build_stack_table(&settings, Some(&work), false).is_err());
+    #[cfg(unix)]
+    {
+        let dir = links(&root, &paths, false).unwrap();
+        links(&root, &paths, true).unwrap();
+        paths.reverse();
+        assert!(links(&root, &paths, true).is_err());
+        assert!(fs::read_link(dir.join("Light_00000000.fit")).is_ok());
+    }
     fs::remove_dir_all(root).unwrap();
 }
