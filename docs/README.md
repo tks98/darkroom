@@ -24,5 +24,6 @@
 
 - [Contributor instructions](../AGENTS.md), [project direction](project-direction.md) and [shared desktop editing](desktop-editor.md)
 - [Desktop releases](releases/), [Mac UI review](beta-ui-review.md) and [Beta 3 engineering audit](beta-3-engineering-audit.md)
+- [Beta 4 performance and usability audit](beta-4-audit.md)
 - [Windows GPU comparison through export](releases/windows-gpu-benchmark.md), [earlier benchmarks](benchmarks.md) and [performance notes](performance.md)
 - [History](history.md) and [design notes](design-notes.md) include the retired Python implementation. Use the installation and CLI guides above for current commands.
