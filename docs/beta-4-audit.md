@@ -44,6 +44,50 @@ The [helper benchmarks and output checks](performance.md#beta-4-frame-review-and
 
 The remaining usability questions are how quickly the first cards appear on external storage, how responsive the desktop stays while decoding the full gallery and how often a larger mosaic exceeds the worker budget. Check these on installed builds before considering streaming the gallery or introducing more persistent workers.
 
+## Phase 3 · Keyboard access and large projects
+
+The Beta 4 candidates cover the following interactions.
+
+- **Mac.** Select curve points and move or resize an ellipse from the keyboard. The draft outline moves locally until confirmation. The Mac test suite passed, including cropped-mask round trips. On a Sonoma 14.6.1 VM, the packaged app launched and a separate AppKit harness using its helper passed the layout and keyboard tests. These tests dispatch key events to hosted views. They do not grade spoken output.
+- **Linux.** On Ubuntu 24.04 with Wayland, open a synthetic project, add a night, then review 1,500 lights. AT-SPI reported focus on the Exposure slider. Right moved from frame 1 to 2, End reached 1,500 and Tab then Space changed the count to 1,499. Escape discarded the change. Reopen, exclude frame 2, apply, cancel setup and reopen. The selection still had 1,499 kept. A separate 2,160 × 3,840 standalone edit reached Compare by keyboard. Six Right presses moved its labelled divider from 50% to 56% without another render.
+- **Windows.** The [review checks](../windows/tests/Program.cs) cover indexing a synthetic 3,000-frame reply, cancellation and elapsed hours. A separate test helper emitting a partial 33 MB reply exposed a JSON error on cancellation. A cancelled read now waits for exit and skips parsing the truncated line. Invalid JSON on an active request still fails.
+
+The first Windows 11 installation reproduced a navigation defect. Right and End worked, but Page Up left the slider at exposure 2. The revised MSI handles page keys before the surrounding scroll view can consume them. The [installed review check](../windows/test-review.ps1) passed twice. Right reached 2, Page Up reached 12, Page Down returned to 2, End reached 1,500 and Tab then Space toggled inclusion. Escape returned focus to Review frames. The slider became accessible in 1.63 s and 1.24 s from activation, including automation delays. Lifetime app peak working set reached 279.3 and then 333.7 MiB. These peaks exclude the child helper. The system folder picker was automated separately from this keyboard check.
+
+The [candidate builds](https://github.com/tks98/darkroom/actions/runs/52187866825) passed after moving WiX out of the cached Rust target directory. The final Ubuntu package contained byte-identical GTK and workspace executables to the installed package used above.
+
+### Mac keyboard response on real images
+
+On the 32 GiB Apple silicon host, the [keyboard fixture](../macos/tests/Layout.swift) hosted the drawing surface in a 900 × 680 offscreen AppKit window. Each run loaded a disposable copy of a finished project processed with stars kept. Alternate Right and Left for movement, then repeat with Shift for width. For each series discard two warm-ups and time 30 events from dispatch through the observed draft change and layout. Poll the run loop at 0.5 ms and allow 16 ms between events. Verify one change per event, the expected position or width, and no committed renders. All 240 measured events passed.
+
+| Project | Move median / p95 | Resize median / p95 |
+| --- | ---: | ---: |
+| M31 | 1.24 / 2.27 ms | 1.89 / 3.99 ms |
+| M42 | 1.42 / 3.51 ms | 1.03 / 2.45 ms |
+| M81 | 1.50 / 3.02 ms | 1.40 / 3.51 ms |
+| M110 | 2.02 / 2.89 ms | 1.67 / 2.78 ms |
+
+The longest observed update took 6.86 ms. This measures the draft state and layout only. It excludes compositor presentation, preview inference and the final edit after Return.
+
+### Low-memory import and review
+
+Run `python3 tests/desktop_smoke.py path/to/workspace --large-review` against a release helper with 9 GiB free in the temporary directory. It creates an isolated cache and 1,500 synthetic 1,920 × 1,080 Bayer exposures with distinct header IDs and identical pixels. It checks counts and previews and removes its own temporary directory. It includes Python JSON decoding in the reported times. For the separate guest measurements below, time the installed helper through exit, then parse the result. Run `samples` first and pass its group and digest to `review`. The 5.8 GiB logical input used APFS clones on Sonoma and separate files on the two x64 guests.
+
+| Guest | Initial inspection | Review | Peak helper memory, inspection / review |
+| --- | ---: | ---: | ---: |
+| Sonoma, 8 GiB, repeat | 91.50 s | 0.90 s | 109.9 / 40.7 MiB |
+| Ubuntu, 7 GiB | 5.79 s | 0.27 s | 49.1 / 36.6 MiB |
+| Windows 11, 7 GiB, first package | 11.83 s | 1.24 s | 66.9 / 46.9 MiB |
+| Windows 11, 7 GiB, revised package | 20.97 s | 1.16 s | 51.1 / 46.7 MiB |
+
+Windows repeated the scan after reboot and reinstall, reusing the files on disk. The first run immediately followed file generation. The two Unix guests report maximum RSS. Windows sampled peak working set every 25 ms, so it can miss an allocation immediately before exit. These are single observations on different virtual hardware, with different disk caches. The times do not establish a platform ranking or a speedup over Beta 3. The script on the 32 GiB Mac host took 1.39 s and 0.32 s including JSON decoding.
+
+The first Sonoma attempt took 94.71 s and 1.63 s. The repeated inspection spent 5.09 s in user code and 18.50 s in the kernel. A separate sequential read of the same files into the null device took 54.07 s. The guest had only about 2 GiB disk headroom and reported zero swap use. Slow reads alone can dominate this workload. Establish a fresh storage baseline before changing the scanner.
+
+The Ubuntu app reached a peak RSS of 305 MiB across three review openings. The first dialog was accessible about 1.6 s after the action, including a 250 ms settling delay and accessibility polling. Its systemd unit peaked at 1.70 GiB including cache and children, with no swap. The separate large editor check peaked at 403 MiB app RSS.
+
+These tests exercise large import, review and selected editor interactions. They leave full stacking, raw master construction, mosaic and drizzle pressure in P1.4 open. The synthetic field cannot establish registration success or photograph quality. A full screen-reader listening pass, physical external-drive timings and latency distributions on real projects remain separate checks.
+
 ## Reproduction and acceptance
 
 ### P0.1 · Mac project switch

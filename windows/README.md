@@ -40,6 +40,8 @@ See [Windows troubleshooting](../docs/troubleshooting.md#darkroom-for-windows) f
 
 Run `dotnet run --project windows/tests/ReviewChecks.csproj` with .NET 8 to check elapsed time, a synthetic 3,000-frame review and cancellation. These checks also run outside Windows. Use an installed app on Windows to check keyboard navigation and Narrator.
 
+For the installed keyboard check, import a disposable test folder with at least 12 exposures. Once the review screen is ready, run `powershell -NoProfile -File windows/test-review.ps1 -Count 1500` with the actual exposure count. Leave the app in front. The [check](test-review.ps1) opens the frame dialog, navigates with arrows and page keys, toggles the last frame, then cancels and verifies focus returns to **Review frames**.
+
 Use the repository's pinned Rust toolchain, .NET SDK 8.0.428, Windows SDK, Visual Studio 2022 C++ x64 build tools, Python 3.12 for collecting notices and WiX 4. Ensure the x64 Visual C++ v14 runtime is installed. From the repository root in PowerShell run the following commands.
 
 ```powershell
