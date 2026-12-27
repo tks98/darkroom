@@ -1,5 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Automation;
+using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media.Imaging;
 using System.Diagnostics;
 using System.Text.Json;
@@ -53,7 +55,7 @@ public sealed partial class MainWindow : Window
     private bool processing;
     private void UpdateStatus()
     {
-        Activity.Text = $"{phase}  ·  {elapsed.Elapsed:mm\\:ss}";
+        Activity.Text = $"{phase}  ·  {Engine.Duration(elapsed.Elapsed)}";
         if (processing) CanvasHint.Text = Activity.Text;
     }
 
@@ -90,6 +92,8 @@ public sealed partial class MainWindow : Window
                 // The timer owns elapsed time. Only a new phase needs an immediate
                 // text update, otherwise every progress tick rewrites the live region.
                 UpdateStatus();
+                AutomationProperties.SetName(Progress, phase);
+                Announcements.Speak(Activity);
             }
         }
         else if (words.Length == 4 && int.TryParse(words[2], out int n)
@@ -104,12 +108,13 @@ public sealed partial class MainWindow : Window
     {
         if (active != null || closed) return;
         using var cts = active = new();
-        Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
-            ReviewFrames.IsEnabled = Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = false;
+        var previous = FocusManager.GetFocusedElement(Body.XamlRoot) as Control;
+        SetCommands(false);
         Cancel.Visibility = cancel ? Visibility.Visible : Visibility.Collapsed;
         Progress.Visibility = Visibility.Visible;
         Progress.IsIndeterminate = true;
         phase = label;
+        AutomationProperties.SetName(Progress, phase);
         elapsed.Restart();
         timer.Start();
         UpdateStatus();
@@ -129,10 +134,28 @@ public sealed partial class MainWindow : Window
             timer.Stop();
             active = null;
             Progress.Visibility = Cancel.Visibility = Visibility.Collapsed;
-            Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
-                ReviewFrames.IsEnabled = Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = true;
+            SetCommands(true);
             UpdateProcessingAvailability();
+            if (!closed) {
+                if (Activity.Text.Length > 0) Announcements.Speak(Activity);
+                if (previous == Download || previous == Check) {
+                    if (Resume.Visibility == Visibility.Visible && Resume.IsEnabled) previous = Resume;
+                    else if (Options.Visibility == Visibility.Visible && ProcessButton.IsEnabled) previous = ProcessButton;
+                    else if (Download.Visibility != Visibility.Visible) previous = Check;
+                }
+                if (previous?.IsEnabled == true && previous.Visibility == Visibility.Visible)
+                    previous.Focus(FocusState.Programmatic);
+            }
         }
+    }
+
+    private void SetCommands(bool enabled)
+    {
+        Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled =
+            Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
+            ReviewFrames.IsEnabled = Download.IsEnabled = Check.IsEnabled = enabled;
+        // Hit testing alone leaves export shortcuts reachable via the keyboard.
+        foreach (var button in Exports.Children.OfType<Button>()) button.IsEnabled = enabled;
     }
 
     private string? SelectedRecipe => Recipe.SelectedIndex >= 0 && scan.ValueKind == JsonValueKind.Object &&
@@ -281,9 +304,10 @@ public sealed partial class MainWindow : Window
 
     private async void ReviewSelection(object sender, RoutedEventArgs e) =>
         await Job("Preparing frame previews", async ct => {
-            var review = await Engine.Run(["--session"], new { subs = source, parent, excluded, scan_detail = "review",
-                digest = scan.GetProperty("digest").GetString(), group = scan.GetProperty("group").GetString() }, Report, ct);
-            var choice = await FrameReview.Show(Body.XamlRoot, review.GetProperty("cards"), excluded);
+            var review = await Engine.ReadReview(new { subs = source, parent, excluded, scan_detail = "review",
+                digest = scan.GetProperty("digest").GetString(), group = scan.GetProperty("group").GetString() }, ct);
+            ct.ThrowIfCancellationRequested();
+            var choice = await FrameReview.Show(Body.XamlRoot, review, excluded);
             if (choice == null || choice.SequenceEqual(excluded)) return;
             var match = await Engine.Run(["--session"], new { subs = source, parent, excluded = choice,
                 group = scan.GetProperty("group").GetString(), group_digest = scan.GetProperty("groupDigest").GetString(),
@@ -423,7 +447,7 @@ public sealed partial class MainWindow : Window
         {
             await Engine.Run(["--session"], item.Request(resume), Report, ct);
             await OpenItem(item with { Finished = true }, ct, completing: item);
-            Activity.Text = $"Finished in {elapsed.Elapsed:mm\\:ss}";
+            Activity.Text = $"Finished in {Engine.Duration(elapsed.Elapsed)}";
         }
         catch (Exception ex)
         {

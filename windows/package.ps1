@@ -1,6 +1,6 @@
 # Build a per-user DirectML MSI. Requires Python 3, .NET 8 SDK, WiX 4 plus UI
 # and Visual Studio 2022 Build Tools.
-param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.21",
+param([string]$RustTarget = "target", [string]$Wix = "wix", [string]$Version = "0.1.22",
       [string]$Python = "python")
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path $PSScriptRoot)
@@ -39,13 +39,13 @@ Copy-Item "$bin\examples\workspace.exe" $engine
 [IO.File]::Copy((Resolve-Path "$bin\DirectML.dll").Path, "$engine\DirectML.dll")
 & $Python windows/notices.py $messages $app
 if ($LASTEXITCODE) { throw 'Notice verification failed' }
-$source = if ($env:GITHUB_SHA -match '^[0-9a-f]{40}$') { $env:GITHUB_SHA } else { "windows-0.1.0-beta.3-build.$($Version.Split('.')[-1])" }
+$source = if ($env:GITHUB_SHA -match '^[0-9a-f]{40}$') { $env:GITHUB_SHA } else { "windows-0.1.0-beta.4-build.$($Version.Split('.')[-1])" }
 "Corresponding source and build instructions: https://github.com/tks98/darkroom/tree/$source" | Set-Content "$app\SOURCE.txt" -Encoding ascii
 Copy-Item LICENSE "$app\LICENSE.txt"
 $lines = [Collections.Generic.List[string]]::new()
 $lines.Add(@"
 <Wix xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui" xmlns="http://wixtoolset.org/schemas/v4/wxs">
- <Package Name="Darkroom for Windows Beta 3" Manufacturer="Darkroom" Version="$Version" Language="1033"
+ <Package Name="Darkroom for Windows Beta 4" Manufacturer="Darkroom" Version="$Version" Language="1033"
           UpgradeCode="4D278116-9BBD-4EEE-A032-E7C84C039908" Scope="perUser">
  <MajorUpgrade DowngradeErrorMessage="A more recent preview is installed."/>
  <Property Id="VCMINOR"><RegistrySearch Id="VC64" Root="HKLM" Key="SOFTWARE\Microsoft\VisualStudio\14.0\VC\Runtimes\x64" Name="Minor" Type="raw" Bitness="always64"/></Property>

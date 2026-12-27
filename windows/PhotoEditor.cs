@@ -71,6 +71,10 @@ internal sealed partial class PhotoEditor
         nav.Children.Add(redo);
         nav.Children.Add(close);
         panel.Children.Add(nav);
+        undo.AccessKey = "U";
+        redo.AccessKey = "R";
+        AutomationProperties.SetAutomationId(message, "EditorStatus");
+        view.Loaded += (_, _) => before.Focus(FocusState.Programmatic);
         undo.Click += (_, _) => Preview(-1);
         redo.Click += (_, _) => Preview(1);
         close.Click += (_, _) => RequestClose();
@@ -118,6 +122,10 @@ internal sealed partial class PhotoEditor
             var s = new Slider { Header = c.GetProperty("label").GetString(), Minimum = c.GetProperty("min").GetDouble(),
                 Maximum = c.GetProperty("max").GetDouble(), StepFrequency = c.GetProperty("step").GetDouble(),
                 Value = c.GetProperty("initial").GetDouble() };
+            s.SmallChange = s.StepFrequency;
+            s.LargeChange = Math.Min(s.Maximum - s.Minimum, 10 * s.StepFrequency);
+            AutomationProperties.SetName(s, $"{section}, {s.Header}");
+            AutomationProperties.SetAutomationId(s, "Edit-" + key);
             sliders.Add(key, s);
             defaults.Add(key, s.Value);
             s.ValueChanged += (_, _) => { if (!loading) { before.IsChecked = false; Preview(slider: true); } };
@@ -144,7 +152,8 @@ internal sealed partial class PhotoEditor
         redo.IsEnabled = ready && !failed && canRedo;
         saved.IsEnabled = ready && saved.Items.Count > 0;
         foreach (var button in commands) button.IsEnabled = ready;
-        foreach (var button in writes) button.IsEnabled = ready && valid;
+        bool edited = before.IsChecked != true && mask.SelectedIndex == 0 && Mode == "";
+        foreach (var button in writes) button.IsEnabled = ready && valid && edited;
         overlay.IsHitTestVisible = ready && valid;
     }
 
@@ -321,6 +330,12 @@ internal sealed partial class PhotoEditor
                 pending = null;
                 if (step != 0) settings.IsEnabled = true;
                 RefreshCommands();
+                if (!request.IsCancellationRequested && failed && !done.Task.IsCompleted) {
+                    // Preserve focus on the editable slider. A failed history
+                    // request disabled the entire panel, so restore it to Undo.
+                    if (step != 0) undo.Focus(FocusState.Keyboard);
+                    Announcements.Speak(message);
+                }
             }
         }
     }
@@ -353,7 +368,7 @@ internal sealed partial class PhotoEditor
                 message.Text = "Version saved.";
             } else message.Text = "Saved " + result.GetProperty("saved").GetString();
         } catch (Exception ex) { message.Text = ex.Message; }
-        finally { writing = false; settings.IsEnabled = true; RefreshCommands(); }
+        finally { writing = false; settings.IsEnabled = true; RefreshCommands(); Announcements.Speak(message); }
     }
 
     internal async Task Show(Grid host)

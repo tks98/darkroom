@@ -80,9 +80,22 @@ struct Editor {
     closed: Cell<bool>,
 }
 
+fn writable_preview(ready: bool, original: bool, mask: u32, canvas: u32) -> bool {
+    ready && !original && mask == 0 && canvas == 0
+}
+
 impl Editor {
     fn can_interact(&self) -> bool {
         self.valid.get() && !self.pending.get() && !self.writing.get() && !self.closed.get()
+    }
+
+    fn can_write(&self) -> bool {
+        writable_preview(
+            self.can_interact(),
+            self.before.is_active(),
+            self.view.selected(),
+            self.canvas.mode.selected(),
+        )
     }
 
     fn update_commands(&self) {
@@ -103,8 +116,9 @@ impl Editor {
         for button in &self.commands {
             button.set_sensitive(ready);
         }
-        self.save.set_sensitive(self.can_interact());
-        self.exports.set_sensitive(self.can_interact());
+        let writable = self.can_write();
+        self.save.set_sensitive(writable);
+        self.exports.set_sensitive(writable);
     }
 
     fn cancel_active(&self) {
@@ -372,13 +386,15 @@ impl Editor {
                         format!(
                             "{} · {} × {} px",
                             if ui.canvas.mode.selected() == 3 {
-                                "Sky · D3-Celestial"
+                                "Sky · D3-Celestial · Choose Edit to save"
                             } else if ui.canvas.mode.selected() == 2 {
                                 "Choose Edit to finish crop"
+                            } else if ui.canvas.mode.selected() == 1 {
+                                "Compare · Choose Edit to save"
                             } else if ui.before.is_active() {
-                                "Original"
+                                "Original · Show edits to save"
                             } else if ui.view.selected() != 0 {
-                                "Mask preview"
+                                "Mask preview · Show edits to save"
                             } else {
                                 "Edited"
                             },
@@ -419,8 +435,7 @@ impl Editor {
                 .set_label("Resolve the preview error before saving.");
             return;
         }
-        if self.before.is_active() || self.view.selected() != 0 || self.canvas.mode.selected() != 0
-        {
+        if !self.can_write() {
             self.status
                 .set_label("Return to the edited photograph before saving.");
             return;
@@ -740,9 +755,10 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         exports.append(&button);
         let weak = Rc::downgrade(&ui);
         button.connect_clicked(move |_| {
-            let Some(ui) = weak.upgrade() else {
+            let Some(ui) = weak.upgrade().filter(|ui| ui.can_write()) else {
                 return;
             };
+            let ticket = ui.generation.get();
             let picker = gtk::FileDialog::builder()
                 .title("Export edited photograph")
                 .initial_name(format!("Darkroom-edit.{ext}"))
@@ -750,6 +766,10 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
             let owner = ui.window.clone();
             picker.save(Some(&owner), None::<&gio::Cancellable>, move |result| {
                 if let Ok(file) = result {
+                    if ticket != ui.generation.get() {
+                        ui.status.set_label("The preview changed. Choose Export again.");
+                        return;
+                    }
                     if let Some(path) = file.path() {
                         ui.write(Some((path, ext)));
                     } else {
@@ -794,6 +814,17 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
 mod tests {
     use super::*;
     use std::os::unix::process::ExitStatusExt;
+
+    #[test]
+    fn export_and_save_only_offer_the_ready_edited_photograph() {
+        assert!(writable_preview(true, false, 0, 0));
+        assert!(!writable_preview(false, false, 0, 0));
+        assert!(!writable_preview(true, true, 0, 0));
+        assert!(!writable_preview(true, false, 1, 0));
+        for tool in 1..=3 {
+            assert!(!writable_preview(true, false, 0, tool));
+        }
+    }
 
     #[test]
     fn cancelling_before_or_after_attach_stops_the_preview_child() {

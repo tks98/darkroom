@@ -4,8 +4,37 @@ using System.Text.Json;
 
 namespace Darkroom;
 
+internal readonly record struct ReviewCard(string Caption, JsonElement Jpeg, bool Warning);
+
 internal static class Engine
 {
+    internal static string Duration(TimeSpan elapsed)
+    {
+        long hours = elapsed.Ticks / TimeSpan.TicksPerHour;
+        var clock = elapsed.ToString(@"mm\:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return hours == 0 ? clock : $"{hours}:{clock}";
+    }
+
+    // The review response can be tens of MiB. Keep the pipe read, JSON parse
+    // and one-pass indexing off the dispatcher. No UI events on this request.
+    internal static Task<ReviewCard[]> ReadReview(object snapshot, CancellationToken token) =>
+        Task.Run(async () => {
+            var review = await Run(["--session"], snapshot, _ => { }, token);
+            return IndexCards(review.GetProperty("cards"), token);
+        }, token);
+
+    internal static ReviewCard[] IndexCards(JsonElement cards, CancellationToken token)
+    {
+        var result = new ReviewCard[cards.GetArrayLength()];
+        int i = 0;
+        foreach (var card in cards.EnumerateArray()) {
+            token.ThrowIfCancellationRequested();
+            result[i++] = new(card.GetProperty("caption").GetString() ?? "",
+                card.GetProperty("jpeg"), card.GetProperty("warning").GetBoolean());
+        }
+        return result;
+    }
+
     // A single request owns its process. Arguments and JSON stay separate,
     // including for paths containing whitespace and non-ASCII characters.
     internal static async Task<JsonElement> Run(string[] args, object? request,
@@ -48,7 +77,7 @@ internal static class Engine
         }
         while (await proc.StandardOutput.ReadLineAsync() is string line)
         {
-            if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line[6..]);
+            if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line.AsSpan(6));
             else if (line.StartsWith("@stage ") || line.StartsWith("@progress ") ||
                      line.StartsWith("bge backend: ") || line.StartsWith("denoise backend: ") ||
                      line.StartsWith("deconvolution backend: ")) report(line);
