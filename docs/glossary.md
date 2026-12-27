@@ -130,7 +130,7 @@ Point spread function: the shape into which the optics and the atmosphere spread
 
 ### Project
 
-In the Mac app, the folder holding the recipe and processing results. [Edit history](../macos/README.md#edit-history-and-recovery-in-beta-1) lives separately on this Mac. Keep the original exposures connected if you plan to add nights.
+In the Mac app, the folder holding the recipe and processing results. [Edit history](../macos/README.md#edit-history-and-recovery) lives separately on this Mac. Keep the original exposures connected if you plan to add nights.
 
 ### Registration
 

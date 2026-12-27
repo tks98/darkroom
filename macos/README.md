@@ -118,7 +118,7 @@ If you are unsure whether a stack has been stretched, check how the source app s
 | --- | --- |
 | Improve a finished image | [Guided finishing](#guided-finishing) · [Selective edits](#selective-edits) · [Detail](#detail-and-restoration) · [Curves and levels](#curves-and-levels) |
 | Find out what’s in the frame | [Explore the sky](#explore-the-sky) |
-| Keep building a project | [Library](#project-library) · [Versions](#save-different-versions) · [Add a night](#living-projects) · [Backups](#edit-history-and-recovery-in-beta-1) |
+| Keep building a project | [Library](#project-library) · [Versions](#save-different-versions) · [Add a night](#living-projects) · [Backups](#edit-history-and-recovery) |
 | Understand processing | [Smart stacking](#smart-stacking) · [Live drafts](#live-drafts) · [Rust pipeline](../docs/pipeline.md) |
 | Work with an agent | [Share a project or snapshot](#agent-editing-preview) |
 
@@ -138,7 +138,7 @@ When the zoom buttons need more space, click the percentage beside **Versions** 
 
 Each slider drag is one undo step. Use **⌘Z** to undo and **⇧⌘Z** to redo. The arrow beside a changed control resets just that control. **Reset** in the editor restores the starting adjustments and keeps the crop. Previews leave the saved TIFF, recipe and stage records untouched.
 
-The Mac keeps up to 100 undo steps per project in Application Support under `Darkroom/History/v1`. The lookup uses the resolved project path, original TIFF bytes and starting control values. See [history and recovery](#edit-history-and-recovery-in-beta-1) before moving projects.
+The Mac keeps up to 100 undo steps per project in Application Support under `Darkroom/History/v1`. The lookup uses the resolved project path, original TIFF bytes and starting control values. See [history and recovery](#edit-history-and-recovery) before moving projects.
 
 ### Save different versions
 
@@ -331,19 +331,19 @@ Recovery is available for jobs started by this version of the app once initializ
 
 For an exposure folder, **Resume processing** checks completed stages as described above. For a single image, **Restart processing** reads the original and runs the whole job again.
 
-In the development build after Build 25, Darkroom automatically retries once if Core ML stops with a specific tensor shape error during noise reduction. It checks the saved exposure project before continuing. If the retry fails, the project stays in the library. Cancelling processing stops the retry too.
+In Build 25, Darkroom automatically retries once if Core ML stops with a specific tensor shape error during noise reduction. It checks the saved exposure project before continuing. If the retry fails, the project stays in the library. Cancelling processing stops the retry too.
 
 If you see **Recover your library**, close other copies of Darkroom. Check that you can access the folder under **Show library folder**, then choose **Retry**. If the index is damaged, compare the project and import counts under **Restore backup** and **Keep readable entries**. Choose the list you want to use. **Start an empty library** appears only when neither list is available. Darkroom keeps the old index files in a private `Recovery-…` folder under Application Support → Darkroom. Your project folders and edit histories stay in place.
 
 If you rename a project and later move it back, Darkroom follows the latest edits when it can establish which history is newer. If the histories conflict, it keeps both and explains how to reopen either one. Agent sharing stays tied to the original path. If Darkroom says your edits were saved but the recovery copy failed, keep the primary history file. Check free space and folder permissions, then reopen to retry the backup.
 
-## Edit history and recovery in Beta 1
+## Edit history and recovery
 
 The editor keeps undo steps and named versions in Application Support, separate from the originals. **File → Show Edit History in Finder** reveals the private history location. Back up this folder as well as the project. A version still needs the original project files to render.
 
-- Beta 1 creates a recovery copy when it opens a valid earlier history and updates the copy with each save. A missing or unreadable primary file triggers automatic recovery and a message. The app keeps damaged or incompatible data in a separate `.recovery` file. If neither copy loads, it warns you before you continue with the unedited image.
+- Darkroom creates a recovery copy when it opens a valid earlier history and updates the copy with each save. A missing or unreadable primary file triggers automatic recovery and a message. The app keeps damaged or incompatible data in a separate `.recovery` file. If neither copy loads, it warns you before you continue with the unedited image.
 - If another instance changes the primary file, saving from a stale session is blocked. Export the current result to a fresh file if needed, close other instances and reopen the project.
-- Open a project in Beta 1 before renaming its folder. On supported Mac volumes, reopening the renamed folder can recover edits when the old folder is gone and the original final TIFF and settings still match. Copies and cross-volume moves have different file identities. Keep the old history and export an independent TIFF before moving between disks. Share the new project separately if you want agent access.
+- Open a project in the current app before renaming its folder. On supported Mac volumes, reopening the renamed folder can recover edits when the old folder is gone and the original final TIFF and settings still match. Copies and cross-volume moves have different file identities. Keep the old history and export an independent TIFF before moving between disks. Share the new project separately if you want agent access.
 
 The editor keeps one finished image and its automatic masks available for quick local adjustments. It checks the input files and resolved Finish settings before reuse and releases an idle helper after 30 seconds. See the [preview measurements](../docs/performance.md#beta-1-editing-previews).
 

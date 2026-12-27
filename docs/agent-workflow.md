@@ -1,4 +1,4 @@
-# Agent workflow · Beta 1
+# Agent workflow · Beta 2
 
 Use the current source build or the bundled executable at `/Applications/Darkroom Beta.app/Contents/MacOS/darkroom-cli`. Quote the path in a shell. The stable v2.0.0 CLI predates MCP. The Windows MSI contains a private workspace helper. Build the [current CLI](install.md#install-from-source) separately for MCP on Windows. Mac library grants and edit history are specific to the Mac app.
 
@@ -25,7 +25,7 @@ Each command authorizes one project, including writing the processed files. Only
 
 Use the shared library for ongoing work or a standalone snapshot for a single edit. In both modes, the Rust engine measures the image and renders selective adjustments. An agent can propose a version. You choose whether to keep it. These tools cannot run the raw processing pipeline or change the active edit.
 
-## Shared editing in Beta 1
+## Shared editing on Mac
 
 The Mac helper and agent experiments now render local edits with the same Rust code. The helper's `--controls` response describes version 1 of the shared local controls. MCP clients should continue using tool discovery and supply only keys they intend to change. An omitted setting inherits the active value. Manual mask mode accepts only the integers −1, 0 and 1. Reopen and share a moved project explicitly. History recovery does not transfer an agent grant.
 

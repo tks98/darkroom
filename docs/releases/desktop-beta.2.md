@@ -21,8 +21,7 @@ See [installation](../install.md) for platform requirements and security prompts
 ## What changed
 
 - **Windows and Linux** can open a single image, review frames, add another night, compare looks and save edits as named versions. The editor includes cropping, a histogram, masks, curves and black and white points. Export from the editor to include changes. Export from the project screen to keep the original result.
-- **Project libraries** identify same-target sessions by date and time for screen readers. Linux distinguishes an unavailable checkpoint from a resumable project.
-
+- **Windows and Linux libraries** identify same-target sessions by date and time for screen readers. Linux distinguishes an unavailable checkpoint from a resumable project.
 - **Mac** offers recovery options for a damaged library, follows renamed projects more reliably and protects newer edits from stale saves.
 - **Windows and Linux** verify both finished files before opening or exporting a photo. Windows can select compatible exposure groups without creating links. Linux lets you continue without an unusable dark library.
 - **Recovery** shows the active operation. Windows restores the hardware summary after denoising. Linux hides actions for the previous photo while it resumes another project.

@@ -8,7 +8,7 @@
 
 You need an Apple silicon Mac with macOS Sonoma 14 or later. This public beta is ad hoc signed. It has no Apple Developer ID signature or notarization. The stable v2.0.0 download contains the command-line tool. You can also [build from source](../macos/README.md#build-from-source).
 
-1. Back up your projects and [edit history](../macos/README.md#edit-history-and-recovery-in-beta-1). Download the DMG and its SHA-256 file from the same GitHub release.
+1. Back up your projects and [edit history](../macos/README.md#edit-history-and-recovery). Download the DMG and its SHA-256 file from the same GitHub release.
 2. In Terminal, run this command in the folder containing both files. Stop if verification fails.
 
    ```sh
