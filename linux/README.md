@@ -8,6 +8,8 @@ Linux Beta 3 targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, l
 
 Use **Review frames** to choose exposures before processing. For a later session, open the finished project, choose **Add another night** and select the new exposures. Darkroom creates a separate project and keeps the earlier one.
 
+**Keyboard controls in the Beta 4 development build.** In **Review frames**, press Left or Right to browse, or Home and End to jump to the first or last exposure. Tab to the inclusion checkbox and press Space to toggle it. **Apply selection** keeps the changes. Escape cancels them. If processing files are missing, **Check setup** keeps your selection while you decide whether to download them. In **Compare**, Tab to the divider and use the arrow keys to move it without rendering again.
+
 Choose **Edit and compare** to try looks, crop, adjust curves or work on stars and background separately. Save a named version and export from the editor to include the changes. See the [editor walkthrough](../docs/desktop-editor.md) and [Beta 3 release notes](../docs/releases/desktop-beta.3.md).
 
 If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.

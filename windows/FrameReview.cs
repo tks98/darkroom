@@ -19,6 +19,7 @@ internal static class FrameReview
         var index = new Slider { Minimum = 1, Maximum = Math.Max(count, 2), Value = 1, StepFrequency = 1,
             Header = "Exposure", SmallChange = 1, LargeChange = 10, IsEnabled = count > 1 };
         AutomationProperties.SetName(index, "Exposure number");
+        index.PreviewKeyDown += SliderKeys.Page;
         AutomationProperties.SetAutomationId(index, "ReviewExposure");
         AutomationProperties.SetAutomationId(keep, "IncludeExposure");
         var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };

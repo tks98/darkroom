@@ -46,6 +46,7 @@ internal sealed partial class PhotoEditor
         tools.Children.Add(reference);
         AutomationProperties.SetName(divider, "Comparison divider (%)");
         AutomationProperties.SetAutomationId(divider, "ComparisonDivider");
+        divider.PreviewKeyDown += SliderKeys.Page;
         divider.ValueChanged += (_, _) => Draw();
         tools.Children.Add(divider);
         tools.Children.Add(hint);

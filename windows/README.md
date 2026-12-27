@@ -6,11 +6,11 @@ The Windows app uses WinUI 3 and the same Rust workspace helper as the Mac. It t
 
 Use **Review frames** to choose exposures before processing. For a later session, open the finished project, choose **Add another night** and select the new exposures. Darkroom creates a separate project and keeps the earlier one.
 
-In **Review frames**, use the arrow keys to browse one exposure at a time or Page Up and Page Down to move ten. Tab to **Include exposure** and press Space to change the selection. **Cancel** discards the selection changes.
+**Keyboard controls in the Beta 4 development build.** In **Review frames**, use the arrow keys to browse one exposure at a time or Page Up and Page Down to move ten. Tab to **Include exposure** and press Space to change the selection. **Cancel** discards the selection changes.
 
 Choose **Edit and compare** to try looks, crop, adjust curves or work on stars and background separately. Save a named version and export from the editor to include the changes. See the [editor walkthrough](../docs/desktop-editor.md) and [Beta 3 release notes](../docs/releases/desktop-beta.3.md).
 
-Use the arrow keys on an editing slider to move one step. In **Compare**, the **Comparison divider** slider moves the split without reprocessing the photograph. Return to **Edit** to save. If a preview fails, press Alt+U to undo the rejected change.
+In the Beta 4 development build, use the arrow keys on an editing slider to move one step. In **Compare**, the **Comparison divider** slider moves the split without reprocessing the photograph. Return to **Edit** to save. If a preview fails, press Alt+U to undo the rejected change.
 
 **Upgrading from Beta 1 or 2.** Close Darkroom and install the newer MSI under the same Windows account. Keep the projects and [library records](#continue-an-interrupted-session). You can open and export a finished photo while the originals are disconnected. Before resuming an interrupted project, reconnect the originals at the same drive letter and path. The stacking algorithm changed, so the first resume can rebuild the stack and take as long as a new run.
 
