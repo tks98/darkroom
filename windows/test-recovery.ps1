@@ -47,6 +47,16 @@ if ($ExcludeFirst) {
     $cards = (($review -split [char]10 | Where-Object { $_.StartsWith('@scan ') } | Select-Object -Last 1).Substring(6) | ConvertFrom-Json).cards
     if ($cards.Count -ne $data.count -or !$cards[0].jpeg) { throw 'Missing exposure previews.' }
     $request.excluded = @(0)
+    $null = Invoke-Session $request -Reject
+    if (Test-Path -LiteralPath $work) { throw 'Unreviewed exclusions created a project.' }
+    $refresh = Invoke-Session @{subs=$Subs;group=$data.group;group_digest=$data.groupDigest;
+                                excluded=$request.excluded;scan_detail='calibration'}
+    $reviewed = ($refresh -split [char]10 | Where-Object { $_.StartsWith('@scan ') } | Select-Object -Last 1).Substring(6) | ConvertFrom-Json
+    if (!$reviewed.digest -or $reviewed.digest -eq $data.digest -or $reviewed.groupDigest -ne $data.groupDigest) {
+        throw 'The reviewed selection was not bound to the original group.'
+    }
+    $request.digest = $reviewed.digest
+    Write-Output "Reviewed dark $($reviewed.dark), temperature difference $($reviewed.darkDelta) C"
 }
 Write-Output "Testing in $work"
 $null = Invoke-Session $request
@@ -57,6 +67,11 @@ if ($ExcludeFirst) {
     $selection = (Get-Content -LiteralPath "$work\.darkroom-import.json" -Raw | ConvertFrom-Json).import
     if ($selection.files.Count -ne ($data.count - 1) -or $selection.excluded.Count -ne 1) {
         throw 'Unexpected exposure selection.'
+    }
+    if ($selection.digest -ne $request.digest -or
+        ($reviewed.dark -and ([IO.Path]::GetFileName($selection.master.path) -ne $reviewed.dark -or !$selection.master.sha256)) -or
+        (!$reviewed.dark -and $selection.master)) {
+        throw 'The saved master does not match the reviewed calibration.'
     }
     $request.excluded = @(1)
     $null = Invoke-Session $request -Reject

@@ -29,7 +29,7 @@ extension Library {
 
     func beginUpdate(_ dir: URL) {
         guard canExport, let item = current, item.info.nativeProject == true else { return }
-        finishGesture()
+        guard prepareToLeave() else { return }
         closeLooks()
         before = nil
         let request = ImportRequest(subs:projectID(dir).path,

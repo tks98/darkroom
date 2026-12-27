@@ -1155,7 +1155,11 @@ fn auto_mosaic_refreshes_legacy_crop_but_respects_explicit_coverage() {
     let path = work.join("logs/stack.params.json");
     let mut record: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     assert!(up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
-    for version in [4, 5] {
+    let digest = record["output_sha256"].take();
+    std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
+    assert!(!up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
+    record["output_sha256"] = digest;
+    for version in [4, 5, 7] {
         record["algorithm"] = version.into();
         std::fs::write(&path, serde_json::to_vec(&record).unwrap()).unwrap();
         assert!(!up_to_date(&work, "stack", &explicit, Some(&wide_table), &wide).0);
@@ -1347,4 +1351,72 @@ fn inspection_blocks_preserve_metrics_and_thumbnail_samples() {
         assert_eq!(serde_json::to_value(a.frames).unwrap(), serde_json::to_value(b.frames).unwrap());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn beta3_cached_stretch_repairs_damage_before_finishing() {
+    use std::fs;
+    let work = tmp_dir("repair_stretch");
+    let settings = resolve(&work, None, &HashMap::from([
+        (("finish".into(), "stars".into()), Val::Str("keep".into())),
+    ]), false).unwrap();
+    let pixels: Vec<f32> = (0..128*128*3).map(|i| 0.01 + (i % 37) as f32 / 4096.).collect();
+    write_hwc_f32_fits(&work.join("denoised.fits"), 128, 128, &pixels, None, &[]).unwrap();
+    let run = || {
+        let mut ran = Vec::new();
+        crate::pipeline::run_pipeline_observed(&work, &settings, "stretch", "finish",
+            false, false, |s| ran.push(s.to_owned())).unwrap();
+        ran
+    };
+    assert_eq!(run(), ["stretch", "finish"]);
+    assert!(run().is_empty());
+    let input = work.join("stretched.tif");
+    let output = work.join("final.tif");
+    let expected = fs::read(&output).unwrap();
+    let modified = input.metadata().unwrap().modified().unwrap();
+    crate::image_io::write_tiff_u16_rgb(&input, &RgbImage::new(128,128,vec![0.75;128*128*3])).unwrap();
+    fs::File::options().write(true).open(&input).unwrap().set_modified(modified).unwrap();
+    for truncate in [false, true] {
+        if truncate { fs::write(&input, [0; 128]).unwrap(); }
+        assert_eq!(run(), ["stretch", "finish"]);
+        assert_eq!(fs::read(&output).unwrap(), expected);
+        assert!(run().is_empty());
+    }
+    fs::remove_dir_all(work).unwrap();
+}
+
+#[test]
+fn beta3_intermediate_fingerprints_cover_linear_and_dual_outputs() {
+    use std::fs;
+    let dir = tmp_dir("stage_artifacts");
+    let settings = resolve(&dir, None, &HashMap::from([
+        (("denoise".into(), "sky_strength".into()), Val::Float(0.9)),
+    ]), false).unwrap();
+    fs::write(dir.join("stack.fit"), b"stack").unwrap();
+    for (stage, files) in [
+        ("bge", &["bge.fits"][..]), ("color", &["spcc.fit"][..]),
+        ("denoise", &["denoised.fits", "denoised_sky.fits"][..]),
+        ("deconv", &["deconvolved.fits", "deconvolved_sky.fits"][..]),
+    ] {
+        if stage == "bge" { fs::write(dir.join("bge_background.fits"), b"sky").unwrap(); }
+        for name in files { fs::write(dir.join(name), b"data").unwrap(); }
+        let params = stage_params(stage, &settings, None);
+        let skip = || up_to_date(&dir, stage, &settings, None, &params).0;
+        record_params(&dir, stage, &params).unwrap();
+        assert!(skip(), "{stage}");
+        for name in files {
+            fs::write(dir.join(name), b"oops").unwrap();
+            assert!(!skip(), "{name} was modified");
+            fs::write(dir.join(name), b"data").unwrap();
+            assert!(skip());
+        }
+        let log = dir.join(format!("logs/{stage}.params.json"));
+        let mut rec: serde_json::Value = serde_json::from_slice(&fs::read(&log).unwrap()).unwrap();
+        rec.as_object_mut().unwrap().remove("artifacts");
+        fs::write(&log, rec.to_string()).unwrap();
+        assert!(!skip(), "legacy records cannot certify existing pixels");
+        record_params(&dir, stage, &params).unwrap();
+        assert!(skip());
+    }
+    fs::remove_dir_all(dir).unwrap();
 }

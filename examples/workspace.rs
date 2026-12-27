@@ -137,6 +137,7 @@ fn run(work:PathBuf, output:Option<PathBuf>, changes:HashMap<String,f64>, cache:
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
         let root = marker.as_ref().and_then(|m| m.pointer("/import/root")).and_then(|p| p.as_str());
         println!("{}", serde_json::json!({
+            "tiffDigest": darkroom::finals::recorded_tiff_digest(&work)?,
             "nativeProject": marker.as_ref().is_some_and(|m| m.pointer("/import/image").is_none()),
             "ancestors": marker.as_ref().and_then(|m| m.pointer("/import/ancestors")),
             "roots": marker.as_ref().and_then(|m| m.pointer("/import/roots")),

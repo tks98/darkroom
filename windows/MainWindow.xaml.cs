@@ -272,11 +272,18 @@ public sealed partial class MainWindow : Window
 
     private async void ReviewSelection(object sender, RoutedEventArgs e) =>
         await Job("Preparing frame previews", async ct => {
-            var review = await Engine.Run(["--session"], new { subs = source, parent, scan_detail = "review",
+            var review = await Engine.Run(["--session"], new { subs = source, parent, excluded, scan_detail = "review",
                 digest = scan.GetProperty("digest").GetString(), group = scan.GetProperty("group").GetString() }, Report, ct);
             var choice = await FrameReview.Show(Body.XamlRoot, review.GetProperty("cards"), excluded);
-            if (choice == null) return;
+            if (choice == null || choice.SequenceEqual(excluded)) return;
+            var match = await Engine.Run(["--session"], new { subs = source, parent, excluded = choice,
+                group = scan.GetProperty("group").GetString(), group_digest = scan.GetProperty("groupDigest").GetString(),
+                scan_detail = "calibration" }, Report, ct);
+            var updated = scan.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
+            foreach (var field in match.EnumerateObject()) updated[field.Name] = field.Value;
+            scan = JsonSerializer.SerializeToElement(updated);
             excluded = choice;
+            ShowCalibration();
             ReviewFrames.Content = $"Review frames · {excluded.Length} excluded";
         });
 
@@ -351,21 +358,29 @@ public sealed partial class MainWindow : Window
             CanvasMessage(Heading.Text ?? "Photograph", "A new project will be created. Your original stays unchanged.");
             return;
         }
-        var dark = scan.GetProperty("dark").GetString();
-        Details.Text = $"{scan.GetProperty("camera")}\n{scan.GetProperty("count")} frames × {scan.GetProperty("exposure")} s\n" +
-            (dark == null ? "No matching dark found." : "Dark calibration available.");
-        if (scan.GetProperty("issue").GetString() is string warning) Details.Text += "\n" + warning;
-        if (scan.GetProperty("darkDelta").ValueKind == JsonValueKind.Number && scan.GetProperty("darkDelta").GetDouble() > 5)
-            Details.Text += " Check the dark temperature (over 5 °C apart).";
+        ShowCalibration();
         Look.SelectedIndex = Array.IndexOf(Looks, scan.GetProperty("look").GetString());
         if (parent != null) {
-            Details.Text += $"\nAdding to {scan.GetProperty("priorCount")} previous frames. A new project will be created.";
             if (scan.GetProperty("priorLook").GetString() is string previousLook && Array.IndexOf(Looks, previousLook) >= 0)
                 Look.SelectedIndex = Array.IndexOf(Looks, previousLook);
         }
         Advice.Text = $"Recommended · {Look.SelectedValue}\n" + scan.GetProperty("reason").GetString();
         Options.Visibility = Visibility.Visible;
         CanvasMessage(Heading.Text ?? "Photograph", "Choose a look, then select Process photograph.");
+    }
+
+    private void ShowCalibration()
+    {
+        var dark = scan.GetProperty("dark").GetString();
+        Details.Text = $"{scan.GetProperty("camera")}\n{scan.GetProperty("count")} frames × {scan.GetProperty("exposure")} s\n" +
+            (dark == null ? "No matching dark found." : $"Master dark · {dark}");
+        if (scan.GetProperty("issue").GetString() is string warning) Details.Text += "\n" + warning;
+        if (scan.GetProperty("darkDelta").ValueKind == JsonValueKind.Number) {
+            double delta = scan.GetProperty("darkDelta").GetDouble();
+            Details.Text += $"\nTemperature difference · {delta:F1} °C" + (delta > 5 ? " · Check the dark temperature." : "");
+        }
+        if (parent != null)
+            Details.Text += $"\nAdding to {scan.GetProperty("priorCount")} previous frames. A new project will be created.";
     }
 
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>

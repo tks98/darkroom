@@ -165,3 +165,9 @@ In Beta 2, a successful finish records the byte length and SHA-256 of both `fina
 For older projects and copies without a record, the helper decodes both files and checks that their dimensions match. This detects incomplete files but cannot prove which run produced two otherwise valid images. Keep the record with the project when copying it.
 
 If verification fails, keep any independent edits and exports in a separate folder. Restore the original pair from backup or, with the [CLI](install.md#download-a-release) built from the same source and the required intermediate images available, run `darkroom finish --work PROJECT`. This replaces the two final files. Reopen the project and export to a new destination.
+
+### Beta 3 source safeguards
+
+For standalone linear FITS or TIFF, use values normalized to the detector range. The importer rejects likely detector counts when more than half the RGB samples have absolute value above 1. This is a guard against incompatible units, not automatic normalization. Display imports require every sample in 0–1. FITS numeric cards accept E and D exponents. A present but invalid BSCALE or BZERO stops the import.
+
+The pipeline verifies size and SHA-256 of every intermediate consumed by another stage, including both sky and target branches. Missing fingerprints cause one rebuild from that stage. A mismatch regenerates the affected stage and its descendants. Extra diagnostic JPEGs and the background map retain existence and timestamp checks. Keep the stage records with a copied project. Standalone imports now use the same finish transaction, and the Mac checks the recorded TIFF against the bytes it displays. The editor checks the recorded sources before recomputing finish edits.

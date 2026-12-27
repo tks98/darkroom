@@ -38,6 +38,7 @@ enum Step {
     Review(PathBuf, Value, bool),
     Photo(PathBuf, gtk::gdk::Texture, bool, Option<PathBuf>),
     Frames(Vec<Value>),
+    Calibration(Value, std::collections::BTreeSet<usize>),
     Library(Vec<LibraryRow>),
     InvalidPhoto(String),
     Saved(PathBuf),
@@ -498,7 +499,55 @@ impl Window {
         });
     }
 
+    fn calibration_details(&self, scan: &Value, skip_dark: bool) {
+        let text = |k: &str| scan[k].as_str().unwrap_or_default();
+        let dark = if skip_dark {
+            "Processing without a master dark.".into()
+        } else if let Some(name) = scan["dark"].as_str() {
+            let mut description = format!("Master dark · {name}");
+            if let Some(delta) = scan["darkDelta"].as_f64() {
+                description.push_str(&format!("\nTemperature difference · {delta:.1} °C"));
+                if delta > 5. {
+                    description.push_str(" · Check the dark temperature.");
+                }
+            }
+            description
+        } else {
+            "No matching dark found.".into()
+        };
+        self.details.set_label(&format!(
+            "{}\n{} frames × {} s\n{} flagged\n\nRecommended look · {}\n{}\n\n{}",
+            text("camera"),
+            scan["count"],
+            scan["exposure"],
+            scan["flagged"],
+            text("look"),
+            text("reason"),
+            dark
+        ));
+        if scan["parent"].is_string() {
+            self.details.set_label(&format!(
+                "{}\nAdding to {} previous frames. A new project will be created.",
+                self.details.text(),
+                scan["priorCount"]
+            ));
+        }
+    }
+
     fn display(self: &Rc<Self>, step: Step) {
+        if let Step::Calibration(update, excluded) = step {
+            if let Step::Review(_, scan, skip) = &mut *self.mode.borrow_mut() {
+                for key in ["digest", "dark", "darkDelta", "library", "issue"] {
+                    scan[key] = update[key].clone();
+                }
+                self.frames
+                    .set_label(&format!("Review frames · {} excluded", excluded.len()));
+                self.excluded.replace(excluded);
+                self.calibration_details(scan, *skip);
+                self.status.set_label("");
+            }
+            return;
+        }
         if let Step::Frames(cards) = step {
             self.status.set_label("");
             review::show(self, cards);
@@ -612,31 +661,7 @@ impl Window {
                 } else {
                     "Check the exposure count and recommended look."
                 }));
-                self.details.set_label(&format!(
-                    "{}\n{} frames × {} s\n{} flagged\n\nRecommended look · {}\n{}\n\n{}",
-                    text("camera"),
-                    scan["count"],
-                    scan["exposure"],
-                    scan["flagged"],
-                    text("look"),
-                    text("reason"),
-                    if *skip_dark {
-                        "Processing without a master dark."
-                    } else if scan["dark"].is_null() {
-                        "No matching dark found."
-                    } else if scan["darkDelta"].as_f64().unwrap_or(0.) > 5. {
-                        "The dark is more than 5 °C from the exposures."
-                    } else {
-                        "Matching dark available."
-                    }
-                ));
-                if scan["parent"].is_string() {
-                    self.details.set_label(&format!(
-                        "{}\nAdding to {} previous frames. A new project will be created.",
-                        self.details.text(),
-                        scan["priorCount"]
-                    ));
-                }
+                self.calibration_details(scan, *skip_dark);
                 self.primary.set_label("Process photograph");
             }
             Step::InvalidPhoto(error) => {
@@ -657,7 +682,11 @@ impl Window {
                 self.details.set_label("Your project is saved. Choose JPEG for sharing or 16-bit TIFF for further editing.");
                 self.picture.set_paintable(Some(texture));
             }
-            Step::Frames(_) | Step::Saved(_) | Step::Library(_) | Step::Groups(..) => {
+            Step::Frames(_)
+            | Step::Calibration(..)
+            | Step::Saved(_)
+            | Step::Library(_)
+            | Step::Groups(..) => {
                 unreachable!()
             }
         }
@@ -1140,7 +1169,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         (&ui.frames, |ui| {
             let request = match &*ui.mode.borrow() {
                 Step::Review(path, scan, skip) => {
-                    json!({"subs":path,"parent":scan["parent"],"group":scan["group"],"digest":scan["digest"],"skip_dark":skip,"scan_detail":"review"})
+                    json!({"subs":path,"parent":scan["parent"],"group":scan["group"],"digest":scan["digest"],"excluded":*ui.excluded.borrow(),"skip_dark":skip,"scan_detail":"review"})
                 }
                 _ => return,
             };

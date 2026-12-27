@@ -872,6 +872,23 @@ for (type, format) in [(NSBitmapImageRep.FileType.tiff,"TIFF"), (.png,"PNG"), (.
     wait { !importer.busy }
     guard let photo = importer.current else { fatalError(importer.error ?? "Import failed") }
     precondition(photo.info.nativeProject == false && photo.scan?.imageFormat == format)
+    // The Mac presents the loaded TIFF, including when the project is reopened
+    // manually after an interrupted import. Never silently accept stale bytes.
+    let record = photo.id.appendingPathComponent("logs/finish.params.json")
+    let saved = try Data(contentsOf:record)
+    try Data(#"{"stage":"finish","incomplete":true}"#.utf8).write(to:record)
+    precondition((try? Session(photo.id)) == nil)
+    try saved.write(to:record)
+    let finished = photo.id.appendingPathComponent("final.tif")
+    var recordCopy = try JSONSerialization.jsonObject(with:saved) as! [String:Any]
+    var fingerprints = recordCopy["finals"] as! [String:[String:Any]]
+    fingerprints["final.tif"]?["sha256"] = String(repeating:"0",count:64)
+    recordCopy["finals"] = fingerprints
+    try JSONSerialization.data(withJSONObject:recordCopy).write(to:record)
+    precondition((try? Session(photo.id)) == nil)
+    try saved.write(to:record)
+    let restored = try Session(photo.id)
+    precondition(restored.original == photo.original && FileManager.default.fileExists(atPath:finished.path))
     precondition(!FileManager.default.fileExists(atPath:photo.id.appendingPathComponent("stack.fit").path))
     let after = try Data(contentsOf:source)
     precondition(after == bytes)

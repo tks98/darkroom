@@ -138,8 +138,8 @@ struct StackReview: View {
                 let warnings = night.indices.filter { scan.frames?[$0].flags.isEmpty == false }.count
                 HStack {
                     Toggle(night.label,isOn:Binding(get:{ left > 0 },set:{ on in
-                        if on { library.job?.excluded.subtract(night.indices) }
-                        else { library.job?.excluded.formUnion(night.indices) }
+                        library.reviewSelection(on ? job.excluded.subtracting(night.indices) :
+                                                    job.excluded.union(night.indices))
                     }))
                     Spacer()
                     Text("\(left)/\(night.indices.count) selected")
@@ -160,7 +160,7 @@ struct StackReview: View {
             Text(job.mode.hint).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal:false,vertical:true)
         }.sheet(isPresented:$reviewing) {
             ContactSheet(scan:scan,excluded:job.excluded) { selection in
-                library.job?.excluded = selection
+                library.reviewSelection(selection)
             }
         }
     }

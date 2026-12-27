@@ -339,6 +339,8 @@ If you rename a project and later move it back, Darkroom follows the latest edit
 
 ## Edit history and recovery
 
+**Beta 3 source build.** If a save fails, Darkroom keeps the changes in memory and retries before leaving. Choose **Stay** to keep editing or **Retry** after freeing space. **Discard Unsaved Edits** drops the changes since the last successful save. A warning about the backup alone means your primary edits are already saved. If the history changed elsewhere, keep the project open and export a separate copy before discarding anything.
+
 The editor keeps undo steps and named versions in Application Support, separate from the originals. **File → Show Edit History in Finder** reveals the private history location. Back up this folder as well as the project. A version still needs the original project files to render.
 
 - Darkroom creates a recovery copy when it opens a valid earlier history and updates the copy with each save. A missing or unreadable primary file triggers automatic recovery and a message. The app keeps damaged or incompatible data in a separate `.recovery` file. If neither copy loads, it warns you before you continue with the unedited image.

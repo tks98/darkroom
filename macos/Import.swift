@@ -1,12 +1,14 @@
 import SwiftUI
 
 struct Scan: Codable {
-    let target, camera, filter, digest, look, reason: String
+    let target, camera, filter: String
+    var digest: String
+    let look, reason: String
     let exposure: Double
     let count, flagged, duplicates: Int
-    let library, issue: String?
-    let dark: String?
-    let darkDelta: Double?
+    var library, issue: String?
+    var dark: String?
+    var darkDelta: Double?
     let starNet: Bool
     var imageFormat: String?
     var width, height: Int?
@@ -18,6 +20,13 @@ struct Scan: Codable {
     var skipped, stacks, omitted: Int?
     var frames: [LightFrame]?
     var previews: [Data]?
+    var groupDigest: String?
+}
+
+private struct CalibrationReview: Decodable {
+    let digest: String
+    let library, issue, dark: String?
+    let darkDelta: Double?
 }
 
 struct ImportRequest: Codable {
@@ -27,6 +36,7 @@ struct ImportRequest: Codable {
     var recovery_id, image_mode: String?
     var group, mode, parent: String?
     var excluded: [Int]?
+    var scan_detail, group_digest: String?
 }
 
 struct InterruptedImport: Codable, Identifiable {
@@ -292,19 +302,19 @@ extension Library {
     func drop(_ urls: [URL]) -> Bool {
         guard canChooseSource, let url = urls.first, url.isFileURL else { return false }
         guard urls.count == 1 else { error = "Drop one target folder at a time."; return false }
-        startImport(url)
-        return true
+        return startImport(url)
     }
 
-    func startImport(_ url: URL) {
-        guard !busy else { return }
+    @discardableResult
+    func startImport(_ url: URL) -> Bool {
+        guard !busy, prepareToLeave() else { return false }
         let folder = url.resolvingSymlinksInPath()
         let fm = FileManager.default
         if fm.fileExists(atPath: folder.appendingPathComponent("final.tif").path) &&
             fm.fileExists(atPath: folder.appendingPathComponent("darkroom.toml").path) {
             job = nil
             openProjects([folder])
-            return
+            return true
         }
         closeLooks()
         before = nil
@@ -313,6 +323,7 @@ extension Library {
         let destination = pictures.appendingPathComponent("Darkroom", isDirectory:true)
         job = ImportJob(request:ImportRequest(subs:folder.path, remembered:remembered), destination:destination)
         inspect()
+        return true
     }
 
     // The next stage starts only after its input has been fully written.
@@ -356,8 +367,12 @@ extension Library {
     }
 
     func inspect() {
-        guard let request = job?.request, !busy else { return }
-        finishGesture()
+        guard var request = job?.request, !busy else { return }
+        if let job, let scan = job.scan, job.excluded.count < scan.count {
+            request.excluded = job.excluded.sorted()
+            request.group_digest = scan.groupDigest
+        }
+        let inspection = request
         stopPreview()
         busy = true
         let handle = OperationHandle()
@@ -366,7 +381,7 @@ extension Library {
         let firstScan = previous == nil
         job?.scan = nil
         DispatchQueue.global(qos:.userInitiated).async {
-            let result = Result { try Engine.run(request, handle:handle) { _ in } }
+            let result = Result { try Engine.run(inspection, handle:handle) { _ in } }
             DispatchQueue.main.async {
                 self.busy = false
                 self.importing = nil
@@ -386,13 +401,52 @@ extension Library {
                     if firstScan {
                         self.job?.look = scan.priorLook ?? scan.look
                         self.job?.mode = StackMode(rawValue:scan.priorMode ?? "") ?? .recommended
-                        self.job?.separate = scan.starNet && (request.parent == nil || scan.priorSeparate == true)
+                        self.job?.separate = scan.starNet && (inspection.parent == nil || scan.priorSeparate == true)
                     } else if !scan.starNet { self.job?.separate = false }
                     if let folder = scan.library { UserDefaults.standard.set(folder, forKey:"darkLibrary") }
                 } catch {
                     self.job = nil
                     self.error = error.localizedDescription
                 }
+            }
+        }
+    }
+
+    // Commit the exclusions and the reviewed calibration together. While the
+    // helper reads headers, keep the previous review intact and disable Process.
+    func reviewSelection(_ excluded: Set<Int>) {
+        guard let job, let scan = job.scan, !busy, excluded != job.excluded else { return }
+        guard excluded.count < scan.count else { self.job?.excluded = excluded; return }
+        var request = job.request
+        request.scan_detail = "calibration"
+        request.group_digest = scan.groupDigest
+        request.excluded = excluded.sorted()
+        let review = request
+        let handle = OperationHandle()
+        importing = handle
+        busy = true
+        DispatchQueue.global(qos:.userInitiated).async {
+            let result = Result {
+                let data = try Engine.stream(["--session"], inputData:JSONEncoder().encode(review), handle:handle) { _ in }
+                return try JSONDecoder().decode(CalibrationReview.self, from:data)
+            }
+            DispatchQueue.main.async {
+                guard self.importing === handle else { return }
+                self.importing = nil
+                self.busy = false
+                self.stopping = false
+                guard !handle.cancelled else { return }
+                do {
+                    let match = try result.get()
+                    var updated = scan
+                    updated.digest = match.digest
+                    updated.library = match.library
+                    updated.dark = match.dark
+                    updated.darkDelta = match.darkDelta
+                    updated.issue = match.issue
+                    self.job?.scan = updated
+                    self.job?.excluded = excluded
+                } catch { self.error = error.localizedDescription }
             }
         }
     }
@@ -408,8 +462,7 @@ extension Library {
         // Recovery only needs the digest and selection, never the contact sheet.
         scan.frames = nil
         scan.previews = nil
-        request.library = scan.library
-        request.skip_dark = scan.dark == nil
+        if let selected = scan.library { request.library = selected }
         request.digest = scan.digest
         request.work = folder.path
         request.look = job.look
@@ -433,7 +486,7 @@ extension Library {
 
     func resumeImport(_ pending: InterruptedImport) {
         guard !busy, job == nil, cropImage == nil,
-              projects.interrupted?.contains(where:{ $0.id == pending.id }) == true else { return }
+              projects.interrupted?.contains(where:{ $0.id == pending.id }) == true, prepareToLeave() else { return }
         job = ImportJob(request:pending.request,scan:pending.scan,
                         destination:pending.folder.deletingLastPathComponent(),
                         look:pending.request.look ?? pending.scan.look,
@@ -735,9 +788,10 @@ struct ImportView: View {
                     Text("Processing will continue without a dark to correct sensor noise.").foregroundStyle(.secondary)
                         .help(scan.issue ?? "")
                 }
-                if let delta = scan.darkDelta, delta > 5 {
-                    Text(String(format:"The nearest dark differs by %.1f °C. A closer match may reduce residual noise.",delta))
-                        .foregroundStyle(.orange).font(.callout)
+                if let delta = scan.darkDelta {
+                    Text(String(format:"The nearest dark differs by %.1f °C.",delta) +
+                         (delta > 5 ? " A closer match may reduce residual noise." : ""))
+                        .foregroundStyle(delta > 5 ? Color.orange : Color.secondary).font(.callout)
                 }
                 HStack {
                     Label(job.destination.path(percentEncoded:false).replacingOccurrences(of:NSHomeDirectory(),with:"~"),systemImage:"folder")
@@ -761,8 +815,9 @@ struct ImportView: View {
                         Text("\(time) exposure").foregroundStyle(.secondary)
                     }
                 }.font(.callout.monospacedDigit()).accessibilityElement(children:.combine)
+                if library.busy { ProgressView("Checking dark…").controlSize(.small) }
                 Button(job.request.parent == nil ? "Process" : "Create revision") { library.process() }.disabled(job.excluded.count >= scan.count).buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
             }.controlSize(.large).frame(maxWidth:490).padding(14).frame(maxWidth:.infinity).background(.bar)
-        }
+        }.disabled(library.busy)
     }
 }

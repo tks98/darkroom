@@ -98,18 +98,30 @@ impl Processing {
         #[serde(deny_unknown_fields)]
         struct Selection {
             group: Option<usize>,
+            excluded: Option<Vec<usize>>,
         }
         let choice: Selection = decode(args)?;
-        self.scan = None;
-        self.input["group"] = match choice.group {
-            None => Value::Null,
-            Some(n) => self
-                .groups
-                .get(n)
-                .ok_or_else(|| invalid("Choose an available group index"))?["id"]
-                .clone(),
-        };
-        let output = Self::launch(&self.input)?.wait_with_output()?;
+        let mut request = self.input.clone();
+        if let Some(mut excluded) = choice.excluded {
+            let previous = self.scan.as_ref().filter(|scan| scan["groupDigest"].is_string())
+                .ok_or_else(|| invalid("Inspect the light group before excluding frames"))?;
+            if choice.group.is_some() {
+                return Err(invalid("Review exclusions within the current group"));
+            }
+            excluded.sort_unstable();
+            request["group_digest"] = previous["groupDigest"].clone();
+            request["excluded"] = json!(excluded);
+        } else {
+            request["group"] = match choice.group {
+                None => Value::Null,
+                Some(n) => self
+                    .groups
+                    .get(n)
+                    .ok_or_else(|| invalid("Choose an available group index"))?["id"]
+                    .clone(),
+            };
+        }
+        let output = Self::launch(&request)?.wait_with_output()?;
         if !output.status.success() {
             return Err(invalid("Inspection failed. Check the approved source, supported RGB formats or compatible Seestar lights."));
         }
@@ -120,6 +132,7 @@ impl Processing {
             .find_map(|s| serde_json::from_slice(s).ok())
             .ok_or_else(|| invalid("Missing inspection"))?;
         if let Some(groups) = info["groups"].as_array() {
+            self.scan = None;
             self.groups = groups.clone();
             let choices: Vec<_> = groups
                 .iter()
@@ -129,10 +142,17 @@ impl Processing {
             return Ok(response(json!({"groups":choices})));
         }
         self.input["group"] = info["group"].clone();
+        if info["groupDigest"].is_string() {
+            info["excluded"] = request.get("excluded").cloned().unwrap_or(json!([]));
+            if request["group_digest"].is_string() {
+                let previous = self.scan.as_ref().unwrap();
+                info["darkChanged"] = json!(previous["dark"] != info["dark"] || previous["darkDelta"] != info["darkDelta"]);
+            }
+        }
         self.scan = Some(info.clone());
         let map = info.as_object_mut().unwrap();
         for key in [
-            "previews", "frames", "dark", "library", "issue", "group", "starNet", "target",
+            "previews", "frames", "dark", "library", "issue", "group", "groupDigest", "starNet", "target",
         ] {
             map.remove(key);
         }
@@ -304,7 +324,8 @@ impl Processing {
         if name != "darkroom_process" {
             return Err(invalid("Finish processing before editing"));
         }
-        let recipe: Recipe = decode(args)?;
+        let mut recipe: Recipe = decode(args)?;
+        recipe.excluded.sort_unstable();
         if scan["digest"] != recipe.digest {
             return Err(invalid("Scan changed"));
         }
@@ -324,6 +345,8 @@ impl Processing {
             {
                 return Err(invalid("Choose an explicit image mode"));
             }
+        } else if scan["excluded"] != json!(recipe.excluded) {
+            return Err(invalid("Inspect the source with these exclusions first, then use the reviewed digest"));
         } else if recipe.image_mode.is_some()
             || recipe
                 .excluded

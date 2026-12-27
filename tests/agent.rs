@@ -379,3 +379,39 @@ fn detail_accepts_legacy_snapshots_and_rejects_invalid_strength() {
     }
     assert_eq!(replies[4]["result"]["isError"], true);
 }
+
+#[test]
+fn beta3_single_image_finish_is_verified_even_after_restart() {
+    let f = Fixture::new();
+    let src = f.0.join("base.tif");
+    let digest = sha256_file(&src).unwrap();
+    for mode in ["display", "stretch"] {
+        let work = f.0.join(mode);
+        let process = |resume| {
+            let mut child = Command::new(env!("CARGO_BIN_EXE_darkroom")).arg("import-worker")
+                .stdin(Stdio::piped()).stdout(Stdio::null()).spawn().unwrap();
+            write!(child.stdin.take().unwrap(), "{}", json!({
+                "subs":src,"work":work,"image_mode":mode,"digest":digest,
+                "recovery_id":"fixture","resume":resume
+            })).unwrap();
+            assert!(child.wait().unwrap().success());
+        };
+        process(false);
+        darkroom::finals::validate(&work).unwrap();
+        let jpg = work.join("final.jpg");
+        let original = fs::read(&jpg).unwrap();
+        darkroom::image_io::write_jpeg_rgb(&jpg, &RgbImage::new(48,48,vec![0.8;48*48*3]),95).unwrap();
+        assert!(darkroom::finals::validate(&work).is_err(), "unrelated JPEG accepted");
+        darkroom::pipeline::forget_params(&work, "finish").unwrap();
+        assert!(darkroom::finals::validate(&work).is_err());
+        process(true);
+        darkroom::finals::validate(&work).unwrap();
+        assert_eq!(fs::read(&jpg).unwrap(), original);
+        let tif = work.join("final.tif");
+        let mut bytes = fs::read(&tif).unwrap();
+        bytes[100] ^= 1;
+        fs::write(tif, bytes).unwrap();
+        assert!(darkroom::finals::validate(&work).is_err());
+    }
+    assert_eq!(sha256_file(&src).unwrap(), digest);
+}

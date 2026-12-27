@@ -96,8 +96,19 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
         format,
         display_only,
     } = decode(source)?;
-    if pixels.data.iter().any(|v| !v.is_finite()) {
-        return Err("Image contains non-finite samples.".into());
+    // Check the decoded scale at both scan and processing time. A few bright
+    // stars or negative sky residuals don't establish the units of the field.
+    let mut outside = 0;
+    for &sample in &pixels.data {
+        if !sample.is_finite() {
+            return Err("Image contains non-finite samples.".into());
+        }
+        if sample.abs() > 1.0 {
+            outside += 1;
+        }
+    }
+    if outside > pixels.data.len() / 2 {
+        return Err("Most samples are outside the expected scale. Normalize the image to 0–1 using the source's detector range before importing.".into());
     }
     let target = header
         .get_str("OBJECT")
@@ -215,8 +226,10 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
         println!("@stage stretch");
         pipeline::run_stage_stretch(&work, &settings)?;
     }
-    println!("@stage finish");
-    pipeline::run_stage_finish(&work, &settings, pipeline::FINAL_BASE)?;
+    // Use the same incomplete marker and committed pair as exposure projects.
+    // A standalone restart always rebuilds, even with unchanged parameters.
+    pipeline::run_pipeline_observed(&work, &settings, "finish", "finish", true, false,
+        |stage| println!("@stage {stage}"))?;
     Ok(())
 }
 
@@ -233,4 +246,64 @@ fn s50_linear_import_requires_a_known_filter_and_pointing() {
     assert_eq!(profile(&h), Some(("seestar-s50", "UV/IR Block".into())));
     h.set_str("FILTER", "unknown");
     assert!(profile(&h).is_none());
+}
+
+#[cfg(test)]
+mod input_tests {
+    use super::*;
+
+    fn request(src: &Path, work: Option<&Path>, mode: Option<&str>) -> Request {
+        serde_json::from_value(json!({
+            "subs":src, "work":work, "image_mode":mode,
+            "digest":crate::models::sha256_file(src).unwrap()
+        })).unwrap()
+    }
+
+    #[test]
+    fn detector_counts_fail_scan_and_both_linear_modes_before_project_setup() {
+        let dir = paths::temp_beside(&std::env::temp_dir().join("units"));
+        fs::create_dir(&dir).unwrap();
+        let src = dir.join("ramp.fit");
+        let mut plane: Vec<_> = (0..256 * 256).map(|i| (1200 + i % 256) as f32).collect();
+        fits::write_rgb_f32_fits(&src, 256, 256, &plane, &plane, &plane, None, None, &[]).unwrap();
+        for mode in [None, Some("stretch"), Some("linear")] {
+            // An existing destination also prevents starting a model download if validation regresses.
+            let req = request(&src, mode.map(|_| dir.as_path()), mode);
+            let error = import(req, &src).unwrap_err().to_string();
+            assert!(error.contains("0–1"), "{mode:?}: {error}");
+        }
+        for v in &mut plane { *v /= 65535.; }
+        plane[0] = -0.02;
+        plane[1] = 8.;
+        fits::write_rgb_f32_fits(&src, 256, 256, &plane, &plane, &plane, None, None, &[]).unwrap();
+        import(request(&src, None, None), &src).unwrap();
+        let work = dir.join("stretch");
+        import(request(&src, Some(&work), Some("stretch")), &src).unwrap();
+        assert_eq!(fits::read_fits(&work.join(pipeline::DENOISED_FILE)).unwrap().data[..plane.len()], plane);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn scaled_float_ramp_retains_contrast_through_stretch_import() {
+        let dir = paths::temp_beside(&std::env::temp_dir().join("scaled"));
+        fs::create_dir(&dir).unwrap();
+        let src = dir.join("ramp.fit");
+        let plane: Vec<_> = (0..256 * 256).map(|i| (100 + i % 256) as f32).collect();
+        fits::write_rgb_f32_fits(&src, 256, 256, &plane, &plane, &plane, None, None, &[]).unwrap();
+        let mut bytes = fs::read(&src).unwrap();
+        let outputs = ["1.0E-4", "1.0D-4"].map(|scale| {
+            let card = bytes[..fits::BLOCK].chunks_exact_mut(80)
+                .find(|c| c.starts_with(b"BSCALE  ")).unwrap();
+            card[10..30].copy_from_slice(format!("{scale:>20}").as_bytes());
+            fs::write(&src, &bytes).unwrap();
+            import(request(&src, None, None), &src).unwrap();
+            let work = dir.join(scale);
+            import(request(&src, Some(&work), Some("stretch")), &src).unwrap();
+            let image = crate::image_io::read_tiff_rgb(&work.join(pipeline::STRETCHED_TIF)).unwrap();
+            image.data[..256 * 3].chunks_exact(3).map(|p| p[0]).collect::<Vec<_>>()
+        });
+        fs::remove_dir_all(dir).unwrap();
+        assert!(outputs[0].windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(outputs[0], outputs[1]);
+    }
 }

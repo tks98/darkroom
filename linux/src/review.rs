@@ -118,14 +118,27 @@ pub fn show(ui: &Rc<Window>, cards: Vec<Value>) {
     let parent = ui.clone();
     let win = dialog.downgrade();
     apply.connect_clicked(move |_| {
-        parent.excluded.replace(excluded.borrow().clone());
-        parent.frames.set_label(&format!(
-            "Review frames · {} excluded",
-            excluded.borrow().len()
-        ));
         if let Some(window) = win.upgrade() {
             window.close();
         }
+        let choice = excluded.borrow().clone();
+        if choice == *parent.excluded.borrow() {
+            return;
+        }
+        let request = match &*parent.mode.borrow() {
+            Step::Review(path, scan, skip) => json!({
+                "subs":path, "parent":scan["parent"], "group":scan["group"], "skip_dark":skip,
+                "group_digest":scan["groupDigest"], "excluded":choice, "scan_detail":"calibration"
+            }),
+            _ => return,
+        };
+        parent.run("Checking master dark", move |tx| {
+            let update = helper(&["--session"], Some(request), tx)?;
+            if !update["digest"].is_string() {
+                return Err("Missing calibration review. Scan the folder again.".into());
+            }
+            Ok(Step::Calibration(update, choice))
+        });
     });
     dialog.set_child(Some(&panel));
     dialog.present();

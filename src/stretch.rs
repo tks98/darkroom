@@ -251,6 +251,16 @@ pub fn measure_linked_autostretch(r: &[f32], g: &[f32], b: &[f32], shadows_clip:
 
 /// Clip the shadows at `c0` and apply the midtone transfer `mid` to all three planes.
 pub fn apply_autostretch_curve(r: &mut [f32], g: &mut [f32], b: &mut [f32], c0: f64, mid: f32) {
+    // At a clipped median (or a fit rounded to either endpoint) there is
+    // no usable midtone. Keep the shadow clip and use the identity MTF.
+    // If even white would be clipped, preserve the full input range.
+    let (c0, mid) = if c0 as f32 >= 1.0 {
+        (0.0, 0.5)
+    } else if mid == 0.0 || mid == 1.0 {
+        (c0, 0.5)
+    } else {
+        (c0, mid)
+    };
     let c0f = c0 as f32;
     let inv_range = (1.0 / (1.0 - c0).max(1e-12)) as f32;
 
@@ -581,6 +591,41 @@ pub fn run_stretch<F: FnMut(&str)>(
         "[darkroom] blended after the stretch: mask mean {mean_m:.3}, {pct_hi:.1}% above 0.5 (preview stretched_mask.jpg)"
     ));
     Ok(())
+}
+
+#[test]
+fn linked_stretch_keeps_degenerate_fields_and_boundary_settings_finite() {
+    let ramp: Vec<_> = (0..256).map(|i| i as f32 / 255.).collect();
+    let mostly_black = [0., 0., 0., 0., 0., 0., 0.01, 0.01, 0.01, 0.01];
+    for input in [&[0.; 10][..], &[1.; 10], &[0.25; 10], &mostly_black, &ramp] {
+        for shadows in [-2.5, 0., -10.] {
+            for target in [0.10, 1e-12, 1. - 1e-12] {
+                let (mut r, mut g, mut b) = (input.to_vec(), input.to_vec(), input.to_vec());
+                apply_linked_autostretch(&mut r, &mut g, &mut b, shadows, target);
+                assert!(r.iter().all(|v| (0.0..=1.0).contains(v)), "shadows={shadows} target={target}");
+                assert!(r.windows(2).all(|w| w[0] <= w[1]));
+                assert_eq!(r, g);
+                assert_eq!(r, b);
+                if input == mostly_black || input == [0.; 10] {
+                    assert_eq!(r, input);
+                }
+                if input[0] == 1. { assert!(r[0] > 0.99); }
+                if input == ramp && shadows == 0. {
+                    assert_eq!(&r[..128], &[0.; 128]);
+                    assert!(r[127..].windows(2).all(|w| w[0] < w[1]));
+                    assert_eq!(r[255], 1.);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_stretch_preserves_the_existing_ordinary_curve() {
+    let mut r = [0.10, 0.11, 0.12, 0.13, 0.14];
+    let (mut g, mut b) = (r, r);
+    apply_linked_autostretch(&mut r, &mut g, &mut b, -2.5, 0.10);
+    assert_eq!(r, [0.051893316, 0.08069867, 0.108402796, 0.13506766, 0.16075069]);
 }
 
 #[test]

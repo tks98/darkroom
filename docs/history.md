@@ -445,3 +445,17 @@ Some observations close to the clipping threshold changed sides on the GPU. Meta
 On nine M42 exposures, the mean absolute change **between Metal builds** was 0.00000567 on the linear 0–1 scale, with a maximum of 0.02533. For M31 (15 of 16 retained) it was 0.00000272, with a maximum of 0.01333. The number of RGB channel samples with different low or high rejection counts **between Metal and CPU** fell from 27,380 to 235 for M42 and from 31,809 to 268 for M31. Counts alone cannot establish that the same exposures survived each cut.
 
 The [performance checks](performance.md#gpu-rejection-precision) include full sessions. [Four real S50 mosaics](releases/mosaic-validation.md) also retained their framing and improved CPU agreement. Small differences remain, especially on feathered borders.
+
+## Beta 3 source
+
+This development branch addresses [audit items A–F](beta-3-engineering-audit.md). Beta 2 remains the published desktop release.
+
+- Mac retries failed primary saves before leaving. The window and application delegates protect pending versions, undo and redo. Backup-only failures still allow navigation.
+- Standalone imports now record finish completion and both file hashes. The Mac checks the TIFF bytes it loads and preserves legacy TIFF-only access. Reusing a stage requires verified downstream pixels. A changed source TIFF also blocks rendering new finish edits against a different image.
+- After exclusions the desktop and agent workflows rematch the master dark to retained lights, including prior nights. In a five-light fixture, removing three 25 °C lights changed the selected dark from 25 °C to 5 °C for the two remaining lights. A legacy checkpoint that would use a different master requires a fresh review.
+- Stack algorithm 8 reads FITS D exponents and rejects invalid scaling. A synthetic ramp that previously collapsed to one level now retains all 256 and matches E notation. Old generated masters rebuild online with the new decoder. Prebuilt, user-supplied masters stay untouched.
+- Stretch algorithm 4 uses a neutral midtone if the fit reaches an endpoint. On a normalized ramp with zero shadows the previous calculation gave 50% non-finite pixels. The corrected output is finite throughout. The ordinary background fit is unchanged.
+
+**Upgrade impact.** Reconnect the original lights and raw calibration folders before reprocessing an older project. Older stack and intermediate records require a rebuild. Opening an existing finished photo does not require reprocessing.
+
+**Real-image check.** On Apple M1 Max, replaying stretch and finish from the same saved denoised M31 and M42 inputs with stars kept gave byte-identical stretched FITS, TIFF and JPEG and both final exports versus Beta 2. The three additional M42 dual-stretch JPEGs also matched. This comparison covered the last two stages, without StarNet or a new raw stack.

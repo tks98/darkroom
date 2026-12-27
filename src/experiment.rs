@@ -214,6 +214,9 @@ impl Preview {
             ])
         };
         let key = fingerprint()?;
+        if let Some(work) = original.parent() {
+            crate::finals::check_edit_sources(work, &key)?;
+        }
         if !self
             .cached
             .as_ref()

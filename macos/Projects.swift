@@ -220,7 +220,10 @@ extension Library {
     }
 
     func updateThumbnail() {
-        guard let item = current, item.values == (item.rendered ?? item.initial) else { return }
+        // A failed save may still be discarded. Keep Recents and existing
+        // agent grants on the committed edit until the retry succeeds.
+        guard let item = current, item.lastSavedHistory == nil,
+              item.values == (item.rendered ?? item.initial) else { return }
         publishAgentEdit(item)
         let id = item.id, pixels = item.preview ?? item.original, history = item.historyFile.lastPathComponent
         projectQueue.async {
@@ -235,7 +238,7 @@ extension Library {
 
     func showProjects() {
         guard !busy, cropImage == nil else { return }
-        finishGesture()
+        guard prepareToLeave() else { return }
         stopPreview()
         closeLooks()
         current = nil
@@ -255,7 +258,7 @@ extension Library {
     }
 
     func activate(_ item: Session) {
-        finishGesture()
+        guard prepareToLeave() else { return }
         stopPreview()
         closeLooks()
         current = item
@@ -272,7 +275,7 @@ extension Library {
     // first one should be active and the rest should be available in Recents.
     func openProjects(_ urls: [URL], looks: Bool = false) {
         guard !busy, cropImage == nil, !urls.isEmpty else { return }
-        finishGesture()
+        guard prepareToLeave() else { return }
         busy = true
         opening = true
         let next = urls.last!
@@ -297,6 +300,34 @@ extension Library {
                 if urls.count > 1 { self.openProjects(Array(urls.dropLast())) }
             }
         }
+    }
+}
+
+// Keep the helper and the UI together until the current file operation completes.
+final class Lifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let library: Library
+    init(_ library: Library) { self.library = library }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { canQuit() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        canQuit() ? .terminateNow : .terminateCancel
+    }
+    private func canQuit() -> Bool {
+        guard library.busy else {
+            guard library.prepareToLeave() else { return false }
+            library.stopPreview()
+            return true
+        }
+        let alert = NSAlert()
+        alert.messageText = "Darkroom is still working"
+        alert.informativeText = "Wait for this operation to finish before closing the project."
+        if library.importing != nil {
+            alert.informativeText = "You can stop the operation. Any partial project will be kept."
+            alert.addButton(withTitle:"Keep working")
+            alert.addButton(withTitle:"Stop operation")
+            if alert.runModal() == .alertSecondButtonReturn { library.cancelImport() }
+        } else { alert.runModal() }
+        return false
     }
 }
 

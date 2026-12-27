@@ -22,10 +22,10 @@ fn length(work: &Path, name: &str) -> Result<u64> {
         .ok_or_else(|| damaged(name))
 }
 
-// Called only after both encoders have flushed and installed their output.
-pub(crate) fn fingerprints(work: &Path) -> Result<Value> {
+// Called only after the stage has flushed and installed all its outputs.
+pub(crate) fn fingerprints(work: &Path, names: &[&str]) -> Result<Value> {
     let mut files = json!({});
-    for name in ["final.jpg", "final.tif"] {
+    for &name in names {
         let len = length(work, name)?;
         let hash = crate::models::sha256_file(&work.join(name))?;
         files[name] = json!({"bytes":len,"sha256":hash});
@@ -33,15 +33,54 @@ pub(crate) fn fingerprints(work: &Path) -> Result<Value> {
     Ok(files)
 }
 
-pub(crate) fn check(work: &Path, record: &Value) -> Result<()> {
+pub(crate) fn matches_file(work: &Path, name: &str, entry: &Value) -> Result<bool> {
+    Ok(entry["bytes"] == length(work, name)?
+        && entry["sha256"] == crate::models::sha256_file(&work.join(name))?)
+}
+
+fn completed(record: &Value) -> Result<()> {
     if record["incomplete"] == true {
         return Err(StageError::new("The finish stage did not complete. Resume processing or rerun finish before exporting."));
     }
+    Ok(())
+}
+
+/// Mac sessions can open a legacy TIFF without a JPEG. Let the caller compare
+/// the recorded digest to the in-memory bytes it actually presents.
+pub fn recorded_tiff_digest(work: &Path) -> Result<Option<String>> {
+    let record = read_record(work)?;
+    completed(&record)?;
+    record.get("finals").map(|files| {
+        let entry = &files["final.tif"];
+        if entry["bytes"] != length(work, "final.tif")? {
+            return Err(damaged("final.tif"));
+        }
+        entry["sha256"].as_str().map(str::to_owned).ok_or_else(|| damaged("final.tif"))
+    }).transpose()
+}
+
+// Reuse the preview cache key instead of rereading both TIFFs on every edit.
+// Older finish records have no binding, including manually assembled projects.
+pub(crate) fn check_edit_sources(work: &Path, digests: &[String; 2]) -> Result<()> {
+    let record = read_record(work)?;
+    completed(&record)?;
+    if let Some(sources) = record.get("edit_sources") {
+        for (name, digest) in [crate::pipeline::STRETCHED_TIF, crate::pipeline::STARLESS_FILE]
+            .into_iter().zip(digests)
+        {
+            if !digest.is_empty() && sources[name]["sha256"].as_str() != Some(digest) {
+                return Err(damaged(name));
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check(work: &Path, record: &Value) -> Result<()> {
+    completed(record)?;
     if let Some(files) = record.get("finals") {
         for name in ["final.jpg", "final.tif"] {
-            if files[name]["bytes"] != length(work, name)?
-                || files[name]["sha256"] != crate::models::sha256_file(&work.join(name))?
-            {
+            if !matches_file(work, name, &files[name])? {
                 return Err(damaged(name));
             }
         }
