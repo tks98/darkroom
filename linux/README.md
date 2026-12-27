@@ -1,14 +1,16 @@
 # Darkroom for Linux
 
-Linux Beta 1 targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, libadwaita and the same Rust workspace helper as Mac and Windows. [Download and install Build 15](../docs/install.md#darkroom-for-linux) · [First photograph](../tutorials/linux.md) · [Release notes](../docs/releases/linux-0.1.0-beta.1-build.15.md)
+Linux Beta 2 targets Ubuntu 24.04 x86-64 with GNOME on Wayland. It uses GTK 4, libadwaita and the same Rust workspace helper as Mac and Windows. [Download and install Build 19](../docs/install.md#darkroom-for-linux) · [First photograph](../tutorials/linux.md) · [Release notes](../docs/releases/desktop-beta.2.md)
 
 ![Finished Orion photograph and export controls in Linux Beta 1](../docs/images/linux_orion_final_beta1_2026-12-21.png)
 
-## Beta 2 source candidate
+## Review, combine and edit
 
-The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, frame review, processing choices, additional nights, visual looks, split comparison, interactive cropping, an RGB histogram, masks, curves, sky identification, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
+Use **Review frames** to choose exposures before processing. For a later session, open the finished project, choose **Add another night** and select the new exposures. Darkroom creates a separate project and keeps the earlier one.
 
-The published download above is Beta 1. [Build 19](../docs/releases/desktop-beta.2.md) is the Beta 2 editor candidate. Build the Beta 2 client and workspace helper together. If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
+Choose **Edit and compare** to try looks, crop, adjust curves or work on stars and background separately. Save a named version and export from the editor to include the changes. See the [editor walkthrough](../docs/desktop-editor.md) and [Beta 2 release notes](../docs/releases/desktop-beta.2.md).
+
+If Darkroom discovers an unusable dark library, fix the library and reopen the exposures, or choose **Continue without a dark**. The app scans again and saves that choice for recovery. Check the calibration message before processing.
 
 **Saved** in the project library means a processing run completed. Darkroom checks both output files when you open the project and again before export. See [final-file checks](../docs/pipeline.md#final-file-checks).
 
@@ -62,4 +64,4 @@ Launch **Darkroom Beta** from Applications. The internal package name remains `d
 
 The default Linux build probes for Vulkan stacking and uses CPU inference. The setup screen shows detected capabilities. Check the actual backend in the project's stage logs. To try CUDA, build the companion with `cargo build --locked --release --features cuda --example workspace` and copy the helper and its two provider libraries beside the source-built desktop executable. Dereference the Cargo cache symlinks with `cp -L target/release/examples/workspace target/release/libonnxruntime_providers_{shared,cuda}.so linux/target/release/` in Bash. Read the [CUDA prerequisites](../docs/install.md#cuda-on-an-nvidia-gpu-windows-or-linux) first.
 
-Beta 1 has no manual editor, multi-group chooser or StarNet setup. See the [Ubuntu validation record](../docs/releases/linux-engine-validation.md) for tested configurations and open checks. Keep project folders private as described in [Sharing results](../docs/usage.md#sharing-results).
+See the [Beta 2 validation record](../docs/releases/beta2-desktop-checks.md#frozen-installer-upgrades) for tested configurations and open checks. Keep project folders private as described in [Sharing results](../docs/usage.md#sharing-results).

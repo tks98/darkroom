@@ -1,6 +1,6 @@
 # Shared desktop editing in Beta 2
 
-This describes the source branch. The Beta 1 downloads and the earlier Beta 2 installers predate this work.
+These tools are in [Desktop Beta 2](releases/desktop-beta.2.md). For Mac, see [one editing session](../macos/README.md#one-editing-session).
 
 ## Try it on Windows or Linux
 

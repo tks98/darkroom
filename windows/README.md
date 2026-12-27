@@ -1,12 +1,12 @@
-# Darkroom for Windows · Beta 1 · Build 9
+# Darkroom for Windows · Beta 2 · Build 20
 
-This first Windows desktop build uses WinUI 3 and the same Rust workspace helper as the Mac. It targets Windows 11 x64 and defaults to DirectML. The [engine benchmark](../docs/releases/windows-gpu-benchmark.md) compares it with CUDA and the Mac.
+The Windows app uses WinUI 3 and the same Rust workspace helper as the Mac. It targets Windows 11 x64 and defaults to DirectML. The [engine benchmark](../docs/releases/windows-gpu-benchmark.md) compares it with CUDA and the Mac.
 
-## Beta 2 source candidate
+## Review, combine and edit
 
-The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, frame review, processing choices, additional nights, visual looks, split comparison, interactive cropping, an RGB histogram, masks, curves, sky identification, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
+Use **Review frames** to choose exposures before processing. For a later session, open the finished project, choose **Add another night** and select the new exposures. Darkroom creates a separate project and keeps the earlier one.
 
-The [Beta 2 editor candidate](../docs/releases/desktop-beta.2.md) is Build 20 (MSI 0.1.20). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
+Choose **Edit and compare** to try looks, crop, adjust curves or work on stars and background separately. Save a named version and export from the editor to include the changes. See the [editor walkthrough](../docs/desktop-editor.md) and [Beta 2 release notes](../docs/releases/desktop-beta.2.md).
 
 **Upgrading from Beta 1.** Close Darkroom and install the newer MSI under the same Windows account. Keep the projects and [library records](#continue-an-interrupted-session). You can open and export a finished photo while the originals are disconnected. Before resuming an interrupted project, reconnect the originals at the same drive letter and path. The stacking algorithm changed, so the first resume can rebuild the stack and take as long as a new run.
 
@@ -16,7 +16,7 @@ The canvas shows the current processing stage and elapsed time. **Open to verify
 
 ## First photograph
 
-[Install the MSI](../docs/install.md#darkroom-for-windows) · [Illustrated walkthrough](../tutorials/windows.md) · [Release and checksum](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.1-build.9)
+[Install the MSI](../docs/install.md#darkroom-for-windows) · [Illustrated walkthrough](../tutorials/windows.md) · [Release and checksum](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2)
 
 Use a single compatible group of original Seestar Light exposures. **Open project** adds a finished project from another folder to your Library. **Show project folder** reveals the current session in Pictures/Darkroom. Export creates a timestamped copy without replacing an existing file.
 
@@ -30,7 +30,7 @@ The engine checks the source selection, calibration, project location and recipe
 
 The library keeps paths and processing requests under `%LOCALAPPDATA%\darkroom\library`. Keep these records private. Finished projects in Pictures/Darkroom also appear automatically. Recovery depends on the original account's record and the project's `.darkroom-import.json`. Keep both.
 
-Editing and versions remain Mac features. See [Windows troubleshooting](../docs/troubleshooting.md#darkroom-for-windows) for mixed folders and missing files.
+See [Windows troubleshooting](../docs/troubleshooting.md#darkroom-for-windows) for mixed folders and missing files.
 
 ## Build the installer
 
@@ -83,4 +83,4 @@ With the Microsoft runtime installed by an administrator, the standard account i
 
 The exported JPEG (3,627,897 bytes) and 16-bit TIFF (44,328,870 bytes) matched the project files byte for byte. All nine original hashes matched the read-only media. The finished project reopened from the Library. Uninstalling removed the executable and left both project outputs and both exports in place.
 
-In Build 9 the footer may still say **Denoising on CPU** when the image is ready. Look for **Finished** and the export buttons.
+In Build 9 the footer could still say **Denoising on CPU** when the image is ready. Look for **Finished** and the export buttons.

@@ -1,6 +1,6 @@
 # Beta 2 desktop checks
 
-25 December 2026 · Local candidates for [Windows](../../windows/README.md#beta-2-source-candidate) and [Ubuntu](../../linux/README.md#beta-2-source-candidate). The public installers remain [Beta 1](README.md#combined-release).
+25 December 2026 · Local candidates for [Windows](../../windows/README.md#review-combine-and-edit) and [Ubuntu](../../linux/README.md#review-combine-and-edit). The public installers remain [Beta 1](README.md#combined-release).
 
 ## First installed workflow
 
@@ -57,7 +57,7 @@ These source checks also postdate the VM installers. On the M1 Max, the release 
 
 ## Mac recovery checks
 
-The local Mac build passed `bash macos/test.sh` with disposable libraries. The [recovery guide](../../macos/README.md#in-the-local-beta-2-build) describes the choices available when the index is damaged. The recovery screen also fit a 980 × 520 SwiftUI window.
+The local Mac build passed `bash macos/test.sh` with disposable libraries. The [recovery guide](../../macos/README.md#in-beta-2) describes the choices available when the index is damaged. The recovery screen also fit a 980 × 520 SwiftUI window.
 
 - With a malformed record between two interrupted imports, both valid jobs survived. A missing index could be recovered from its backup. A failed read offered Retry and blocked writes.
 - Moving a folder away and back retained edits after an undo and a new branch of edits. A copy opened independently. Conflicting histories stayed intact, and the app reported the conflict.
@@ -155,7 +155,7 @@ Both local DMGs passed their recorded SHA-256 checks. We mounted Builds 24 and 2
 
 Each app launched with an isolated home. We used a Swift test harness compiled from the respective sources with the packaged helpers to save a saturation change and a named version, verify them after upgrade, and test JPEG and TIFF export without the source exposures. Reopening and exporting again reproduced both files byte for byte. This did not exercise the Finder security prompt or the Save panel.
 
-An initial CLI fixture used a one-time `--stars keep` override while the saved recipe still requested StarNet. The editor could open the final photograph but could not render new edits without the missing starless layer. We repeated the history and export check with the setting saved in the recipe before editing. See [Mac recovery notes](../../macos/README.md#in-the-local-beta-2-build). Desktop imports save the choice.
+An initial CLI fixture used a one-time `--stars keep` override while the saved recipe still requested StarNet. The editor could open the final photograph but could not render new edits without the missing starless layer. We repeated the history and export check with the setting saved in the recipe before editing. See [Mac recovery notes](../../macos/README.md#in-beta-2). Desktop imports save the choice.
 
 ### Windows Build 13
 
@@ -241,6 +241,16 @@ After reconnecting, the interrupted project rebuilt its algorithm 5 stack with a
 
 With Narrator running, we used the keyboard to select projects, trigger recovery, reach Cancel, export both formats and enter the editor. UI Automation exposed distinct timestamps even after both M42 rows had the same status. We inspected the editor names for comparison, canvas tool, mask view, looks, version name and exports. The headless console provided focus and UI Automation evidence only. We could not verify Narrator audio.
 
-### Before publishing
+## Final hardware and additional-night tests
 
-These are upgrade and keyboard smoke tests on one real field. They cover the main processing and recovery path. Additional-night handling, hands-on screen-reader review of advanced controls and final accelerated runs on hardware remain separate release checks. The comparisons above are within each platform. They do not establish byte equality across operating systems.
+All three packages used the same nine 30-second M42 broadband exposures from 8 December and seven from 9 December, plus a renamed duplicate of one earlier frame. The S30 Pro frames were processed with the recommended stacking mode, Nebula look and stars kept. The new projects recorded seven additions and 16 distinct exposures. The stacker registered all 16 and retained 14 on each system. All original hashes and all regular files in the earlier project remained unchanged.
+
+| Package and test path | Stacking | Denoising | First project | Combined project |
+| --- | --- | --- | ---: | ---: |
+| Mac Build 25, helper in mounted DMG | M1 Max, Metal | Core ML | 17.5 s | 12.3 s |
+| Windows Build 20, helper extracted from MSI | RTX 3080 Ti, Vulkan | DirectML | 25.5 s | 16.9 s |
+| Ubuntu Build 19, installed GTK client in a container with physical GPU access | Intel HD 530, Vulkan | CPU | 92.5 s denoising | 60.0 s denoising |
+
+Mac and Windows timings cover one processing request after inspection. Both used full-resolution exposures. The second run had warm caches and a smaller common field. Both helpers rejected a duplicate-only addition and a destination inside the previous project. Both verified the finished outputs. The combined JPEGs were 1,744 × 3,584. The mean absolute difference between Mac and Windows was 0.71 per decoded 8-bit channel, with a 99th percentile of 3. These are observations for one field and do not define tolerances for other images.
+
+The Ubuntu test used central 1,024 × 1,280 Bayer crops on an isolated X display with three CPU cores. Only denoising time is reported for those crops. **Add another night** showed seven additional frames and nine previous ones. Both exports matched their project files byte for byte. **Open previous project** returned to the original image. The [VM checks](#frozen-installer-upgrades) separately cover installation and keyboard workflows. Narrator audio and exhaustive screen-reader coverage of advanced editing controls remain unverified.

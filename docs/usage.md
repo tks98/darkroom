@@ -57,7 +57,7 @@ darkroom then calibrates the lights with the master dark, or with the master bia
 
 darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat.
 
-In the Beta 2 source, a saved flat records the bias file and its checksum, or that no bias was used. With the raw flats disconnected, a changed, added or removed bias stops processing. Reconnect the raw flats to rebuild. Older flat records that identify a bias only by path need one rebuild with the originals connected.
+In Beta 2, a saved flat records the bias file and its checksum, or that no bias was used. With the raw flats disconnected, a changed, added or removed bias stops processing. Reconnect the raw flats to rebuild. Older flat records that identify a bias only by path need one rebuild with the originals connected.
 
 Keep your own masters separate from the generated files in `masters/`. If a generated file has changed outside darkroom or lost its record, move it aside before rebuilding. With the raw folders connected, `darkroom run --to stack --force` rebuilds the generated masters and stack.
 
@@ -93,7 +93,7 @@ The Seestar's mosaic mode moves the mount between frames. It takes a couple of f
 
 1. calibrates the frames as usual.
 2. fetches the Gaia star spectra for the whole field into darkroom's local catalogue, if they are not there yet. It needs the network only for this.
-3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration. In the Beta 2 source, check `logs/stack.log` for rejected exposures and the reason for each rejection. If too few frames register, check the pointing, focal length and pixel size before trying again.
+3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration. In Beta 2, check `logs/stack.log` for rejected exposures and the reason for each rejection. If too few frames register, check the pointing, focal length and pixel size before trying again.
 4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap.
 5. finds a wide rectangle with data throughout, turning the image if that saves enough sky. By default, `mosaic_crop = "auto"` then trims edges covered by very few exposures. It keeps at least 70% of that rectangle, moves the plate solution with the crop and saves the original canvas as `stack_full.fit` when it crops.
 
@@ -109,7 +109,7 @@ To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic ne
 
 ## Several nights
 
-In the Beta 2 source, an unreadable night or a broken link to a light stops the scan. Check the folder named in the error, reconnect the drive or restore read permission, then retry. Removing a night folder entirely still counts as a change to the selection. Check the frame count before continuing.
+In Beta 2, an unreadable night or a broken link to a light stops the scan. Check the folder named in the error, reconnect the drive or restore read permission, then retry. Removing a night folder entirely still counts as a change to the selection. Check the frame count before continuing.
 
 To combine nights, put their subs in one folder, or point `subs` at a folder that holds one subfolder per night. darkroom reads the subfolders when the folder itself holds no FITS files. On the same disk, hard links (`ln`) into one folder take no extra space. Keep the exposure, gain and filter the same on every night. The master dark has to match the exposure and gain. If the dark library has darks at several temperatures, darkroom calibrates each sub with the one nearest to its temperature (see [picking a master dark](configuration.md#picking-a-master-dark)). With `framing = "min"` (the default) the result is cropped to the area that every night covers.
 
@@ -130,7 +130,7 @@ To see exactly which subs survive registration and the quality cuts, run `darkro
 
 ## Re-running
 
-**In the Beta 2 source, stack algorithm 6 requires one restack for projects processed with version 5 or earlier.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+**Beta 2 uses stack algorithm 7. Projects processed with version 6 or earlier need one restack when processing reaches that stage.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
 
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 
