@@ -244,15 +244,31 @@ pub fn measure_linked_autostretch(r: &[f32], g: &[f32], b: &[f32], shadows_clip:
         + (meds[2] + shadows_clip * mads[2]))
         / 3.0)
         .max(0.0);
-    let m2 = (meds[0] + meds[1] + meds[2]) / 3.0 - c0;
-    let mid = mtf_scalar(m2, target_bg) as f32;
+    // Fit the transfer at the same normalized coordinate the pixel loop uses.
+    // Round the clip to f32 before subtraction there and here. A tiny sky
+    // dispersion can otherwise amplify a rounding error in the black point.
+    let median = (meds[0] + meds[1] + meds[2]) / 3.0;
+    let clip = f64::from(c0 as f32);
+    if clip >= 1.0 { return (0.0, 0.5); }
+    let normalized = if median <= c0 { 0.0 } else { (median - clip) / (1.0 - clip) };
+    let mid = mtf_scalar(normalized, target_bg) as f32;
     (c0, mid)
 }
 
 /// Clip the shadows at `c0` and apply the midtone transfer `mid` to all three planes.
 pub fn apply_autostretch_curve(r: &mut [f32], g: &mut [f32], b: &mut [f32], c0: f64, mid: f32) {
+    // At a clipped median (or a fit rounded to either endpoint) there is
+    // no usable midtone. Keep the shadow clip and use the identity MTF.
+    // If even white would be clipped, preserve the full input range.
+    let (c0, mid) = if c0 as f32 >= 1.0 {
+        (0.0, 0.5)
+    } else if mid == 0.0 || mid == 1.0 {
+        (c0, 0.5)
+    } else {
+        (c0, mid)
+    };
     let c0f = c0 as f32;
-    let inv_range = (1.0 / (1.0 - c0).max(1e-12)) as f32;
+    let inv_range = (1.0 / (1.0 - f64::from(c0f)).max(1e-12)) as f32;
 
     for plane in [r, g, b] {
         plane.par_iter_mut().for_each(|v| {
@@ -581,6 +597,56 @@ pub fn run_stretch<F: FnMut(&str)>(
         "[darkroom] blended after the stretch: mask mean {mean_m:.3}, {pct_hi:.1}% above 0.5 (preview stretched_mask.jpg)"
     ));
     Ok(())
+}
+
+#[test]
+fn linked_stretch_keeps_degenerate_fields_and_boundary_settings_finite() {
+    let ramp: Vec<_> = (0..256).map(|i| i as f32 / 255.).collect();
+    let mostly_black = [0., 0., 0., 0., 0., 0., 0.01, 0.01, 0.01, 0.01];
+    for input in [&[0.; 10][..], &[1.; 10], &[0.25; 10], &mostly_black, &ramp] {
+        for shadows in [-2.5, 0., -10.] {
+            for target in [0.10, 1e-12, 1. - 1e-12] {
+                let (mut r, mut g, mut b) = (input.to_vec(), input.to_vec(), input.to_vec());
+                apply_linked_autostretch(&mut r, &mut g, &mut b, shadows, target);
+                assert!(r.iter().all(|v| (0.0..=1.0).contains(v)), "shadows={shadows} target={target}");
+                assert!(r.windows(2).all(|w| w[0] <= w[1]));
+                assert_eq!(r, g);
+                assert_eq!(r, b);
+                if input == mostly_black || input == [0.; 10] {
+                    assert_eq!(r, input);
+                }
+                if input[0] == 1. { assert!(r[0] > 0.99); }
+                if input == ramp && shadows == 0. {
+                    assert_eq!(&r[..128], &[0.; 128]);
+                    assert!(r[127..].windows(2).all(|w| w[0] < w[1]));
+                    assert_eq!(r[255], 1.);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn linked_stretch_preserves_the_unclipped_curve() {
+    let mut r = [0.0, 0.05, 0.10, 0.15, 1.0];
+    let (mut g, mut b) = (r, r);
+    apply_linked_autostretch(&mut r, &mut g, &mut b, -2.5, 0.10);
+    assert_eq!(r, [0.0, 0.05, 0.10, 0.15, 1.0]);
+}
+
+#[test]
+fn linked_stretch_hits_target_after_shadow_normalization() {
+    for floor in [0.10, 0.25, 0.40] {
+        let ramp: Vec<_> = (0..255).map(|i| floor + i as f32 * 0.00001).collect();
+        for target in [0.05, 0.10, 0.25] {
+            let (mut r, mut g, mut b) = (ramp.clone(), ramp.clone(), ramp.clone());
+            apply_linked_autostretch(&mut r, &mut g, &mut b, -2.5, target);
+            assert!((f64::from(r[127]) - target).abs() < 0.000005, "floor={floor} got {}", r[127]);
+            assert!(r.windows(2).all(|w| w[0] <= w[1]));
+            assert_eq!(r, g);
+            assert_eq!(b, g);
+        }
+    }
 }
 
 #[test]

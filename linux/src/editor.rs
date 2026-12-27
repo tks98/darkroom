@@ -287,7 +287,7 @@ impl Editor {
         });
     }
 
-    fn write(self: &Rc<Self>, dest: Option<PathBuf>) {
+    fn write(self: &Rc<Self>, export: Option<(PathBuf, &'static str)>) {
         if self.pending.get() {
             self.status.set_label("Wait for the preview before saving.");
             return;
@@ -303,9 +303,16 @@ impl Editor {
                 .set_label("Return to the edited photograph before saving.");
             return;
         }
+        let mut q = self.data(if export.is_some() { "export" } else { "save" });
+        if let Some((path, format)) = &export {
+            let Some(destination) = path.to_str() else {
+                self.status.set_label("Choose a filename with a UTF-8 path.");
+                return;
+            };
+            q["format"] = json!(format);
+            q["destination"] = json!(destination);
+        }
         self.writing.set(true);
-        let mut q = self.data(if dest.is_some() { "export" } else { "save" });
-        q["destination"] = json!(dest);
         q["name"] = json!(self.name.text().as_str());
         self.tools.set_sensitive(false);
         self.status.set_label("Saving edits…");
@@ -320,8 +327,12 @@ impl Editor {
             match result {
                 Err(error) => ui.status.set_label(&error),
                 Ok(response) => {
-                    if let Some(file) = dest {
-                        ui.status.set_label(&format!("Saved {}", file.display()));
+                    if export.is_some() {
+                        if let Some(file) = response["saved"].as_str() {
+                            ui.status.set_label(&format!("Saved {file}"));
+                        } else {
+                            ui.status.set_label("The processing engine did not confirm the export.");
+                        }
                     } else {
                         ui.set_versions(&response);
                         ui.name.set_text("");
@@ -599,7 +610,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
             picker.save(Some(&owner), None::<&gio::Cancellable>, move |result| {
                 if let Ok(file) = result {
                     if let Some(path) = file.path() {
-                        ui.write(Some(path));
+                        ui.write(Some((path, ext)));
                     } else {
                         ui.status.set_label("Choose a local file.");
                     }

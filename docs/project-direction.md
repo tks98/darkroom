@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · [Desktop Beta 2](releases/desktop-beta.2.md) with Mac Build 25, Windows Build 20 and Linux Build 19, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · [Desktop Beta 3](releases/desktop-beta.3.md) with Mac Build 27, Windows Build 21 and Linux Build 20, December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -10,13 +10,13 @@ Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the 
 
 ## Desktop processing defaults
 
-All three apps use the verified GraXpert 3.0.2 denoiser for Beta 2. Keep strength controls and existing project settings. Setup downloads missing model files, and processing runs locally. Leave StarNet optional.
+All three apps use the verified GraXpert 3.0.2 denoiser for Beta 3. Keep strength controls and existing project settings. Setup downloads missing model files, and processing runs locally. Leave StarNet optional.
 
 Keep experimental denoisers out of the beta. Reconsider a second choice after testing on independent observations, including stars on bright nebulosity, diffuse detail and dim backgrounds. Compare finished photographs blind and check time, memory and project replay on supported Macs before changing the default.
 
 ## Platform commitments
 
-Beta 2 brings the core editing workflow to all three native apps. Follow the [shared editor contract and release checks](desktop-editor.md). Treat a feature as shared only after exercising it through the native clients. Keep a list of platform differences with the release checks. Test the [Linux app](../linux/) on more hardware, especially a native NVIDIA desktop with Vulkan and CUDA. iOS and Android are longer-term possibilities.
+Beta 3 protects saved edits, verifies stage outputs and keeps interrupted projects recoverable. Follow the [shared editor contract and release checks](desktop-editor.md). Treat a feature as shared only after exercising it through the native clients. Keep a list of platform differences with the release checks. Test the [Linux app](../linux/) on more hardware, especially a native NVIDIA desktop with Vulkan and CUDA. iOS and Android are longer-term possibilities.
 
 - Keep image maths, measurement, recipes, validation, version semantics and job decisions in portable Rust. Make operations callable in process with typed inputs and results. The CLI, JSON, MCP and shared desktop workspace helper are adapters. A phone must be able to use core operations without subprocesses, a terminal, a listening server or a writable desktop project tree.
 - Keep file pickers, sandbox permissions, lifecycle, accessibility, colour-managed display and OS integrations native. Pass authorised data or scoped handles across the boundary. Use versioned, path-independent formats. Avoid baking Swift types, absolute paths or platform-specific model caches into recipes.
@@ -26,7 +26,7 @@ Beta 2 brings the core editing workflow to all three native apps. Follow the [sh
 
 ## Where we are
 
-[Windows Beta 2](../windows/README.md) uses the shared Rust engine from import through export. Keep Mac polish first. Repeat clean x64 installation, online setup and recovery checks before promoting the beta to stable.
+[Windows Beta 3](../windows/README.md) uses the shared Rust engine from import through export. Keep Mac polish first. Repeat clean x64 installation, online setup and recovery checks before promoting the beta to stable.
 
 The [Mac beta](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
 

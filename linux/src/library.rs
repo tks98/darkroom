@@ -59,6 +59,14 @@ impl Entry {
     }
 
     pub fn save(&self, complete: bool) -> Result<()> {
+        if complete
+            && !Self::read(self.file.clone())
+                .is_some_and(|(_, saved)| !saved.complete && saved.request == self.request)
+        {
+            return Err(
+                "The recovery record changed. Reopen this project from the library.".into(),
+            );
+        }
         let dir = self.file.parent().unwrap();
         fs::DirBuilder::new()
             .recursive(true)
@@ -117,6 +125,13 @@ impl Entry {
 
     fn has_checkpoint(&self) -> bool {
         !self.work.is_symlink() && self.work.join(".darkroom-import.json").is_file()
+    }
+
+    pub fn can_preview(&self) -> bool {
+        !self.complete
+            && self.has_checkpoint()
+            && self.work.join("final.jpg").is_file()
+            && self.work.join("final.tif").is_file()
     }
 
     pub fn library_action(&self) -> (&'static str, &'static str) {
@@ -313,6 +328,18 @@ mod tests {
         assert_eq!(r["parent"], json!(dir.join("earlier")));
         assert_eq!(r["mode"], "detail");
         assert!(restored.finished_work().is_err());
+        assert!(!restored.can_preview());
+        for name in ["final.jpg", "final.tif"] {
+            fs::write(e.work.join(name), "pending verification").unwrap();
+        }
+        assert!(restored.can_preview());
+        let mut changed = restored.clone();
+        changed.request["digest"] = json!("another import");
+        assert!(changed.save(true).is_err());
+        assert_eq!(
+            list(&index).unwrap()[0].1.library_action(),
+            ("Interrupted", "Resume")
+        );
         e.save(true).unwrap();
         let (_, done) = list(&index).unwrap().remove(0);
         assert_eq!(done.finished_work().unwrap(), e.work);

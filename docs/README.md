@@ -13,7 +13,7 @@
 | --- | --- |
 | Review frames, edit, compare versions or add a night | [Mac app](../macos/README.md) · [Windows and Linux](desktop-editor.md) |
 | Process a Light folder, resume or export on Windows | [Windows app](../windows/README.md) |
-| Build or install the Ubuntu app | [Linux Beta 2](../linux/) |
+| Build or install the Ubuntu app | [Linux Beta 3](../linux/) |
 | Make a first stack from the terminal | [Command-line walkthrough](getting-started.md#first-stack-from-the-command-line) |
 | Configure a run or reuse a work directory | [CLI usage](usage.md) · [Settings reference](configuration.md) · [Docker](docker.md) |
 | Connect an agent | [CLI skills](agents.md) · [MCP and project sharing](agent-workflow.md) |
@@ -23,6 +23,6 @@
 ## Develop and verify
 
 - [Contributor instructions](../AGENTS.md), [project direction](project-direction.md) and [shared desktop editing](desktop-editor.md)
-- [Desktop releases](releases/) and [Mac UI review](beta-ui-review.md)
+- [Desktop releases](releases/), [Mac UI review](beta-ui-review.md) and [Beta 3 engineering audit](beta-3-engineering-audit.md)
 - [Windows GPU comparison through export](releases/windows-gpu-benchmark.md), [earlier benchmarks](benchmarks.md) and [performance notes](performance.md)
 - [History](history.md) and [design notes](design-notes.md) include the retired Python implementation. Use the installation and CLI guides above for current commands.

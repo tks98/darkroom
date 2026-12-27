@@ -191,7 +191,7 @@ Start at about 0.3 to 0.5, and compare 1:1 crops before and after. Dark rings ar
 | `ghs_sp` | `auto` | `ghs` symmetry point, 0 to `ghs_hp`, or `"auto"` for the sky level of the input |
 | `balance` | `"1,1,1"` | R,G,B multipliers on the linear image before the stretch, each 0.5 to 2 |
 | `shadows` | -2.5 | autostretch shadow clipping, in sigma |
-| `target_bg` | 0.10 | autostretch target background level |
+| `target_bg` | 0.10 | linked midtone target at the mean of the three channel medians, before finishing |
 | `sat` | 0.35 | HSL saturation amount |
 
 A low `asinh` factor gives a softer, flatter image with a brighter core. Higher values keep the core resolved and the star colours visible, but a value that is too high mottles the sky with colour noise. The galaxy and nebula looks use 25. The cluster look uses 100.

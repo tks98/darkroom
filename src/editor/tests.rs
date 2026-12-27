@@ -91,7 +91,8 @@ fn immutable_versions_and_no_clobber_exports() {
     assert_eq!(again["versions"][0]["edits"], edit);
     for ext in ["jpg", "tif"] {
         let path = p.0.join(format!("edit.{ext}"));
-        let args = json!({"op":"export","revision":rev,"edits":edit,"destination":path});
+        let args =
+            json!({"op":"export","format":ext,"revision":rev,"edits":edit,"destination":path});
         p.run(args.clone()).unwrap();
         assert_eq!(image::image_dimensions(&path).unwrap(), (72, 80));
         let bytes = fs::read(&path).unwrap();
@@ -155,4 +156,150 @@ fn canvas_modes_never_change_the_recipe_or_export_overlays() {
     c["op"] = json!("save");
     c["name"] = json!("overlay");
     assert!(p.run(c).is_err());
+}
+
+#[test]
+fn both_exports_honour_the_requested_format_and_never_overwrite() {
+    let p = Project::new();
+    let work = p.0.join("project");
+    let revision = p.run(json!({"op":"open"})).unwrap()["revision"].clone();
+    for edited in [false, true] {
+        let export = |name: &str, format: Option<&str>| -> Result<Value> {
+            let mut request = json!({"work":work,"destination":p.0.join(name)});
+            if let Some(format) = format {
+                request["format"] = json!(format);
+            }
+            if edited {
+                request["op"] = json!("export");
+                request["revision"] = revision.clone();
+                request["edits"] = json!({"trimRight":25});
+                p.run(request)
+            } else {
+                export_final(serde_json::from_value(request)?)
+            }
+        };
+        assert!(export("missing.jpg", None).is_err());
+        assert!(export("wrong.jpg", Some("tiff")).is_err());
+        assert!(export("wrong.tif", Some("jpeg")).is_err());
+        assert!(export("wrong.png", Some("jpeg")).is_err());
+        for name in ["missing.jpg", "wrong.jpg", "wrong.tif", "wrong.png"] {
+            assert!(!p.0.join(name).exists());
+        }
+        let stem = if edited { "edited" } else { "original" };
+        for (format, ext, colour) in [
+            ("jpeg", "jpg", image::ColorType::Rgb8),
+            ("tiff", "tif", image::ColorType::Rgb16),
+        ] {
+            for name in [stem.to_owned(), format!("{stem}.{}", format.to_uppercase())] {
+                let expected = p.0.join(if name == stem {
+                    format!("{stem}.{ext}")
+                } else {
+                    name.clone()
+                });
+                assert_eq!(
+                    export(&name, Some(format)).unwrap()["saved"],
+                    json!(expected)
+                );
+                let data = fs::read(&expected).unwrap();
+                let image = image::load_from_memory(&data).unwrap();
+                assert_eq!(image.color(), colour);
+                assert_eq!(image.width(), if edited { 72 } else { 96 });
+                if !edited {
+                    assert_eq!(data, fs::read(work.join(format!("final.{ext}"))).unwrap());
+                }
+                assert!(export(&name, Some(format)).is_err());
+                assert_eq!(fs::read(expected).unwrap(), data);
+            }
+        }
+    }
+}
+
+#[test]
+fn sharing_a_tagged_legacy_pair_removes_metadata_without_recompressing() {
+    let p = Project::new();
+    let work = p.0.join("project");
+    let source = work.join("final.jpg");
+    let clean = fs::read(&source).unwrap();
+    let mut tagged = clean[..2].to_vec();
+    for (marker, payload) in [
+        (0xe1, b"Exif\0\0private site".as_slice()),
+        (0xe1, b"http://ns.adobe.com/xap/1.0/\0private location"),
+        (0xe2, b"ICC_PROFILE\0\x01\x01private profile"),
+        (0xed, b"Photoshop 3.0\0private data"),
+        (0xfe, b"private comment"),
+    ] {
+        tagged.extend([0xff, marker]);
+        tagged.extend(((payload.len() + 2) as u16).to_be_bytes());
+        tagged.extend(payload);
+    }
+    tagged.extend(&clean[2..]);
+    fs::write(&source, &tagged).unwrap();
+    let tiff = work.join("final.tif");
+    {
+        use tiff::encoder::{colortype::RGB16, TiffEncoder};
+        let mut writer = TiffEncoder::new(fs::File::create(&tiff).unwrap()).unwrap();
+        let mut image = writer.new_image::<RGB16>(96, 80).unwrap();
+        image
+            .encoder()
+            .write_tag(tiff::tags::Tag::Artist, "private owner")
+            .unwrap();
+        image.write_data(&vec![1111; 96 * 80 * 3]).unwrap();
+    }
+    let hashes = || finals::fingerprints(&work, &["final.jpg", "final.tif"]).unwrap();
+    let before = hashes();
+    let dest = p.0.join("share.jpg");
+    let args = json!({"work":work,"destination":dest,"format":"jpg"});
+    export_final(serde_json::from_value(args.clone()).unwrap()).unwrap();
+    assert_eq!(fs::read(&dest).unwrap(), clean);
+    let private = p.0.join("editing.tif");
+    let copy = json!({"work":work,"destination":private,"format":"tif"});
+    export_final(serde_json::from_value(copy).unwrap()).unwrap();
+    assert_eq!(fs::read(&private).unwrap(), fs::read(&tiff).unwrap());
+    let revision = p.run(json!({"op":"open"})).unwrap()["revision"].clone();
+    for ext in ["jpg", "tif"] {
+        let dest = p.0.join(format!("edited.{ext}"));
+        p.run(json!({"op":"export","revision":revision,"format":ext,"destination":dest}))
+            .unwrap();
+        assert!(!fs::read(dest).unwrap().windows(7).any(|w| w == b"private"));
+    }
+    assert_eq!(hashes(), before);
+    fs::create_dir(work.join("logs")).unwrap();
+    fs::write(
+        work.join("logs/finish.params.json"),
+        br#"{"incomplete":true}"#,
+    )
+    .unwrap();
+    fs::remove_file(&dest).unwrap();
+    assert!(export_final(serde_json::from_value(args).unwrap()).is_err());
+    assert!(!dest.exists());
+    assert_eq!(hashes(), before);
+}
+
+#[test]
+fn a_concurrent_export_wins_the_name_collision() {
+    let p = Project::new();
+    let dest = p.0.join("concurrent.jpg");
+    let result = publish(&dest, |tmp| {
+        fs::write(tmp, b"new image")?;
+        fs::write(&dest, b"other export")?;
+        Ok(())
+    });
+    assert!(result.is_err());
+    assert_eq!(fs::read(dest).unwrap(), b"other export");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_export_rejects_replacement_during_verification() {
+    let p = Project::new();
+    let work = p.0.join("project");
+    let dest = p.0.join("copy.tif");
+    let args = json!({"work":work,"destination":dest,"format":"tif"});
+    let result = export::export_checked(serde_json::from_value(args).unwrap(), |work| {
+        finals::validate(work)?;
+        fs::rename(work.join("stretched.tif"), work.join("final.tif"))?;
+        Ok(())
+    });
+    assert!(result.unwrap_err().to_string().contains("changed"));
+    assert!(!dest.exists());
 }

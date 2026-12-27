@@ -257,16 +257,61 @@ struct History: Codable {
     }
 }
 
-extension Library {
-    func saveEdits() {
-        guard let item = current else { return }
-        do {
-            let committed = try item.history.save(item.historyFile)
-            current?.history = committed
-            if let notice = committed.notice { error = notice }
+enum UnsavedEditChoice {
+    case retry, stay, discard
+
+    static func prompt(_ message: String) -> Self {
+        let alert = NSAlert()
+        alert.messageText = "Couldn’t save your edits"
+        alert.informativeText = message + "\n\nDiscarding loses all adjustments and versions since the last successful save."
+        alert.addButton(withTitle:"Retry")
+        alert.addButton(withTitle:"Stay").keyEquivalent = "\u{1b}"
+        alert.addButton(withTitle:"Discard Unsaved Edits").hasDestructiveAction = true
+        switch alert.runModal() {
+        case .alertFirstButtonReturn: return .retry
+        case .alertThirdButtonReturn: return .discard
+        default: return .stay
         }
-        catch { self.error = "Could not save edit history. " + error.localizedDescription }
     }
+}
+
+extension Library {
+    // Always retry the same revision. Reloading here would let a stale session
+    // replace another writer’s changes. A backup warning still means committed.
+    @discardableResult
+    private func saveEdits(_ history: History, leaving: Bool = false) -> Bool {
+        guard let item = current else { return true }
+        while true {
+            do {
+                let committed = try history.save(item.historyFile)
+                current?.history = committed
+                current?.lastSavedHistory = nil
+                if item.lastSavedHistory != nil { updateThumbnail() }
+                if let notice = committed.notice { error = notice }
+                return true
+            } catch {
+                let saved = item.lastSavedHistory ?? item.history
+                current?.lastSavedHistory = saved
+                current?.history = history
+                guard leaving else {
+                    self.error = "Could not save edit history. Darkroom will retry before you leave. " + error.localizedDescription
+                    return false
+                }
+                switch resolveUnsavedEdits(error.localizedDescription) {
+                case .retry: continue
+                case .stay: return false
+                case .discard:
+                    current?.history = saved
+                    current?.lastSavedHistory = nil
+                    current?.values = saved.values
+                    refresh()
+                    return true
+                }
+            }
+        }
+    }
+
+    func prepareToLeave() -> Bool { finishGesture(leaving:true) }
 
     // Slider events still coalesce while dragging. On release, submit the
     // pending frame now, leaving an already running final render alone.
@@ -275,11 +320,14 @@ extension Library {
         if pending != nil { render() }
     }
 
-    func finishGesture() {
+    @discardableResult
+    func finishGesture(leaving: Bool = false) -> Bool {
         dragging = false
-        guard let item = current, item.values != item.history.values else { return }
-        current?.history.record(item.values)
-        saveEdits()
+        guard let item = current, item.values != item.history.values ||
+              (leaving && item.lastSavedHistory != nil) else { return true }
+        var history = item.history
+        history.record(item.values)
+        return saveEdits(history, leaving:leaving)
     }
 
     func edit(_ settings: Settings) {
@@ -293,9 +341,10 @@ extension Library {
         guard !busy else { return }
         finishGesture()
         guard let item = current, item.history.entries.indices.contains(item.history.index + delta) else { return }
-        current?.history.index += delta
-        current?.values = item.history.entries[item.history.index + delta]
-        saveEdits()
+        var history = item.history
+        history.index += delta
+        current?.values = history.values
+        saveEdits(history)
         refresh()
     }
 
@@ -426,11 +475,7 @@ extension Library {
         }
         versions.insert(SavedVersion(id:UUID(),name:name,settings:settings ?? item.values),at:0)
         history.versions = versions
-        do { history = try history.save(item.historyFile) }
-        catch { self.error = "Could not save this version. " + error.localizedDescription; return false }
-        current?.history = history
-        if let notice = history.notice { error = notice }
-        return true
+        return saveEdits(history)
     }
 
     func nameVersion() {

@@ -47,8 +47,8 @@ pub const FINAL_BASE: &str = "final";
 
 pub fn algorithm_version(stage: &str) -> u32 {
     match stage {
-        // 7: retain RGB precision and fractional offsets before GPU rejection.
-        "stack" => 7,
+        // 8: FITS calibration and light samples use D-exponent scaling.
+        "stack" => 8,
         // Retry weak Gaia solutions before SPCC.
         "color" => 3,
         // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.
@@ -57,8 +57,8 @@ pub fn algorithm_version(stage: &str) -> u32 {
         // 3: odd-stride tiles can no longer overrun the padded image.
         #[cfg(not(any(windows, target_os = "linux")))]
         "denoise" => 3,
-        // 3: with sky_strength, the sky version is stretched with the target's curve.
-        "stretch" => 3,
+        // 5: fit the midtone in the same shadow-normalized coordinates used for pixels.
+        "stretch" => 5,
         // The locally derived CoreML graph can change floating-point rounding.
         #[cfg(all(target_os = "macos", not(feature = "cuda")))]
         "deconv" => 3,
@@ -694,6 +694,23 @@ pub fn forget_params(work: &Path, stage: &str) -> Result<()> {
     Ok(())
 }
 
+// Only files consumed downstream need content verification. The auxiliary
+// previews and background map still participate in existence/mtime checks.
+fn intermediates(stage: &str, params: &serde_json::Value) -> &'static [&'static str] {
+    let dual = params.get("sky_strength").is_some();
+    match stage {
+        "bge" => &[BGE_FILE],
+        "color" => &[SPCC_FILE],
+        "denoise" if dual => &[DENOISED_FILE, DENOISED_SKY_FILE],
+        "denoise" => &[DENOISED_FILE],
+        "deconv" if dual => &[DECONVOLVED_FILE, DECONVOLVED_SKY_FILE],
+        "deconv" => &[DECONVOLVED_FILE],
+        "stretch" => &[STRETCHED_TIF],
+        "starnet" => &[STARLESS_FILE],
+        _ => &[],
+    }
+}
+
 pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Result<()> {
     let p = params_file(work, stage)?;
     let mut rec = serde_json::json!({
@@ -705,7 +722,17 @@ pub fn record_params(work: &Path, stage: &str, params: &serde_json::Value) -> Re
     if stage == "stack" {
         rec["output_sha256"] = crate::models::sha256_file(&work.join(STACK_FILE))?.into();
     } else if stage == "finish" {
-        rec["finals"] = crate::finals::fingerprints(work)?;
+        rec["finals"] = crate::finals::fingerprints(work, &["final.jpg", "final.tif"])?;
+        // Editors may reopen a finished photo without running any earlier
+        // stage. Bind their source pixels to this particular finish, too.
+        let inputs: &[&str] = if params["stars"] == "keep" {
+            &[STRETCHED_TIF]
+        } else {
+            &[STRETCHED_TIF, STARLESS_FILE]
+        };
+        rec["edit_sources"] = crate::finals::fingerprints(work, inputs)?;
+    } else {
+        rec["artifacts"] = crate::finals::fingerprints(work, intermediates(stage, params))?;
     }
     write_bytes_atomic(
         &p,
@@ -1112,8 +1139,8 @@ pub fn up_to_date(
     if rec.get("params") != Some(params) {
         return (false, "parameters changed".into());
     }
-    if stage == "stack" && rec["output_sha256"].as_str().is_some_and(|expected| {
-        !crate::models::sha256_file(&work.join(STACK_FILE)).is_ok_and(|actual| actual == expected)
+    if stage == "stack" && !rec["output_sha256"].as_str().is_some_and(|expected| {
+        crate::models::sha256_file(&work.join(STACK_FILE)).is_ok_and(|actual| actual == expected)
     }) {
         return (false, "saved stack changed".into());
     }
@@ -1141,6 +1168,13 @@ pub fn up_to_date(
                     format!("{} is newer than output", inp.file_name().unwrap_or_default().to_string_lossy()),
                 );
             }
+        }
+    }
+    // Never certify legacy intermediate bytes on first sight. Recompute the
+    // first unverified stage once and let ran_any refresh its descendants.
+    for &name in intermediates(stage, params) {
+        if !crate::finals::matches_file(work, name, &rec["artifacts"][name]).unwrap_or(false) {
+            return (false, format!("{name} changed or has no recorded fingerprint"));
         }
     }
     if upgrade {

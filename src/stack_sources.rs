@@ -136,8 +136,8 @@ pub(crate) fn verify(
         ));
         if !path.try_exists()? {
             if old["frames"].is_string() {
-                let rec = calib::read_master_record(work, key).ok_or_else(changed)?;
-                if rec["frames"] != name || rec["digest"] != old["frames"] {
+                let rec = calib::offline_master_record(work, key, path)?.ok_or_else(changed)?;
+                if rec["digest"] != old["frames"] {
                     return Err(changed());
                 }
             }

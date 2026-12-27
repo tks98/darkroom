@@ -57,7 +57,7 @@ darkroom then calibrates the lights with the master dark, or with the master bia
 
 darkroom checks the paths and contents of the calibration frames, including direct masters. A remount or a change to permissions alone no longer rebuilds a master. Checking calibration content reads those files even on a skipped run, which can take time on a slow drive. A changed bias also rebuilds the flat.
 
-In Beta 2, a saved flat records the bias file and its checksum, or that no bias was used. With the raw flats disconnected, a changed, added or removed bias stops processing. Reconnect the raw flats to rebuild. Older flat records that identify a bias only by path need one rebuild with the originals connected.
+A saved flat records the bias file and its checksum, or that no bias was used. With the raw flats disconnected, a changed, added or removed bias stops processing. Reconnect the raw flats to rebuild. Older flat records that identify a bias only by path need one rebuild with the originals connected.
 
 Keep your own masters separate from the generated files in `masters/`. If a generated file has changed outside darkroom or lost its record, move it aside before rebuilding. With the raw folders connected, `darkroom run --to stack --force` rebuilds the generated masters and stack.
 
@@ -93,7 +93,7 @@ The Seestar's mosaic mode moves the mount between frames. It takes a couple of f
 
 1. calibrates the frames as usual.
 2. fetches the Gaia star spectra for the whole field into darkroom's local catalogue, if they are not there yet. It needs the network only for this.
-3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration. In Beta 2, check `logs/stack.log` for rejected exposures and the reason for each rejection. If too few frames register, check the pointing, focal length and pixel size before trying again.
+3. plate-solves every frame with the native solver, using `[color] focal` and `pixel`. The solutions replace registration. Check `logs/stack.log` for rejected exposures and the reason for each rejection. If too few frames register, check the pointing, focal length and pixel size before trying again.
 4. keeps the best frames by sharpness and roundness, as usual. It stacks them in 32-bit onto one canvas that holds every frame. It normalises each frame on the areas where frames overlap.
 5. finds a wide rectangle with data throughout, turning the image if that saves enough sky. By default, `mosaic_crop = "auto"` then trims edges covered by very few exposures. It keeps at least 70% of that rectangle, moves the plate solution with the crop and saves the original canvas as `stack_full.fit` when it crops.
 
@@ -109,7 +109,7 @@ To restack a mosaic with other `keep_*` settings, run `stack` again. A mosaic ne
 
 ## Several nights
 
-In Beta 2, an unreadable night or a broken link to a light stops the scan. Check the folder named in the error, reconnect the drive or restore read permission, then retry. Removing a night folder entirely still counts as a change to the selection. Check the frame count before continuing.
+An unreadable night or a broken link to a light stops the scan. Check the folder named in the error, reconnect the drive or restore read permission, then retry. Removing a night folder entirely still counts as a change to the selection. Check the frame count before continuing.
 
 To combine nights, put their subs in one folder, or point `subs` at a folder that holds one subfolder per night. darkroom reads the subfolders when the folder itself holds no FITS files. On the same disk, hard links (`ln`) into one folder take no extra space. Keep the exposure, gain and filter the same on every night. The master dark has to match the exposure and gain. If the dark library has darks at several temperatures, darkroom calibrates each sub with the one nearest to its temperature (see [picking a master dark](configuration.md#picking-a-master-dark)). With `framing = "min"` (the default) the result is cropped to the area that every night covers.
 
@@ -130,7 +130,7 @@ To see exactly which subs survive registration and the quality cuts, run `darkro
 
 ## Re-running
 
-**Beta 2 uses stack algorithm 7. Projects processed with version 6 or earlier need one restack when processing reaches that stage.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+**Desktop Beta 3 uses stack algorithm 8. Projects processed with version 7 or earlier need one restack when processing reaches that stage.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
 
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 
@@ -144,7 +144,7 @@ The stack's record also holds the number of subs and a digest of their paths, si
 
 Each record also holds the version of the stage's algorithm in darkroom. When a new version of darkroom changes how a stage computes its output, that stage and the stages after it run again. The records are the files `<work>/logs/<stage>.params.json`. They also hold the darkroom version, which does not cause a rerun.
 
-`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. The Beta 2 stacker also checks the main output, mosaic copy, maps, generated masters and logs before writing. Give outputs their own names and keep the log and master directories free of links. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
+`stack` keeps no registered frames, so every stack starts from the subs. Keep the work directory outside the raw sub and calibration folders. For `stack` and `finish`, `--out` takes a simple filename stem in the work directory. Paths and names reserved for other stages are rejected. The stacker also checks the main output, mosaic copy, maps, generated masters and logs before writing. Give outputs their own names and keep the log and master directories free of links. To try another framing, change `[stack] framing` (or pass `--framing` with another `--out` name) and run `stack` again.
 
 | Flag | Effect |
 |---|---|
@@ -154,7 +154,7 @@ Each record also holds the version of the stage's algorithm in darkroom. When a 
 
 The stages are `stack`, `bge`, `color`, `denoise`, the optional `deconv`, `stretch`, `starnet` and `finish`. [How it works](pipeline.md) describes each one.
 
-If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. The Beta 2 source checks each available calibration input independently, including temperature-matched darks. If an older stack record lacks that evidence, reconnect the original drives and run again. A verified, unchanged stack can acquire the new checks without repeating the stack. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
+If a drive is unplugged, a normal `run` can reuse a saved stack when the algorithm, requested settings and output checksum still match. If the lights are available, darkroom also checks their recorded identities. Darkroom checks each available calibration input independently, including temperature-matched darks. If an older stack record lacks that evidence, reconnect the original drives and run again. A verified, unchanged stack can acquire the new checks without repeating the stack. Keep `logs/stack.params.json` with `stack.fit`. A missing record, changed input path or damaged output requires the source files again. Both `--force` and `--from stack` request a fresh stack.
 
 ## Running one stage
 

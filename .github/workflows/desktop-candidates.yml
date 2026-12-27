@@ -1,0 +1,56 @@
+# Build review artifacts only. No release, repository write token or signing credentials.
+name: Desktop candidates
+on:
+  workflow_dispatch:
+  push:
+    branches: ['beta-*']
+permissions:
+  contents: read
+jobs:
+  package:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[desktop-candidates]')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@feae096c835e72fd70e52051fb89a117c412dbc6
+        with:
+          components: rust-docs
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+        with:
+          workspaces: |
+            .
+            linux
+      - name: Package the Ubuntu desktop
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends libadwaita-1-dev
+          bash linux/package-deb.sh
+          mkdir candidate
+          cp dist/darkroom-preview.deb* candidate/
+      - name: Package the Windows desktop
+        if: runner.os == 'Windows'
+        run: |
+          dotnet new globaljson --sdk-version 8.0.428 --roll-forward latestPatch
+          dotnet tool install wix --version 4.0.6 --tool-path target\wix-tools
+          .\target\wix-tools\wix.exe extension add WixToolset.UI.wixext/4.0.6
+          .\windows\package.ps1 -Wix .\target\wix-tools\wix.exe
+          New-Item -Type Directory candidate
+          Copy-Item target\windows-preview\*.msi candidate
+          Get-ChildItem candidate\*.msi | ForEach-Object {
+            $line = "$((Get-FileHash $_).Hash.ToLowerInvariant())  $($_.Name)" + [char]10
+            [IO.File]::WriteAllText("$($_.FullName).sha256", $line, [Text.Encoding]::ASCII)
+          }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: candidate-${{ matrix.os }}
+          path: candidate/
+          if-no-files-found: error
+          retention-days: 7

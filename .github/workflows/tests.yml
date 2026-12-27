@@ -1,5 +1,5 @@
 # Runs the Rust test suite and release build on Linux, macOS, and Windows on
-# every push to main and every pull request. The tests use synthetic data: no
+# pushes to main and beta branches, and every pull request. Synthetic data, no
 # StarNet, ONNX models, image data or network, so they run on plain GitHub
 # runners.
 #
@@ -8,7 +8,7 @@ name: tests
 
 on:
   push:
-    branches: [main]
+    branches: [main, 'beta-*']
   pull_request:
 
 permissions:
@@ -39,6 +39,15 @@ jobs:
         run: cargo test --locked
       - name: Desktop editing and workspace contract
         run: cargo test --locked --example workspace
+      - name: Smoke test the desktop helper across process boundaries
+        shell: bash
+        run: |
+          cargo build --locked --example workspace
+          if [ "$RUNNER_OS" = Windows ]; then
+            python tests/desktop_smoke.py target/debug/examples/workspace.exe
+          else
+            python3 tests/desktop_smoke.py target/debug/examples/workspace
+          fi
       - name: Build release binary
         run: cargo build --release --locked
       - name: Compile the native Windows editor and XAML

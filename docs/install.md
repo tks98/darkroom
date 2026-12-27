@@ -1,10 +1,10 @@
 # Installing Darkroom
 
-[Desktop Beta 2 downloads and checksums](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2) · [Before upgrading from Beta 1](releases/desktop-beta.2.md#before-upgrading)
+[Desktop Beta 3 downloads and checksums](https://github.com/tks98/darkroom/releases/tag/desktop-beta.3) · [Before upgrading](releases/desktop-beta.3.md#before-upgrading)
 
 ## Darkroom for Mac
 
-**[Download Beta 2 (Build 25)](https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.0-beta.2-build.25-macOS-arm64-adhoc.dmg)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.0-beta.2-build.25-macOS-arm64-adhoc.dmg.sha256) · [Release notes and source](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2)
+**[Download Beta 3 (Build 27)](https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.0-beta.3-build.27-macOS-arm64-adhoc.dmg)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.0-beta.3-build.27-macOS-arm64-adhoc.dmg.sha256) · [Release notes and source](https://github.com/tks98/darkroom/releases/tag/desktop-beta.3)
 
 You need an Apple silicon Mac with macOS Sonoma 14 or later. This public beta is ad hoc signed. It has no Apple Developer ID signature or notarization. The stable v2.0.0 download contains the command-line tool. You can also [build from source](../macos/README.md#build-from-source).
 
@@ -12,7 +12,7 @@ You need an Apple silicon Mac with macOS Sonoma 14 or later. This public beta is
 2. In Terminal, run this command in the folder containing both files. Stop if verification fails.
 
    ```sh
-   shasum -a 256 -c Darkroom-0.1.0-beta.2-build.25-macOS-arm64-adhoc.dmg.sha256
+   shasum -a 256 -c Darkroom-0.1.0-beta.3-build.27-macOS-arm64-adhoc.dmg.sha256
    ```
 
 3. Open the DMG, drag **Darkroom Beta** to **Applications**, eject the disk image and open the installed app.
@@ -26,26 +26,26 @@ Choose **Download files**. Allow about 700 MB plus separate room for projects. C
 
 ## Darkroom for Windows
 
-[Download Beta 2 (Build 20) for Windows 11 x64](https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.20-win-x64.msi) · [Checksums and notes](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2)
+[Download Beta 3 (Build 21) for Windows 11 x64](https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.21-win-x64.msi) · [Checksums and notes](https://github.com/tks98/darkroom/releases/tag/desktop-beta.3)
 
 The Windows app uses DirectML or the CPU. You don’t need the CUDA toolkit or a separate .NET installation.
 
 1. Install or update the [Microsoft Visual C++ v14 Redistributable for x64](https://aka.ms/vc14/vc_redist.x64.exe) if needed. The MSI requires version 14.44 or newer. If setup stops with a Visual C++ message, close setup, install the runtime with administrator approval and reopen the MSI.
 2. Download the MSI and its `.sha256` file from the release. The MSI is unsigned. If Edge says it **isn’t commonly downloaded**, check the source and file name. If you trust this release, the download’s **…** menu offers **Keep → Show more → Keep anyway**. Leave protections enabled. Stop if Windows reports malware or your organization blocks the download.
-3. Before opening the installer, run `Get-FileHash .\Darkroom-0.1.20-win-x64.msi -Algorithm SHA256` in PowerShell in the download folder. Compare the entire hash with the release. Stop if they differ. A match checks file integrity only. Windows may still warn about an unknown publisher.
+3. Before opening the installer, run `Get-FileHash .\Darkroom-0.1.21-win-x64.msi -Algorithm SHA256` in PowerShell in the download folder. Compare the entire hash with the release. Stop if they differ. A match checks file integrity only. Windows may still warn about an unknown publisher.
 4. Open the MSI, review the component terms and install for your account. Launch **Darkroom Beta** from Start and choose **Download missing files**. Allow about 700 MB and keep internet access for first-time Gaia calibration.
 
 Use a local folder of original lights and back up your projects. [Walkthrough and recovery](../windows/README.md)
 
 ## Darkroom for Linux
 
-**[Download Beta 2 (Build 19)](https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.0-beta.2-build.19-linux-amd64.deb)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/desktop-beta.2/Darkroom-0.1.0-beta.2-build.19-linux-amd64.deb.sha256) · [Linux walkthrough](../tutorials/linux.md)
+**[Download Beta 3 (Build 20)](https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.0-beta.3-build.20-linux-amd64.deb)** · [SHA-256 file](https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.0-beta.3-build.20-linux-amd64.deb.sha256) · [Linux walkthrough](../tutorials/linux.md)
 
 Use Ubuntu 24.04 amd64 with a desktop session. Download the unsigned Debian package and checksum from the same release. In the download directory, verify the package and install only if the check succeeds.
 
 ```sh
-sha256sum -c Darkroom-0.1.0-beta.2-build.19-linux-amd64.deb.sha256 &&
-  sudo apt install ./Darkroom-0.1.0-beta.2-build.19-linux-amd64.deb
+sha256sum -c Darkroom-0.1.0-beta.3-build.20-linux-amd64.deb.sha256 &&
+  sudo apt install ./Darkroom-0.1.0-beta.3-build.20-linux-amd64.deb
 ```
 
 Open **Darkroom Beta** from Applications. Allow about 750 MB for processing files plus room for the catalogue and projects. The package uses Vulkan stacking where available and CPU inference. The [Linux guide](../linux/) covers recovery, uninstall and the optional CUDA build.

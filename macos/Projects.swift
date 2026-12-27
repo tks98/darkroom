@@ -30,6 +30,29 @@ struct RecentProject: Codable, Identifiable {
     }
 }
 
+struct RecoveryPreview: Identifiable {
+    let id: UUID
+    let image: NSImage
+    let message: String
+
+    init(_ pending: InterruptedImport) throws {
+        struct Response: Decodable { let jpeg: Data }
+        guard pending.request.work == pending.folder.path,
+              pending.request.recovery_id == pending.id.uuidString else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let response = try Engine.stream(["--recovery-preview"], inputData:JSONEncoder().encode(pending.request),
+                                         handle:OperationHandle(), onStage:{ _ in })
+        let bytes = try JSONDecoder().decode(Response.self,from:response).jpeg
+        guard let image = NSImage(data:bytes) else { throw CocoaError(.fileReadCorruptFile) }
+        self.image = image
+        id = pending.id
+        message = "This verified photograph may be from an earlier attempt. " +
+            (pending.adjustments == nil ? "" : "Carried edits are still pending. ") +
+            "Choose \(pending.recoveryAction) to finish."
+    }
+}
+
 struct ProjectIndex: Codable {
     static let limit = 24
     static let file = FileManager.default.urls(for:.applicationSupportDirectory,in:.userDomainMask)[0]
@@ -220,7 +243,10 @@ extension Library {
     }
 
     func updateThumbnail() {
-        guard let item = current, item.values == (item.rendered ?? item.initial) else { return }
+        // A failed save may still be discarded. Keep Recents and existing
+        // agent grants on the committed edit until the retry succeeds.
+        guard let item = current, item.lastSavedHistory == nil,
+              item.values == (item.rendered ?? item.initial) else { return }
         publishAgentEdit(item)
         let id = item.id, pixels = item.preview ?? item.original, history = item.historyFile.lastPathComponent
         projectQueue.async {
@@ -235,7 +261,7 @@ extension Library {
 
     func showProjects() {
         guard !busy, cropImage == nil else { return }
-        finishGesture()
+        guard prepareToLeave() else { return }
         stopPreview()
         closeLooks()
         current = nil
@@ -255,7 +281,7 @@ extension Library {
     }
 
     func activate(_ item: Session) {
-        finishGesture()
+        guard prepareToLeave() else { return }
         stopPreview()
         closeLooks()
         current = item
@@ -272,7 +298,29 @@ extension Library {
     // first one should be active and the rest should be available in Recents.
     func openProjects(_ urls: [URL], looks: Bool = false) {
         guard !busy, cropImage == nil, !urls.isEmpty else { return }
-        finishGesture()
+        if let pending = projects.interrupted?.first(where:{ entry in
+            urls.contains { projectID($0) == projectID(entry.folder) }
+        }) {
+            guard urls.count == 1 else {
+                error = "Open an interrupted project separately to see its read-only preview."
+                return
+            }
+            // A Session would attach history and agent grants before the pending
+            // carry-edits step. Keep this snapshot separate from editable projects.
+            busy = true
+            opening = true
+            projectQueue.async {
+                let result = Result { try RecoveryPreview(pending) }
+                DispatchQueue.main.async {
+                    self.busy = false
+                    self.opening = false
+                    do { self.recoveryPreview = try result.get() }
+                    catch { self.error = "Couldn’t verify the last photograph. " + error.localizedDescription }
+                }
+            }
+            return
+        }
+        guard prepareToLeave() else { return }
         busy = true
         opening = true
         let next = urls.last!
@@ -297,6 +345,34 @@ extension Library {
                 if urls.count > 1 { self.openProjects(Array(urls.dropLast())) }
             }
         }
+    }
+}
+
+// Keep the helper and the UI together until the current file operation completes.
+final class Lifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
+    private let library: Library
+    init(_ library: Library) { self.library = library }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool { canQuit() }
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        canQuit() ? .terminateNow : .terminateCancel
+    }
+    private func canQuit() -> Bool {
+        guard library.busy else {
+            guard library.prepareToLeave() else { return false }
+            library.stopPreview()
+            return true
+        }
+        let alert = NSAlert()
+        alert.messageText = "Darkroom is still working"
+        alert.informativeText = "Wait for this operation to finish before closing the project."
+        if library.importing != nil {
+            alert.informativeText = "You can stop the operation. Any partial project will be kept."
+            alert.addButton(withTitle:"Keep working")
+            alert.addButton(withTitle:"Stop operation")
+            if alert.runModal() == .alertSecondButtonReturn { library.cancelImport() }
+        } else { alert.runModal() }
+        return false
     }
 }
 
@@ -346,6 +422,7 @@ struct ProjectBrowser: View {
                         Button(pending.recoveryAction) { library.resumeImport(pending) }.buttonStyle(.borderedProminent).fixedSize()
                         .accessibilityLabel("\(pending.recoveryAction) \(pending.scan.target), \(pending.sourceSummary)")
                         Menu {
+                            Button("View last photograph read-only") { library.openProjects([pending.folder]) }
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([pending.folder]) }
                             Button("Dismiss and keep files") { library.forgetImport(pending.id) }
                         } label: { Image(systemName:"ellipsis.circle") }

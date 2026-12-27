@@ -33,6 +33,17 @@ fn unsupported_wcs_key(key: &str) -> bool {
         || ["PV1_", "PV2_", "CPDIS", "D2IMDIS"].iter().any(|prefix| key.starts_with(prefix))
 }
 
+// FITS permits Fortran double-precision exponents. Rust accepts E but not D.
+fn fits_number(value: &str) -> Option<f64> {
+    let value = value.trim();
+    let number = if value.contains(['D', 'd']) {
+        value.replace(['D', 'd'], "E").parse::<f64>().ok()?
+    } else {
+        value.parse::<f64>().ok()?
+    };
+    number.is_finite().then_some(number)
+}
+
 impl FitsHeader {
     /// A missing duration makes the total unknown. Mixed stacks have no common EXPTIME.
     pub(crate) fn set_stack_exposures(&mut self, exposures: impl Iterator<Item = Option<f64>>) {
@@ -135,10 +146,7 @@ impl FitsHeader {
     }
 
     pub fn get_f64(&self, key: &str) -> Option<f64> {
-        self.cards
-            .get(key)
-            .and_then(|s| s.trim().parse::<f64>().ok())
-            .filter(|v| v.is_finite())
+        self.get_str(key).and_then(fits_number)
     }
 
     pub fn set_str(&mut self, key: impl Into<String>, val: impl Into<String>) {
@@ -224,6 +232,7 @@ fn parse_card_value(raw: &str) -> String {
 fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> {
     let mut cards = BTreeMap::new();
     let mut history = Vec::new();
+    let (mut bscale, mut bzero) = (1.0, 0.0);
     let mut block = [0u8; BLOCK];
     let mut blocks = 0u64;
     let mut found_end = false;
@@ -249,6 +258,15 @@ fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> 
                     history.push(h.to_string());
                 }
                 continue;
+            }
+            if matches!(key, "BSCALE" | "BZERO") {
+                // Read the numeric field directly so a missing assignment or a
+                // quoted string cannot silently become a default scale.
+                let value = line[8..].strip_prefix("= ")
+                    .and_then(|s| s.split('/').next())
+                    .and_then(fits_number)
+                    .ok_or_else(|| StageError::new(format!("{}: invalid FITS {key}, expected a finite number", path.display())))?;
+                if key == "BSCALE" { bscale = value; } else { bzero = value; }
             }
             if &chunk[8..10] == b"= " {
                 let val = parse_card_value(&line[10..]);
@@ -284,15 +302,6 @@ fn read_header_from<R: Read>(reader: &mut R, path: &Path) -> Result<FitsHeader> 
     } else {
         1
     };
-    let bzero = cards
-        .get("BZERO")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(0.0);
-    let bscale = cards
-        .get("BSCALE")
-        .and_then(|s| s.parse::<f64>().ok())
-        .unwrap_or(1.0);
-
     Ok(FitsHeader {
         bitpix,
         naxis,
@@ -795,6 +804,61 @@ pub fn write_mono_f32_fits(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scaling_header(cards: &[&str]) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for card in ["SIMPLE  = T", "BITPIX  = -32", "NAXIS   = 2", "NAXIS1  = 2", "NAXIS2  = 2"]
+            .into_iter().chain(cards.iter().copied()).chain(["END"])
+        {
+            push_card(&mut bytes, card);
+        }
+        bytes.resize(BLOCK, b' ');
+        bytes
+    }
+
+    #[test]
+    fn fits_scaling_defaults_only_for_absent_cards() {
+        let parse = |cards: &[&str]| read_header_from(&mut scaling_header(cards).as_slice(), Path::new("scale.fit"));
+        let h = parse(&[]).unwrap();
+        assert_eq!((h.bscale, h.bzero), (1., 0.));
+        for key in ["BSCALE", "BZERO"] {
+            for bad in ["", "broken", "NaN", "-Inf", "1D999", "1.0D-", "'1.0'"] {
+                let card = format!("{key:<8}= {bad} / invalid");
+                let err = parse(&[&card]).unwrap_err();
+                assert!(err.to_string().contains(key), "{err}");
+            }
+            assert!(parse(&[key]).is_err());
+        }
+    }
+
+    #[test]
+    fn fits_scaling_applies_d_exponents_to_whole_and_direct_reads() {
+        use crate::calib::{pack_cfa_f16, BayerPattern, CalibrationContext};
+        use crate::framestore::{FitsFrameSource, FrameStore};
+
+        let path = temp_beside(&std::env::temp_dir().join("scale.fit"));
+        let mut bytes = scaling_header(&["BSCALE  = 1.0D-4", "BZERO   = -2.5D-3", "EXPTIME = 1.5D+1 / seconds"]);
+        for value in [100_f32, 200., 300., 355.] {
+            bytes.extend(value.to_be_bytes());
+        }
+        fs::write(&path, bytes).unwrap();
+        let img = read_fits(&path).unwrap();
+        let h = read_header(&path).unwrap();
+        let src = FitsFrameSource {
+            path: path.clone(), data_offset: h.data_offset, bitpix: h.bitpix,
+            bscale: h.bscale, bzero: h.bzero, calib_idx: 0,
+        };
+        let calib = CalibrationContext::new(2, 2, BayerPattern::Rggb, None, None, None, 3.).unwrap();
+        let direct = FrameStore::new_fits_direct(vec![src], 2, 2, std::sync::Arc::new(calib));
+        let packed = direct.read_rows(0, 0, 2).unwrap();
+        fs::remove_file(path).unwrap();
+        let expected = [0.0075, 0.0175, 0.0275, 0.033];
+        assert_eq!(img.data, expected);
+        assert_eq!(packed, pack_cfa_f16(&expected));
+        assert_eq!(h.get_f64("BSCALE"), Some(h.bscale));
+        assert_eq!(h.get_f64("BZERO"), Some(h.bzero));
+        assert_eq!(h.get_f64("EXPTIME"), Some(15.));
+    }
 
     #[test]
     fn streamed_planes_match_interleaved_and_failed_write_preserves_destination() {

@@ -1,4 +1,4 @@
-<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Beta 2"
+<Window x:Class="Darkroom.MainWindow" Title="Darkroom for Windows · Beta 3"
  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
  <Grid Background="{ThemeResource ApplicationPageBackgroundThemeBrush}" AllowDrop="True"
@@ -37,8 +37,10 @@
       <Button x:Name="ReviewFrames" Click="ReviewSelection" Content="Review frames…"/>
       <Button x:Name="ProcessButton" Click="ProcessPhoto" Content="Process photograph" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
      </StackPanel>
+     <TextBlock x:Name="SetupHint" TextWrapping="Wrap" Visibility="Collapsed"/>
      <Button x:Name="Resume" Click="ResumeProject" Content="Resume processing" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"/>
      <StackPanel x:Name="Exports" Visibility="Collapsed" Spacing="10">
+      <TextBlock Text="Share a JPEG without camera metadata. The original 16-bit TIFF may contain private metadata." TextWrapping="Wrap"/>
       <Button Click="Export" Tag="jpg" Content="Export JPEG" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
       <Button Click="Export" Tag="tif" Content="Export 16-bit TIFF"/>
       <Button Click="EditPhoto" Content="Edit and compare"/>

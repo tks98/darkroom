@@ -145,6 +145,15 @@ do {
     }
     preconditionFailure("Disk-full export succeeded")
 } catch { precondition(error.localizedDescription.contains("Free up space")) }
+// Some external volumes reject exclusive renames. Keep the no-overwrite
+// guarantee and explain how to finish the export on a local volume.
+do {
+    try ExportDestination.publish(to:retryURL) { file in
+        try direct.write(to:file)
+        throw NSError(domain:NSPOSIXErrorDomain,code:Int(ENOTSUP))
+    }
+    preconditionFailure("Unsupported export succeeded")
+} catch { precondition(error.localizedDescription.contains("Finder")) }
 let leftovers = try FileManager.default.contentsOfDirectory(atPath:exportDir.path)
 precondition(leftovers.isEmpty)
 do {
@@ -872,6 +881,49 @@ for (type, format) in [(NSBitmapImageRep.FileType.tiff,"TIFF"), (.png,"PNG"), (.
     wait { !importer.busy }
     guard let photo = importer.current else { fatalError(importer.error ?? "Import failed") }
     precondition(photo.info.nativeProject == false && photo.scan?.imageFormat == format)
+    if format == "PNG" {
+        // Reopen the index as it stood immediately before the library update.
+        let checkpoint = try Data(contentsOf:photo.id.appendingPathComponent(".darkroom-import.json"))
+        let marker = try JSONSerialization.jsonObject(with:checkpoint) as! [String:Any]
+        let identity = marker["import"] as! [String:Any]
+        let id = UUID(uuidString:identity["id"] as! String)!
+        var job = ImportRequest(subs:source.path,work:photo.id.path,digest:scan.digest)
+        job.recovery_id = id.uuidString
+        job.image_mode = "display"
+        let pending = InterruptedImport(id:id,folder:photo.id,request:job,scan:scan,adjustments:["mid":0.37])
+        let index = root.appendingPathComponent("Interrupted.plist")
+        let offline = Library(indexFile:index)
+        offline.projects.interrupted = [pending]
+        precondition(offline.persistProjects())
+        let before = try Data(contentsOf:index)
+        try FileManager.default.removeItem(at:source)
+        let restarted = Library(indexFile:index)
+        restarted.openProjects([photo.id])
+        wait { !restarted.busy }
+        precondition(restarted.recoveryPreview?.id == id, restarted.error ?? "No recovery preview")
+        precondition(restarted.current == nil && restarted.projects.recent.isEmpty)
+        precondition(restarted.projects.interrupted?.first?.adjustments == ["mid":0.37])
+        let unchanged = try Data(contentsOf:index)
+        precondition(before == unchanged)
+        try bytes.write(to:source)
+    }
+    // The Mac presents the loaded TIFF, including when the project is reopened
+    // manually after an interrupted import. Never silently accept stale bytes.
+    let record = photo.id.appendingPathComponent("logs/finish.params.json")
+    let saved = try Data(contentsOf:record)
+    try Data(#"{"stage":"finish","incomplete":true}"#.utf8).write(to:record)
+    precondition((try? Session(photo.id)) == nil)
+    try saved.write(to:record)
+    let finished = photo.id.appendingPathComponent("final.tif")
+    var recordCopy = try JSONSerialization.jsonObject(with:saved) as! [String:Any]
+    var fingerprints = recordCopy["finals"] as! [String:[String:Any]]
+    fingerprints["final.tif"]?["sha256"] = String(repeating:"0",count:64)
+    recordCopy["finals"] = fingerprints
+    try JSONSerialization.data(withJSONObject:recordCopy).write(to:record)
+    precondition((try? Session(photo.id)) == nil)
+    try saved.write(to:record)
+    let restored = try Session(photo.id)
+    precondition(restored.original == photo.original && FileManager.default.fileExists(atPath:finished.path))
     precondition(!FileManager.default.fileExists(atPath:photo.id.appendingPathComponent("stack.fit").path))
     let after = try Data(contentsOf:source)
     precondition(after == bytes)

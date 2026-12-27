@@ -57,7 +57,7 @@ These source checks also postdate the VM installers. On the M1 Max, the release 
 
 ## Mac recovery checks
 
-The local Mac build passed `bash macos/test.sh` with disposable libraries. The [recovery guide](../../macos/README.md#in-beta-2) describes the choices available when the index is damaged. The recovery screen also fit a 980 × 520 SwiftUI window.
+The local Mac build passed `bash macos/test.sh` with disposable libraries. The [recovery guide](https://github.com/tks98/darkroom/blob/desktop-beta.2/macos/README.md#in-beta-2) describes the choices available when the index is damaged. The recovery screen also fit a 980 × 520 SwiftUI window.
 
 - With a malformed record between two interrupted imports, both valid jobs survived. A missing index could be recovered from its backup. A failed read offered Retry and blocked writes.
 - Moving a folder away and back retained edits after an undo and a new branch of edits. A copy opened independently. Conflicting histories stayed intact, and the app reported the conflict.
@@ -155,7 +155,7 @@ Both local DMGs passed their recorded SHA-256 checks. We mounted Builds 24 and 2
 
 Each app launched with an isolated home. We used a Swift test harness compiled from the respective sources with the packaged helpers to save a saturation change and a named version, verify them after upgrade, and test JPEG and TIFF export without the source exposures. Reopening and exporting again reproduced both files byte for byte. This did not exercise the Finder security prompt or the Save panel.
 
-An initial CLI fixture used a one-time `--stars keep` override while the saved recipe still requested StarNet. The editor could open the final photograph but could not render new edits without the missing starless layer. We repeated the history and export check with the setting saved in the recipe before editing. See [Mac recovery notes](../../macos/README.md#in-beta-2). Desktop imports save the choice.
+An initial CLI fixture used a one-time `--stars keep` override while the saved recipe still requested StarNet. The editor could open the final photograph but could not render new edits without the missing starless layer. We repeated the history and export check with the setting saved in the recipe before editing. See [Mac recovery notes](https://github.com/tks98/darkroom/blob/desktop-beta.2/macos/README.md#in-beta-2). Desktop imports save the choice.
 
 ### Windows Build 13
 

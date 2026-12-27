@@ -1,4 +1,5 @@
 import AppKit
+import CryptoKit
 import ImageIO
 
 typealias Settings = [String: Double]
@@ -86,6 +87,7 @@ struct Info: Decodable {
     let values: Settings
     let presets: [String:Settings]
     let target, camera, look, subs: String?
+    var tiffDigest: String?
     let count, exposure: Double?
     var nativeProject: Bool?
     var ancestors, roots: [String]?
@@ -165,6 +167,8 @@ struct Session: Identifiable {
     let initial: Settings
     let historyFile: URL
     var history: History
+    // A failed primary save keeps the full undo list and versions for discard.
+    var lastSavedHistory: History?
     var values: Settings
     var frame: PreviewFrame?
     var preview: Data? { frame?.pixels }
@@ -179,6 +183,11 @@ struct Session: Identifiable {
         guard let loaded = pixelImage(original) else { throw CocoaError(.fileReadCorruptFile) }
         image = loaded
         info = try JSONDecoder().decode(Info.self, from: Engine.request(work))
+        if let expected = info.tiffDigest,
+           SHA256.hash(data:original).map({ String(format:"%02x",$0) }).joined() != expected {
+            throw NSError(domain:"Darkroom",code:6,userInfo:[NSLocalizedDescriptionKey:
+                "The finished TIFF no longer matches the project. Restore it or rerun Finish before exporting."])
+        }
         guard EditContract.shared != nil else {throw CocoaError(.fileReadCorruptFile)}
         initial = info.values.merging(neutralRegions) { a,_ in a }.merging(noCrop) { a,_ in a }
         let defaults = info.values.filter { !newKeys.contains($0.key) }
@@ -209,8 +218,10 @@ final class Library: ObservableObject {
     @Published var cropImage: NSImage?
     @Published var job: ImportJob?
     @Published var current: Session?
+    var resolveUnsavedEdits: (String) -> UnsavedEditChoice = UnsavedEditChoice.prompt
     @Published var projects = ProjectIndex()
     @Published var indexRecovery: IndexRecovery?
+    @Published var recoveryPreview: RecoveryPreview?
     var indexBytes: Data?
     @Published var opening = false
     @Published var unavailable = Set<URL>()
@@ -356,6 +367,10 @@ struct ExportDestination {
             }
         } catch {
             let e = error as NSError
+            if e.domain == NSPOSIXErrorDomain && [ENOTSUP, EOPNOTSUPP].contains(Int32(e.code)) {
+                throw NSError(domain:"Darkroom",code:4,userInfo:[NSLocalizedDescriptionKey:
+                    "This drive doesn’t support saving the photo safely. Export to a folder on your Mac, then copy the photo to the drive in Finder."])
+            }
             if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError ||
                 e.domain == NSPOSIXErrorDomain && e.code == ENOSPC {
                 throw NSError(domain:"Darkroom",code:3,userInfo:[NSLocalizedDescriptionKey:

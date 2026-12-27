@@ -156,31 +156,7 @@ window.isReleasedWhenClosed = false
 let host = NSHostingView(rootView: Workspace(library:library))
 window.contentView = host
 window.center()
-// Keep the helper and the UI together until the current file operation completes.
-final class Lifecycle: NSObject, NSApplicationDelegate, NSWindowDelegate {
-    func windowShouldClose(_ sender: NSWindow) -> Bool { canQuit() }
-    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        canQuit() ? .terminateNow : .terminateCancel
-    }
-    private func canQuit() -> Bool {
-        library.finishGesture()
-        guard library.busy else {
-            library.stopPreview()
-            return true
-        }
-        let alert = NSAlert()
-        alert.messageText = "Darkroom is still working"
-        alert.informativeText = "Wait for this operation to finish before closing the project."
-        if library.importing != nil {
-            alert.informativeText = "You can stop the operation. Any partial project will be kept."
-            alert.addButton(withTitle:"Keep working")
-            alert.addButton(withTitle:"Stop operation")
-            if alert.runModal() == .alertSecondButtonReturn { library.cancelImport() }
-        } else { alert.runModal() }
-        return false
-    }
-}
-let lifecycle = Lifecycle()
+let lifecycle = Lifecycle(library)
 app.delegate = lifecycle
 window.delegate = lifecycle
 window.makeKeyAndOrderFront(nil)

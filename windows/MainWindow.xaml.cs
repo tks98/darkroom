@@ -120,7 +120,9 @@ public sealed partial class MainWindow : Window
         }
         catch (Exception ex)
         {
-            Activity.Text = cts.IsCancellationRequested ? "Cancelled. Your originals are unchanged." : ex.Message;
+            Activity.Text = !cts.IsCancellationRequested ? ex.Message
+                : label == "Downloading processing files" ? "Download cancelled. Completed files are saved. Choose Download missing files to retry."
+                : "Cancelled. Your originals are unchanged.";
         }
         finally
         {
@@ -147,6 +149,13 @@ public sealed partial class MainWindow : Window
         bool installed = missing.Length == 0 && ready;
         Resume.IsEnabled = installed || pending?.ImageMode is "display" or "stretch";
         ProcessButton.IsEnabled = SelectedRecipe is string mode && (installed || mode is "display" or "stretch");
+        bool resume = Resume.Visibility == Visibility.Visible && !Resume.IsEnabled;
+        bool review = Options.Visibility == Visibility.Visible && !ProcessButton.IsEnabled;
+        SetupHint.Visibility = resume || review ? Visibility.Visible : Visibility.Collapsed;
+        string action = resume ? "resume processing" : "process this photograph";
+        SetupHint.Text = missing.Length > 0
+            ? $"Choose Download missing files below to {action}. Edit only and stretch only work offline."
+            : $"Check Processing files below before you {action}.";
     }
 
     private bool ready;
@@ -189,7 +198,7 @@ public sealed partial class MainWindow : Window
             }
             finally
             {
-                if (!closed) await CheckSetup(CancellationToken.None);
+                if (!closed && !ct.IsCancellationRequested) await CheckSetup(ct);
             }
         });
 
@@ -272,11 +281,18 @@ public sealed partial class MainWindow : Window
 
     private async void ReviewSelection(object sender, RoutedEventArgs e) =>
         await Job("Preparing frame previews", async ct => {
-            var review = await Engine.Run(["--session"], new { subs = source, parent, scan_detail = "review",
+            var review = await Engine.Run(["--session"], new { subs = source, parent, excluded, scan_detail = "review",
                 digest = scan.GetProperty("digest").GetString(), group = scan.GetProperty("group").GetString() }, Report, ct);
             var choice = await FrameReview.Show(Body.XamlRoot, review.GetProperty("cards"), excluded);
-            if (choice == null) return;
+            if (choice == null || choice.SequenceEqual(excluded)) return;
+            var match = await Engine.Run(["--session"], new { subs = source, parent, excluded = choice,
+                group = scan.GetProperty("group").GetString(), group_digest = scan.GetProperty("groupDigest").GetString(),
+                scan_detail = "calibration" }, Report, ct);
+            var updated = scan.EnumerateObject().ToDictionary(p => p.Name, p => p.Value);
+            foreach (var field in match.EnumerateObject()) updated[field.Name] = field.Value;
+            scan = JsonSerializer.SerializeToElement(updated);
             excluded = choice;
+            ShowCalibration();
             ReviewFrames.Content = $"Review frames · {excluded.Length} excluded";
         });
 
@@ -351,21 +367,29 @@ public sealed partial class MainWindow : Window
             CanvasMessage(Heading.Text ?? "Photograph", "A new project will be created. Your original stays unchanged.");
             return;
         }
-        var dark = scan.GetProperty("dark").GetString();
-        Details.Text = $"{scan.GetProperty("camera")}\n{scan.GetProperty("count")} frames × {scan.GetProperty("exposure")} s\n" +
-            (dark == null ? "No matching dark found." : "Dark calibration available.");
-        if (scan.GetProperty("issue").GetString() is string warning) Details.Text += "\n" + warning;
-        if (scan.GetProperty("darkDelta").ValueKind == JsonValueKind.Number && scan.GetProperty("darkDelta").GetDouble() > 5)
-            Details.Text += " Check the dark temperature (over 5 °C apart).";
+        ShowCalibration();
         Look.SelectedIndex = Array.IndexOf(Looks, scan.GetProperty("look").GetString());
         if (parent != null) {
-            Details.Text += $"\nAdding to {scan.GetProperty("priorCount")} previous frames. A new project will be created.";
             if (scan.GetProperty("priorLook").GetString() is string previousLook && Array.IndexOf(Looks, previousLook) >= 0)
                 Look.SelectedIndex = Array.IndexOf(Looks, previousLook);
         }
         Advice.Text = $"Recommended · {Look.SelectedValue}\n" + scan.GetProperty("reason").GetString();
         Options.Visibility = Visibility.Visible;
         CanvasMessage(Heading.Text ?? "Photograph", "Choose a look, then select Process photograph.");
+    }
+
+    private void ShowCalibration()
+    {
+        var dark = scan.GetProperty("dark").GetString();
+        Details.Text = $"{scan.GetProperty("camera")}\n{scan.GetProperty("count")} frames × {scan.GetProperty("exposure")} s\n" +
+            (dark == null ? "No matching dark found." : $"Master dark · {dark}");
+        if (scan.GetProperty("issue").GetString() is string warning) Details.Text += "\n" + warning;
+        if (scan.GetProperty("darkDelta").ValueKind == JsonValueKind.Number) {
+            double delta = scan.GetProperty("darkDelta").GetDouble();
+            Details.Text += $"\nTemperature difference · {delta:F1} °C" + (delta > 5 ? " · Check the dark temperature." : "");
+        }
+        if (parent != null)
+            Details.Text += $"\nAdding to {scan.GetProperty("priorCount")} previous frames. A new project will be created.";
     }
 
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>
@@ -398,7 +422,7 @@ public sealed partial class MainWindow : Window
         try
         {
             await Engine.Run(["--session"], item.Request(resume), Report, ct);
-            await OpenItem(item with { Finished = true }, ct);
+            await OpenItem(item with { Finished = true }, ct, completing: item);
             Activity.Text = $"Finished in {elapsed.Elapsed:mm\\:ss}";
         }
         catch (Exception ex)
@@ -468,17 +492,34 @@ public sealed partial class MainWindow : Window
         }
     }
 
-    private async Task OpenItem(Project item, CancellationToken ct)
+    private async Task OpenItem(Project item, CancellationToken ct, Project? completing = null)
     {
         if (!item.Finished)
         {
             if (!await Task.Run(() => item.HasCheckpoint, ct))
                 throw new IOException("No saved checkpoint. Reconnect the project drive or open the original folder to start again.");
             ShowPending(item);
+            if (await Task.Run(() => item.HasFinals, ct))
+            {
+                phase = "Checking last photograph";
+                UpdateStatus();
+                var result = await Engine.Run(["--recovery-preview"], item.Request(false), Report, ct);
+                var preview = await PhotoEditor.Decode(result.GetProperty("jpeg"));
+                ct.ThrowIfCancellationRequested();
+                Photo.Source = preview;
+                Welcome.Visibility = Visibility.Collapsed;
+                Details.Text = "Read-only preview of the last verified photograph. It may be from an earlier attempt.\n" + Details.Text;
+            }
             return;
         }
         await ValidateFinals(item.Work, ct);
-        await Task.Run(item.Save, ct);
+        await Task.Run(() =>
+        {
+            var saved = Project.Find(item.Work);
+            if (completing != null ? !completing.Matches(saved) : saved is { Finished: false })
+                throw new IOException("The recovery record changed. Reopen this project from the library.");
+            item.Save();
+        }, ct);
         ct.ThrowIfCancellationRequested();
         Display(item.Work);
         priorProject = item.Parent;
@@ -617,18 +658,19 @@ public sealed partial class MainWindow : Window
             string ext = (string)((Button)sender).Tag;
             string work = project!;
             var target = Path.Combine(dest, $"Darkroom-{DateTime.Now:yyyyMMdd-HHmmss}.{ext}");
-            // Keep a read handle through validation and copying so the source cannot be replaced.
-            await using var input = await Task.Run(() => File.OpenRead(Path.Combine(work, "final." + ext)), ct);
-            await ValidateFinals(work, ct);
             phase = "Saving photograph";
             UpdateStatus();
-            await Task.Run(async () =>
+            try
             {
-                await using var output = new FileStream(target, FileMode.CreateNew, FileAccess.Write, FileShare.None);
-                try { await input.CopyToAsync(output, ct); await output.FlushAsync(ct); }
-                catch { await output.DisposeAsync(); File.Delete(target); throw; }
-            }, ct);
-            Activity.Text = "Saved " + target;
+                var result = await Engine.Run(["--export-final"], new { work, destination = target, format = ext }, Report, ct);
+                Activity.Text = "Saved " + result.GetProperty("saved").GetString();
+            }
+            catch (Exception) when (!ct.IsCancellationRequested)
+            {
+                // Disable the project only if the originals failed verification.
+                await ValidateFinals(work, ct);
+                throw;
+            }
         }, false);
 
     private void Stop(object sender, RoutedEventArgs e) => active?.Cancel();

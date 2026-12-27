@@ -37,7 +37,7 @@ The optional [`stack --maps`](tuning.md#coverage-and-rejection-maps) output reco
 
 With [`crop_coverage`](tuning.md#crop-by-measured-coverage) enabled, the stacker measures the weakest colour at every pixel as it reads the strips. It crops the normalised canvas in place and shifts the FITS reference pixel. This works without saving diagnostic files.
 
-In Beta 2, the stack inherits sky coordinates from the registration reference. Darkroom adjusts the reference pixel for the canvas offset and crop, and the angular scale for drizzle. It drops incomplete or unsupported solutions. A later colour solve can supply a new solution. `LIVETIME` sums the retained exposures when every duration is known. Mixed durations have no common `EXPTIME`. When every retained exposure has a standard FITS timestamp, `DATE-OBS` gives the earliest start.
+The stack inherits sky coordinates from the registration reference. Darkroom adjusts the reference pixel for the canvas offset and crop, and the angular scale for drizzle. It drops incomplete or unsupported solutions. A later colour solve can supply a new solution. `LIVETIME` sums the retained exposures when every duration is known. Mixed durations have no common `EXPTIME`. When every retained exposure has a standard FITS timestamp, `DATE-OBS` gives the earliest start.
 
 ### What to check after stack
 
@@ -82,7 +82,7 @@ Read the SPCC lines in `logs/color.log`. They give how many stars darkroom used 
 
 This stage runs GraXpert's AI denoise model (version 3.0.2) on the linear image, with ONNX Runtime. darkroom reimplements GraXpert's tiling and blending around the model. A GPU run is much faster than a CPU run. `--cpu` forces the CPU.
 
-In Beta 2, setting both strengths to zero skips model loading and inference. Darkroom still checks the input and writes the linear image clipped to the usual 0–1 range. A positive sky strength still needs a prediction even if the target strength is zero. An eligible strength-only rerun checks the saved prediction before trying to fetch the model.
+Setting both strengths to zero skips model loading and inference. Darkroom still checks the input and writes the linear image clipped to the usual 0–1 range. A positive sky strength still needs a prediction even if the target strength is zero. An eligible strength-only rerun checks the saved prediction before trying to fetch the model.
 
 ### What to check after denoise
 
@@ -160,8 +160,14 @@ Examine the core, each corner, the edge of the target and any companion objects 
 
 ## Final-file checks
 
-In Beta 2, a successful finish records the byte length and SHA-256 of both `final.jpg` and `final.tif` in `logs/finish.params.json`. Before replacing either file, the stage marks the record incomplete. If processing stops between the two writes, Darkroom rejects the mixed pair. The pipeline checks the pair before skipping finish. The Windows and Linux clients use the same Rust check before opening or exporting a finished project. The project library can list a saved session without reading every full-size TIFF.
+A successful finish records the byte length and SHA-256 of both `final.jpg` and `final.tif` in `logs/finish.params.json`. Before replacing either file, the stage marks the record incomplete. If processing stops between the two writes, Darkroom rejects the mixed pair. The pipeline checks the pair before skipping finish. The Windows and Linux clients use the same Rust check before opening or exporting a finished project. The project library can list a saved session without reading every full-size TIFF.
 
 For older projects and copies without a record, the helper decodes both files and checks that their dimensions match. This detects incomplete files but cannot prove which run produced two otherwise valid images. Keep the record with the project when copying it.
 
 If verification fails, keep any independent edits and exports in a separate folder. Restore the original pair from backup or, with the [CLI](install.md#download-a-release) built from the same source and the required intermediate images available, run `darkroom finish --work PROJECT`. This replaces the two final files. Reopen the project and export to a new destination.
+
+### Beta 3 safeguards
+
+For standalone linear FITS or TIFF, use values normalized to the detector range. The importer rejects likely detector counts when more than half the RGB samples have absolute value above 1. This is a guard against incompatible units, not automatic normalization. Display imports require every sample in 0–1. FITS numeric cards accept E and D exponents. A present but invalid BSCALE or BZERO stops the import.
+
+The pipeline verifies size and SHA-256 of every intermediate consumed by another stage, including both sky and target branches. Missing fingerprints cause one rebuild from that stage. A mismatch regenerates the affected stage and its descendants. Extra diagnostic JPEGs and the background map retain existence and timestamp checks. Keep the stage records with a copied project. Standalone imports now use the same finish transaction, and the Mac checks the recorded TIFF against the bytes it displays. The editor checks the recorded sources before recomputing finish edits.

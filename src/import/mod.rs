@@ -4,6 +4,8 @@ use serde::Deserialize;
 mod catalog;
 pub(crate) mod exposures;
 mod single;
+mod recovery;
+pub use recovery::recovery_preview;
 #[path = "living.rs"]
 mod living;
 use serde_json::json;
@@ -11,8 +13,8 @@ use std::{collections::{BTreeMap, HashMap}, fs, path::{Path, PathBuf}};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-// Private helper requests. Every mode still inspects every frame and computes
-// the same flags and selection digest. Only the review payload varies.
+// Calibration refreshes a reviewed selection without decoding the frames again.
+// The remaining modes inspect the entire group, preserving contact sheet indices.
 #[derive(Clone, Copy, Default, Deserialize, PartialEq)]
 #[serde(rename_all = "lowercase")]
 enum ScanDetail {
@@ -21,6 +23,7 @@ enum ScanDetail {
     Review,
     Samples,
     Summary,
+    Calibration,
 }
 
 impl ScanDetail {
@@ -28,7 +31,7 @@ impl ScanDetail {
         match self {
             Self::Full | Self::Review => true,
             Self::Samples => i == 0 || i == count / 2 || i + 1 == count,
-            Self::Summary => false,
+            Self::Summary | Self::Calibration => false,
         }
     }
 }
@@ -51,6 +54,7 @@ struct Request {
     skip_dark: Option<bool>,
     work: Option<PathBuf>,
     digest: Option<String>,
+    group_digest: Option<String>,
     look: Option<String>,
     separate: Option<bool>,
     recovery_id: Option<String>,
@@ -208,6 +212,114 @@ fn reject_links(root: &Path) -> Result<()> {
     Ok(())
 }
 
+struct Calibration {
+    chosen: Vec<PathBuf>,
+    group_digest: String,
+    selection: String,
+    digest: String,
+    master: serde_json::Value,
+    delta: Option<f64>,
+    sv: darks::Survey,
+    library: Option<PathBuf>,
+    dark: Option<PathBuf>,
+    issue: Option<String>,
+}
+
+fn calibration(q: &Request, subs: &Path, prior: &living::Prior, files: &[PathBuf],
+               meta: &config::CameraMeta) -> Result<Calibration> {
+    use sha2::{Digest, Sha256};
+    // Keep the two lists distinct. Only indices in the new group can be excluded.
+    // The pipeline digest is intentionally order-independent, so also bind
+    // the ordered paths used to number this particular review.
+    let group = (&prior.files, files, pipeline::selection_digest(&prior.files),
+                 pipeline::selection_digest(files));
+    let group_digest = hex::encode(Sha256::digest(serde_json::to_vec(&group)?));
+    if q.group_digest.as_ref().is_some_and(|d| d != &group_digest)
+        || (q.scan_detail == ScanDetail::Calibration && q.group_digest.is_none()) {
+        return Err("The exposure group changed. Scan the folder again.".into());
+    }
+    let additions = catalog::selected(files, &q.excluded)?;
+    let mut chosen = prior.files.clone();
+    chosen.extend(additions.iter().cloned());
+    if q.parent.is_some() { living::order(&mut chosen); }
+    let sv = darks::survey(&chosen)?;
+    let filter = sv.filters.first().ok_or("Missing filter information in the exposures.")?;
+    if !meta.filters.contains_key(filter) {
+        return Err("Unrecognised filter. Use the CLI to configure colour calibration.".into());
+    }
+    let exposure = sv.exposure().filter(|v| v.is_finite() && *v > 0.0)
+        .ok_or("Select exposures of one duration.")?;
+    let target = sv.object.as_deref().map(object_key);
+    for file in prior.files.iter().chain(files) {
+        let h = fits::read_header(file)?;
+        if h.get_str("OBJECT").map(str::trim).filter(|s| !s.is_empty()).map(object_key) != target
+            || h.get_str("FILTER").map(str::trim) != Some(filter.as_str())
+            || darks::exposure_of(&h) != Some(exposure) || h.get_f64("GAIN") != sv.gain()
+            || h.get_str("CREATOR").map(str::trim) != meta.match_text.as_deref()
+            || h.get_str("BAYERPAT").map(str::trim) != meta.bayer.as_deref()
+        {
+            return Err("Choose one target with matching filter, camera, Bayer pattern, exposure and gain.".into());
+        }
+    }
+    let mut candidates = library_candidates(subs, q);
+    if q.library.is_none() && q.skip_dark != Some(true) {
+        if let Some(dir) = prior.dark.as_deref().and_then(Path::parent) { candidates.push(dir.to_owned()); }
+        for dir in additions.iter().filter_map(|p| p.parent()).collect::<std::collections::BTreeSet<_>>() {
+            candidates.extend(library_candidates(dir, q));
+        }
+    }
+    let mut issue = None;
+    let mut best = None;
+    let mut seen = std::collections::HashSet::new();
+    for candidate in candidates {
+        let Ok(dir) = candidate.canonicalize() else {
+            issue = Some("The selected library is unavailable. Reconnect the drive or choose another folder.".to_string());
+            continue;
+        };
+        if !seen.insert(dir.clone()) { continue; }
+        match darks::select_dark(&dir, meta, Some(exposure), sv.gain(), sv.temp_median, Some(&sv), |_| {}) {
+            Ok(path) => {
+                let delta = darks::read_dark(&path, &meta.darks_filename)?.temp.zip(sv.temp_median)
+                    .map(|(a,b)| (a-b).abs()).unwrap_or(f64::INFINITY);
+                if best.as_ref().is_none_or(|&(old, _, _)| delta < old) {
+                    best = Some((delta, dir, path));
+                }
+            }
+            Err(e) => issue = Some(e.to_string()),
+        }
+    }
+    let (library, dark, delta) = if let Some((delta, dir, path)) = best {
+        issue = None;
+        (Some(dir), Some(path), delta.is_finite().then_some(delta))
+    } else { (None, None, None) };
+    let master = match &dark {
+        Some(path) => json!({"path":path, "sha256":crate::models::sha256_file(path)?}),
+        None => serde_json::Value::Null,
+    };
+    let selection = pipeline::selection_digest(&chosen);
+    let binding = json!([group_digest, selection, master, delta, q.skip_dark.unwrap_or(false)]);
+    let digest = format!("v2:{}", hex::encode(Sha256::digest(serde_json::to_vec(&binding)?)));
+    Ok(Calibration { chosen, group_digest, selection, digest, master, delta, sv, library, dark, issue })
+}
+
+impl Calibration {
+    fn verify(&self, q: &Request, prior: &living::Prior, files: &[PathBuf]) -> Result<bool> {
+        if q.digest.as_ref() == Some(&self.digest) { return Ok(false); }
+        // Beta 2 and earlier bound all candidates and the original dark. Only
+        // accept that digest on resume, and only if the retained lights still
+        // recommend that same master. The original marker and recipe must match too.
+        if q.resume == Some(true) && q.work.is_some() {
+            let mut legacy = prior.files.clone();
+            legacy.extend_from_slice(files);
+            legacy.extend(self.dark.iter().cloned());
+            if q.digest.as_ref() == Some(&pipeline::selection_digest(&legacy)) {
+                return Ok(true);
+            }
+        }
+        Err("The selection or calibration changed. Scan the folder again.".into())
+    }
+}
+
 pub fn execute() -> Result<()> {
     let q: Request = serde_json::from_reader(std::io::stdin())?;
     let subs = q.subs.canonicalize()?;
@@ -215,6 +327,19 @@ pub fn execute() -> Result<()> {
         if q.parent.is_some() {return Err("Only original light folders can add a night.".into())}
         return single::import(q,&subs)
     }
+    with_lights(q, subs, |work, resolved| {
+        pipeline::set_progress_observer(|unit, done, total| {
+            println!("@progress {unit} {done} {total}");
+        });
+        pipeline::run_pipeline_observed(work, resolved, "stack", "finish", false, false,
+            |stage| println!("@stage {stage}"))?;
+        recovery::verify_finish(work)?;
+        Ok(())
+    })
+}
+
+// Keep the project locked from initialization through the last processing stage.
+fn with_lights(q: Request, subs: PathBuf, process: impl FnOnce(&Path, &config::Settings) -> Result<()>) -> Result<()> {
     if q.agent {
         for root in std::iter::once(&subs).chain(q.library.iter()) {
             reject_links(root)?;
@@ -246,73 +371,15 @@ pub fn execute() -> Result<()> {
     let files = prior.additions(candidates)?;
     let camera = darks::detect_camera(&files[0], &presets)?.ok_or("Choose original Seestar S30, S30 Pro or S50 FITS exposures.")?;
     let meta = &presets[&camera];
-    let mut combined = prior.files.clone();
-    combined.extend(files.iter().cloned());
-    if q.parent.is_some() { living::order(&mut combined); }
-    let sv = darks::survey(&combined)?;
+    let calibration = calibration(&q, &subs, &prior, &files, meta)?;
+    let old_digest = if q.work.is_some() || q.scan_detail == ScanDetail::Review {
+        calibration.verify(&q, &prior, &files)?
+    } else { false };
+    let Calibration { chosen, group_digest, selection, digest, master, delta, sv, library, dark, issue } = calibration;
     let object = sv.object.as_deref().unwrap_or("Unknown target");
-    let filter = sv.filters.first().ok_or("Missing filter information in the exposures.")?;
-    if !meta.filters.contains_key(filter) {
-        return Err("Unrecognised filter. Use the CLI to configure colour calibration.".into());
-    }
-    let exposure = sv.exposure().filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or("Select exposures of one duration.")?;
-    let target = sv.object.as_deref().map(object_key);
-    for file in &combined {
-        let h = fits::read_header(file)?;
-        if h.get_str("OBJECT").map(str::trim).filter(|s| !s.is_empty()).map(object_key) != target
-            || h.get_str("FILTER").map(str::trim) != Some(filter.as_str())
-            || darks::exposure_of(&h) != Some(exposure) || h.get_f64("GAIN") != sv.gain()
-            || h.get_str("CREATOR").map(str::trim) != meta.match_text.as_deref()
-            || h.get_str("BAYERPAT").map(str::trim) != meta.bayer.as_deref()
-        {
-            return Err("Choose one target with matching filter, camera, Bayer pattern, exposure and gain.".into());
-        }
-    }
-    let mut candidates = library_candidates(&subs, &q);
-    if q.library.is_none() && q.skip_dark != Some(true) {
-        if let Some(dir) = prior.dark.as_deref().and_then(Path::parent) { candidates.push(dir.to_owned()); }
-    }
-    if q.library.is_none() && q.skip_dark != Some(true) {
-        for dir in files.iter().filter_map(|p| p.parent()).collect::<std::collections::BTreeSet<_>>() {
-            candidates.extend(library_candidates(dir, &q));
-        }
-    }
-    let mut issue = None;
-    let mut best = None;
-    let mut seen = std::collections::HashSet::new();
-    for candidate in candidates {
-        let Ok(dir) = candidate.canonicalize() else {
-            issue = Some("The selected library is unavailable. Reconnect the drive or choose another folder.".to_string());
-            continue;
-        };
-        if !seen.insert(dir.clone()) { continue; }
-        match darks::select_dark(&dir, meta, Some(exposure), sv.gain(), sv.temp_median, Some(&sv), |_| {}) {
-            Ok(path) => {
-                let delta = darks::read_dark(&path, &meta.darks_filename)?.temp.zip(sv.temp_median)
-                    .map(|(a,b)| (a-b).abs()).unwrap_or(f64::INFINITY);
-                if best.as_ref().is_none_or(|&(old, _, _)| delta < old) {
-                    best = Some((delta, dir, path));
-                }
-            }
-            Err(e) => issue = Some(e.to_string()),
-        }
-    }
-    let (library, dark) = if let Some((_, dir, path)) = best {
-        issue = None;
-        (Some(dir), Some(path))
-    } else { (None, None) };
-    let mut selected = combined;
-    selected.extend(dark.iter().cloned());
-    let digest = pipeline::selection_digest(&selected);
+    let filter = &sv.filters[0];
+    let exposure = sv.exposure().unwrap();
     if let Some(work) = q.work {
-        if q.digest.as_deref() != Some(&digest) {
-            return Err("The selection or calibration changed. Scan the folder again.".into());
-        }
-        let additions = catalog::selected(&files, &q.excluded)?;
-        let mut chosen = prior.files.clone();
-        chosen.extend(additions.iter().cloned());
-        if q.parent.is_some() { living::order(&mut chosen); }
         prior.protect(&work)?;
         let mode = q.mode.as_deref().unwrap_or("recommended");
         let cuts = match mode {
@@ -340,21 +407,27 @@ pub fn execute() -> Result<()> {
         };
         #[cfg(any(target_os = "macos", target_os = "linux", windows))]
         let _lock = lock_project(&work)?;
-        let mut identity = json!({"id":q.recovery_id,"digest":digest,"look":look,"separate":separate});
+        let mut identity = json!({"id":q.recovery_id,"digest":q.digest,"look":look,"separate":separate});
+        if !old_digest {
+            identity["master"] = master;
+            identity["skip_dark"] = json!(q.skip_dark.unwrap_or(false));
+        }
         let subset = if resume {
             work.join("Exposures").exists() || !q.excluded.is_empty()
         } else {
             q.parent.is_some() || !q.excluded.is_empty() || pipeline::select_subs(&subs, &meta.sub_glob)?.0 != chosen
         };
+        if !old_digest || q.mode.is_some() {
+            identity["selection"] = json!(selection);
+        }
         if q.mode.is_some() {
             identity["mode"] = json!(mode);
-            identity["selection"] = json!(pipeline::selection_digest(&chosen));
             identity["root"] = json!(subs);
             identity["subset"] = json!(subset);
         }
         // Keep legacy recovery markers byte-compatible. New imports remember
         // the exact paths even when the source directory grows later.
-        let legacy = resume && fs::read(work.join(".darkroom-import.json")).ok()
+        let legacy = old_digest && fs::read(work.join(".darkroom-import.json")).ok()
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .is_some_and(|saved| saved["import"]["files"].is_null());
         let mut roots = prior.roots;
@@ -366,7 +439,7 @@ pub fn execute() -> Result<()> {
             identity["excluded"] = json!(excluded);
             identity["roots"] = json!(roots);
             identity["ancestors"] = json!(prior.ancestors);
-            identity["added"] = json!(additions.len());
+            identity["added"] = json!(files.len() - q.excluded.len());
         }
         if resume && !subset && pipeline::select_subs(&subs, &meta.sub_glob)?.0 != chosen {
             return Err("The source folder changed. Start a new import.".into());
@@ -402,13 +475,18 @@ pub fn execute() -> Result<()> {
         if resume && subset && resolved.get_str("target", "subs").map(Path::new) != Some(inputs.as_path()) {
             return Err("The project exposure source changed. Start a new import.".into());
         }
-        pipeline::set_progress_observer(|unit, done, total| {
-            println!("@progress {unit} {done} {total}");
-        });
-        pipeline::run_pipeline_observed(&work, &resolved, "stack", "finish", false, false,
-            |stage| println!("@stage {stage}"))?;
+        process(&work, &resolved)?;
+        if q.recovery_id.is_some() {
+            checkpoint(&work, &identity, true)?;
+        }
     } else {
         let detail = q.scan_detail;
+        let dark_name = dark.as_deref().and_then(Path::file_name).map(|n| n.to_string_lossy());
+        if detail == ScanDetail::Calibration {
+            println!("@scan {}", json!({"groupDigest":group_digest,"digest":digest,
+                "library":library,"dark":dark_name,"darkDelta":delta,"issue":issue}));
+            return Ok(());
+        }
         let slots = if detail == ScanDetail::Summary { 0 } else { files.len() };
         let previews: Vec<_> = (0..slots).map(|_| std::sync::OnceLock::new()).collect();
         let report = inspect::inspect_binned(&subs, &files, dark.as_deref(), |i, data, w, h| {
@@ -419,9 +497,6 @@ pub fn execute() -> Result<()> {
         let previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
         if detail == ScanDetail::Review {
-            if q.digest.as_deref() != Some(&digest) {
-                return Err("The exposure group or calibration changed. Scan the folder again.".into());
-            }
             // Keep paths out of the review payload. Indices refer to this verified selection.
             let cards: Vec<_> = report.frames.iter().zip(previews).map(|(f,jpeg)| {
                 let note=if f.flags.is_empty() {"No warnings".to_owned()} else { f.flags.join(", ") };
@@ -433,8 +508,6 @@ pub fn execute() -> Result<()> {
             return Ok(());
         }
         let (look, reason) = recommend(object, filter);
-        let dark_delta = dark.as_deref().and_then(|p| darks::read_dark(p, &meta.darks_filename).ok())
-            .and_then(|d| d.temp.zip(sv.temp_median)).map(|(a,b)| (a-b).abs());
         println!("@scan {}", json!({
             "target": object, "camera": meta.name, "filter": filter, "exposure": exposure,
             "duplicates": total - files.len(), "group":group, "skipped":catalog.skipped,"stacks":catalog.stacks,
@@ -446,8 +519,7 @@ pub fn execute() -> Result<()> {
             "priorLook":prior.look, "priorSeparate":prior.separate,
             "count": files.len(), "flagged": report.flagged_count, "digest": digest,
             "look": look, "reason": reason, "starNet": !q.agent && star_ready(),
-            "darkDelta": dark_delta,
-            "dark": dark.and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())),
+            "groupDigest": group_digest, "darkDelta": delta, "dark": dark_name,
         }));
     }
     Ok(())
@@ -456,6 +528,161 @@ pub fn execute() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn mixed_lights() -> (PathBuf, Vec<PathBuf>, PathBuf, PathBuf) {
+        let root = std::env::temp_dir().join(format!("darkroom-rematch-{}", rand::random::<u64>())).join("lights");
+        let library = root.join("darklibrary");
+        fs::create_dir_all(&library).unwrap();
+        let root = root.canonicalize().unwrap();
+        let library = library.canonicalize().unwrap();
+        let write = |path: PathBuf, temp: i32| {
+            let mut header = String::new();
+            for line in ["SIMPLE  = T", "BITPIX  = 16", "NAXIS   = 2", "NAXIS1  = 8",
+                "NAXIS2  = 8", "CREATOR = 'ZWO Seestar S50'", "BAYERPAT= 'GRBG'",
+                "OBJECT  = 'M31'", "FILTER  = 'IRCUT'", "EXPTIME = 10", "GAIN    = 80",
+                &format!("CCD-TEMP= {temp}"), &format!("FRAME   = '{}'",path.file_name().unwrap().to_string_lossy()), "END"] {
+                header.push_str(&format!("{line:<80}"));
+            }
+            let mut bytes = format!("{header:<2880}").into_bytes();
+            bytes.resize(5760, 0);
+            fs::write(&path, bytes).unwrap();
+            path
+        };
+        let cold = write(library.join("MasterDark_cold.fit"), 5);
+        let warm = write(library.join("MasterDark_warm.fit"), 25);
+        let files: Vec<_> = [5, 5, 25, 25, 25].into_iter().enumerate()
+            .map(|(i, temp)| write(root.join(format!("Light_{i}.fit")), temp)).collect();
+        (root, files, cold, warm)
+    }
+
+    #[test]
+    fn reviewed_dark_tracks_retained_lights() {
+        let (root, files, cold, warm) = mixed_lights();
+        let meta = config::load_camera("seestar-s50", None).unwrap().1;
+        let mut q: Request = serde_json::from_value(json!({"subs":root})).unwrap();
+        let prior = living::Prior::default();
+        let full = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        q.excluded = vec![2, 3, 4];
+        let kept = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        assert_eq!(full.dark.as_ref(), Some(&warm));
+        assert_eq!(kept.dark.as_ref(), Some(&cold));
+        assert_eq!(kept.delta, Some(0.));
+        assert_eq!(kept.chosen, files[..2]);
+        assert_eq!(kept.group_digest, full.group_digest);
+        q.digest = Some(full.digest.clone());
+        assert!(kept.verify(&q, &prior, &files).is_err());
+        q.digest = Some(kept.digest.clone());
+        assert!(!kept.verify(&q, &prior, &files).unwrap());
+        q.group_digest = Some(full.group_digest.clone());
+        q.scan_detail = ScanDetail::Calibration;
+        let mut reordered = files.clone();
+        reordered.swap(0, 2);
+        assert!(calibration(&q, &root, &prior, &reordered, &meta).is_err());
+        q.excluded.push(0);
+        let same_dark = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        assert_eq!(same_dark.dark, kept.dark);
+        assert!(same_dark.verify(&q, &prior, &files).is_err());
+
+        // New indices exclude only additions. Two old cold exposures outweigh
+        // the single retained warm one even when the earlier master was warm.
+        let earlier = living::Prior { files: files[..2].to_vec(), dark: Some(warm.clone()),
+                                     ..Default::default() };
+        let add = serde_json::from_value(json!({"subs":root,"parent":"previous","excluded":[0,2]})).unwrap();
+        let next = calibration(&add, &root, &earlier, &files[2..], &meta).unwrap();
+        assert_eq!(next.dark, kept.dark);
+        assert_eq!(next.chosen, [files[0].clone(), files[1].clone(), files[3].clone()]);
+
+        // The old digest may only resume a recipe that still matches.
+        let mut old = files.clone();
+        old.push(warm.clone());
+        q.digest = Some(pipeline::selection_digest(&old));
+        q.excluded.clear();
+        q.work = Some(root.join("project"));
+        assert!(full.verify(&q, &prior, &files).is_err());
+        q.resume = Some(true);
+        assert!(full.verify(&q, &prior, &files).unwrap());
+        q.excluded = vec![2, 3, 4];
+        assert!(kept.verify(&q, &prior, &files).is_err());
+
+        // A replacement at the same path must be reviewed even if its header
+        // remains unchanged. A missing master must not silently fall back.
+        q.digest = Some(kept.digest.clone());
+        let mut bytes = fs::read(&cold).unwrap();
+        bytes[2880] = 1;
+        fs::write(&cold, bytes).unwrap();
+        let changed = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        assert_eq!(changed.dark, kept.dark);
+        assert_ne!(changed.master["sha256"], kept.master["sha256"]);
+        assert!(changed.verify(&q, &prior, &files).is_err());
+        fs::remove_file(&cold).unwrap();
+        let fallback = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        assert_eq!(fallback.delta, Some(20.));
+        assert!(fallback.verify(&q, &prior, &files).is_err());
+        q.skip_dark = Some(true);
+        let skipped = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        assert!(skipped.dark.is_none() && skipped.delta.is_none() && skipped.issue.is_none());
+        fs::remove_file(&warm).unwrap();
+        q.skip_dark = None;
+        let missing = calibration(&q, &root, &prior, &files, &meta).unwrap();
+        assert!(missing.dark.is_none() && missing.issue.is_some());
+        assert_ne!(missing.digest, skipped.digest);
+        fs::remove_dir_all(root.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn checkpoint_and_recipe_keep_the_reviewed_dark() {
+        let (subs, files, cold, warm) = mixed_lights();
+        let work = subs.parent().unwrap().join("project");
+        let marker = work.join(".darkroom-import.json");
+        let meta = config::load_camera("seestar-s50", None).unwrap().1;
+        let mut job = json!({"subs":subs, "work":work, "recovery_id":"test", "mode":"recommended",
+                             "look":"galaxy", "excluded":[2,3,4]});
+        let review = calibration(&serde_json::from_value(job.clone()).unwrap(), &subs,
+                                 &living::Prior::default(), &files, &meta).unwrap();
+        job["digest"] = json!(review.digest);
+        let prepare = |job: &serde_json::Value| {
+            with_lights(serde_json::from_value(job.clone()).unwrap(), subs.clone(), |_, resolved| {
+                assert_eq!(resolved.get_str("target", "dark").map(Path::new), Some(cold.as_path()));
+                Ok(())
+            })
+        };
+        prepare(&job).unwrap();
+        let mut saved: serde_json::Value = serde_json::from_slice(&fs::read(&marker).unwrap()).unwrap();
+        assert_eq!(saved["import"]["files"], json!(files[..2]));
+        assert_eq!(saved["import"]["excluded"], json!(files[2..]));
+        assert_eq!(saved["import"]["master"], review.master);
+        assert_eq!(saved["import"]["digest"], review.digest);
+        job["resume"] = json!(true);
+        prepare(&job).unwrap();
+        let mut truncated = saved.clone();
+        for key in ["files", "excluded", "roots", "ancestors", "added"] {
+            truncated["import"].as_object_mut().unwrap().remove(key);
+        }
+        fs::write(&marker, truncated.to_string()).unwrap();
+        assert!(prepare(&job).is_err());
+        fs::write(&marker, saved.to_string()).unwrap();
+        job["excluded"] = json!([1,3,4]);
+        assert!(prepare(&job).is_err());
+        job["excluded"] = json!([2,3,4]);
+        saved["import"]["master"]["sha256"] = json!("stale");
+        fs::write(&marker, saved.to_string()).unwrap();
+        assert!(prepare(&job).is_err());
+
+        // Simulate a Beta 2 checkpoint from when the cold master was the
+        // only one available. Its recipe and selected files remain verifiable.
+        fs::remove_file(&warm).unwrap();
+        let mut old = files;
+        old.push(cold.clone());
+        job["digest"] = json!(pipeline::selection_digest(&old));
+        let record = saved["import"].as_object_mut().unwrap();
+        record.remove("master");
+        record.remove("skip_dark");
+        record.insert("digest".into(), job["digest"].clone());
+        fs::write(&marker, saved.to_string()).unwrap();
+        prepare(&job).unwrap();
+        assert_eq!(fs::read_to_string(&marker).unwrap(), saved.to_string());
+        fs::remove_dir_all(subs.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn reduced_review_payloads_keep_source_indices() {
         let request = |extra: serde_json::Value| {

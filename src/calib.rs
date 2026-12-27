@@ -16,6 +16,8 @@ use crate::image_io::median_f32;
 use crate::paths::{logs_dir, resolve_path};
 
 pub const MASTERS_DIR: &str = "masters";
+// Version 2 interprets D exponents and rejects invalid FITS scaling cards.
+const MASTER_FITS_DECODER: u32 = 2;
 
 #[derive(Debug, Clone, Default)]
 pub struct Calibration {
@@ -429,6 +431,7 @@ fn master_params_json(
 ) -> Result<serde_json::Value> {
     let digest = frame_digest(folder, files)?;
     let mut map = serde_json::Map::new();
+    map.insert("fits_decoder".into(), MASTER_FITS_DECODER.into());
     map.insert("frames".into(), serde_json::Value::String(folder.display().to_string()));
     map.insert("count".into(), serde_json::Value::Number((files.len() as u64).into()));
     map.insert("digest".into(), serde_json::Value::String(digest));
@@ -448,7 +451,9 @@ pub(crate) fn master_record_path(work: &Path, kind: &str) -> PathBuf {
     work.join("logs").join(format!("{name}.params.json"))
 }
 
-pub(crate) fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
+// A matching output hash proves ownership even when an older decoder built
+// this master. Preserve that distinction so tracked files can be rebuilt.
+fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::Value> {
     let p = master_record_path(work, kind);
     let text = fs::read_to_string(p).ok()?;
     let v: serde_json::Value = serde_json::from_str(&text).ok()?;
@@ -463,6 +468,18 @@ pub(crate) fn read_master_record(work: &Path, kind: &str) -> Option<serde_json::
         params["bias"] = serde_json::Value::Null;
     }
     Some(params)
+}
+
+pub(crate) fn offline_master_record(work: &Path, kind: &str, src: &Path) -> Result<Option<serde_json::Value>> {
+    let record = read_master_record(work, kind)
+        .filter(|p| p["frames"].as_str() == Some(src.to_string_lossy().as_ref()));
+    if record.as_ref().is_some_and(|p| p["fits_decoder"] != MASTER_FITS_DECODER) {
+        return Err(StageError::new(format!(
+            "Cannot verify the FITS scaling of the saved {kind} master. Reconnect {} to rebuild it.",
+            src.display()
+        )));
+    }
+    Ok(record)
 }
 
 fn write_master_record(work: &Path, kind: &str, params: &serde_json::Value) -> Result<()> {
@@ -548,9 +565,8 @@ pub(crate) fn prepare_for_stack(
         if !src.try_exists()? {
             if let Some(w) = work {
                 let out = master_path(w, kind);
-                if let Some(old) = read_master_record(w, kind).filter(|p| {
-                    p["frames"].as_str() == Some(src.to_string_lossy().as_ref())
-                        && p["count"].as_u64().is_some_and(|n| n > 0)
+                if let Some(old) = offline_master_record(w, kind, src)?.filter(|p| {
+                    p["count"].as_u64().is_some_and(|n| n > 0)
                         && p["digest"].as_str().is_some_and(|d| {
                             d.len() == 40 && d.bytes().all(|b| b.is_ascii_hexdigit())
                         })
@@ -1320,6 +1336,57 @@ mod master_tests {
 
     fn build(work: &Path, flats: &Path, bias: Option<&Path>) -> Result<Calibration> {
         prepare(Some(work), None, None, bias, Some(flats), false, false, |_| {})
+    }
+
+    #[test]
+    fn legacy_master_needs_online_rebuild_with_current_fits_scaling() {
+        with_flats(|work, flats, _| {
+            let raw = flats.join("one.fit");
+            let mut bytes = fs::read(&raw).unwrap();
+            let card = bytes[..crate::fits::BLOCK].chunks_exact_mut(80)
+                .find(|c| c.starts_with(b"BSCALE  ")).unwrap();
+            card[10..30].copy_from_slice(format!("{:>20}", "1.0D-1").as_bytes());
+            fs::write(&raw, bytes).unwrap();
+
+            // The old decoder silently used scale 1. The input and output
+            // hashes are both authentic, but the old pixels are wrong.
+            let master = master_path(work, "flats");
+            frame(&master, 0.25);
+            let mut old = master_params_json("flats", &resolve_path(flats), &[resolve_path(&raw)], None).unwrap();
+            old.as_object_mut().unwrap().remove("fits_decoder");
+            write_master_record(work, "flats", &old).unwrap();
+            let settings = crate::config::resolve(work, None, &Default::default(), false).unwrap();
+            let request = serde_json::json!({"flats":old["frames"]});
+            let saved = serde_json::json!({"flats":{"frames":old["digest"]}});
+            let verify = || crate::stack_sources::verify(work, &settings, &request, &saved);
+            let offline = flats.with_file_name("offline");
+            fs::rename(flats, &offline).unwrap();
+            assert!(build(work, flats, None).unwrap_err().to_string().contains("Reconnect"));
+            assert!(verify().is_err());
+            assert_eq!(read_fits(&master).unwrap().data[0], 0.25);
+            fs::rename(&offline, flats).unwrap();
+            assert!(build(work, flats, None).unwrap().rebuilt);
+            assert_eq!(read_fits(&master).unwrap().data[0], 0.025);
+            assert!(!build(work, flats, None).unwrap().rebuilt);
+            fs::rename(flats, &offline).unwrap();
+            assert!(!build(work, flats, None).unwrap().rebuilt);
+            verify().unwrap();
+        });
+    }
+
+    #[test]
+    fn master_migration_never_overwrites_untracked_or_modified_files() {
+        with_flats(|work, flats, _| {
+            let master = master_path(work, "flats");
+            frame(&master, 0.5);
+            let before = fs::read(&master).unwrap();
+            assert!(build(work, flats, None).is_err());
+            assert_eq!(fs::read(&master).unwrap(), before);
+            write_master_record(work, "flats", &serde_json::json!({"frames":flats})).unwrap();
+            frame(&master, 0.75);
+            assert!(build(work, flats, None).is_err());
+            assert_eq!(read_fits(&master).unwrap().data[0], 0.75);
+        });
     }
 
     #[test]
