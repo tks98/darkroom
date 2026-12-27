@@ -367,6 +367,10 @@ struct ExportDestination {
             }
         } catch {
             let e = error as NSError
+            if e.domain == NSPOSIXErrorDomain && [ENOTSUP, EOPNOTSUPP].contains(Int32(e.code)) {
+                throw NSError(domain:"Darkroom",code:4,userInfo:[NSLocalizedDescriptionKey:
+                    "This drive doesn’t support saving the photo safely. Export to a folder on your Mac, then copy the photo to the drive in Finder."])
+            }
             if e.domain == NSCocoaErrorDomain && e.code == NSFileWriteOutOfSpaceError ||
                 e.domain == NSPOSIXErrorDomain && e.code == ENOSPC {
                 throw NSError(domain:"Darkroom",code:3,userInfo:[NSLocalizedDescriptionKey:

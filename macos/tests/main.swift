@@ -145,6 +145,15 @@ do {
     }
     preconditionFailure("Disk-full export succeeded")
 } catch { precondition(error.localizedDescription.contains("Free up space")) }
+// Some external volumes reject exclusive renames. Keep the no-overwrite
+// guarantee and explain how to finish the export on a local volume.
+do {
+    try ExportDestination.publish(to:retryURL) { file in
+        try direct.write(to:file)
+        throw NSError(domain:NSPOSIXErrorDomain,code:Int(ENOTSUP))
+    }
+    preconditionFailure("Unsupported export succeeded")
+} catch { precondition(error.localizedDescription.contains("Finder")) }
 let leftovers = try FileManager.default.contentsOfDirectory(atPath:exportDir.path)
 precondition(leftovers.isEmpty)
 do {
