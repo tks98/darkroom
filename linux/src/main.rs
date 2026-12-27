@@ -23,6 +23,13 @@ enum Event {
     Progress(u64, u64),
 }
 
+struct LibraryRow {
+    modified: std::time::SystemTime,
+    project: library::Entry,
+    status: &'static str,
+    action: &'static str,
+}
+
 enum Step {
     Check,
     Setup(Vec<String>, String),
@@ -31,7 +38,7 @@ enum Step {
     Review(PathBuf, Value, bool),
     Photo(PathBuf, gtk::gdk::Texture, bool, Option<PathBuf>),
     Frames(Vec<Value>),
-    Library(Vec<(std::time::SystemTime, library::Entry)>),
+    Library(Vec<LibraryRow>),
     InvalidPhoto(String),
     Saved(PathBuf),
 }
@@ -219,7 +226,12 @@ fn process(entry: library::Entry, resume: bool, tx: &Sender<Event>) -> Result<St
     } else {
         entry.request.clone()
     };
-    helper(&["--session"], Some(request), tx)?;
+    if let Err(error) = helper(&["--session"], Some(request), tx) {
+        if !resume {
+            entry.forget_unstarted();
+        }
+        return Err(error);
+    }
     let finished = photo(entry.work.clone(), tx)?;
     entry.save(true)?;
     Ok(finished)
@@ -358,6 +370,23 @@ struct Window {
 }
 
 impl Window {
+    // Give keyboard and screen-reader users a stable result after a background
+    // action. Never move focus or read the timer on each progress tick.
+    fn result_message(&self, text: &str) {
+        self.status.set_label(text);
+        self.status.set_selectable(true);
+        self.status.grab_focus();
+    }
+
+    fn job_error(&self, text: &str) {
+        self.status.set_label(text);
+        gtk::AlertDialog::builder()
+            .message(text)
+            .modal(true)
+            .build()
+            .show(Some(&self.shell));
+    }
+
     fn run(
         self: &Rc<Self>,
         message: &str,
@@ -366,6 +395,7 @@ impl Window {
         if self.busy.is_spinning() {
             return;
         }
+        self.status.set_selectable(false);
         let resuming = message == "Resuming photograph";
         let processing = resuming || message == "Processing";
         let old_title = self.empty.title();
@@ -456,14 +486,14 @@ impl Window {
                 ui.empty.set_description(old_description.as_deref());
             }
             match result {
-                Ok(Err(_)) if !ui.cancel.is_sensitive() => ui.status.set_label(if processing {
+                Ok(Err(_)) if !ui.cancel.is_sensitive() => ui.result_message(if processing {
                     "Cancelled. Open Project library to resume. Your originals are unchanged."
                 } else {
                     "Inspection cancelled. Your originals are unchanged."
                 }),
                 Ok(Ok(step)) => ui.display(step),
-                Ok(Err(e)) => ui.status.set_label(&e),
-                Err(_) => ui.status.set_label("The job stopped unexpectedly."),
+                Ok(Err(e)) => ui.job_error(&e),
+                Err(_) => ui.job_error("The job stopped unexpectedly."),
             }
         });
     }
@@ -485,7 +515,7 @@ impl Window {
             return;
         }
         if let Step::Saved(file) = step {
-            self.status.set_label(&format!("Saved {}", file.display()));
+            self.result_message(&format!("Saved {}", file.display()));
             return;
         }
         self.status.set_label("");
@@ -645,6 +675,9 @@ impl Window {
             self.recipe.set_visible(choices.n_items() > 0);
         }
         self.mode.replace(step);
+        if finished {
+            self.jpeg.grab_focus();
+        }
     }
 
     fn choose(self: &Rc<Self>, project: bool) {
@@ -794,7 +827,7 @@ impl Window {
         dialog.present();
     }
 
-    fn library(self: &Rc<Self>, entries: Vec<(std::time::SystemTime, library::Entry)>) {
+    fn library(self: &Rc<Self>, entries: Vec<LibraryRow>) {
         let dialog = gtk::Window::builder()
             .transient_for(&self.shell)
             .modal(true)
@@ -810,7 +843,13 @@ impl Window {
         if entries.is_empty() {
             list.append(&adw::StatusPage::builder().title("No projects yet").description("Start a photograph to save it here. Use Open project for older photographs.").icon_name("folder-pictures-symbolic").build());
         }
-        for (modified, entry) in entries {
+        for LibraryRow {
+            modified,
+            project: entry,
+            status,
+            action,
+        } in entries
+        {
             let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
             let text = gtk::Box::new(gtk::Orientation::Vertical, 4);
             text.set_hexpand(true);
@@ -826,20 +865,26 @@ impl Window {
                 .duration_since(std::time::UNIX_EPOCH)
                 .ok()
                 .and_then(|d| glib::DateTime::from_unix_local(d.as_secs() as i64).ok())
-                .and_then(|dt| dt.format("%x  %H:%M").ok())
+                .and_then(|dt| dt.format("%x  %H:%M:%S").ok())
                 .map(|v| v.to_string())
                 .unwrap_or_else(|| entry.work.display().to_string());
-            let subtitle = gtk::Label::builder().label(name).xalign(0.).build();
+            let subtitle = gtk::Label::builder().label(&name).xalign(0.).build();
             subtitle.add_css_class("dim-label");
             text.append(&subtitle);
             row.set_tooltip_text(Some(&entry.work.display().to_string()));
             row.append(&text);
-            row.append(&gtk::Label::new(Some(if entry.complete {
-                "Saved"
-            } else {
-                "Interrupted"
-            })));
-            let button = gtk::Button::with_label(if entry.complete { "Open" } else { "Resume" });
+            let state = gtk::Label::new(Some(status));
+            row.append(&state);
+            let caption = gtk::Label::new(Some(action));
+            let button = gtk::Button::builder().child(&caption).build();
+            // GTK's stock button label takes precedence over the accessible
+            // name. Include the project and date in the labelling relation.
+            button.update_relation(&[gtk::accessible::Relation::LabelledBy(&[
+                caption.upcast_ref(),
+                title.upcast_ref(),
+                state.upcast_ref(),
+                subtitle.upcast_ref(),
+            ])]);
             button.set_valign(gtk::Align::Center);
             let ui = self.clone();
             let win = dialog.downgrade();
@@ -975,6 +1020,9 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let primary = gtk::Button::with_label("Check setup");
     primary.add_css_class("suggested-action");
     let jpeg = gtk::Button::with_label("Export JPEG");
+    jpeg.update_property(&[gtk::accessible::Property::Description(
+        "Finished photograph. Your project is saved.",
+    )]);
     jpeg.add_css_class("suggested-action");
     let tiff = gtk::Button::with_label("Export 16-bit TIFF");
     jpeg.set_visible(false);
@@ -1047,7 +1095,22 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         (&new, |ui| ui.run("Checking setup", setup)),
         (&library, |ui| {
             ui.run("Loading projects", |_| {
-                library::list(&library::root()).map(Step::Library)
+                let entries = library::list(&library::root())?;
+                // Check checkpoint availability on the worker, never on the GTK thread.
+                Ok(Step::Library(
+                    entries
+                        .into_iter()
+                        .map(|(modified, project)| {
+                            let (status, action) = project.library_action();
+                            LibraryRow {
+                                modified,
+                                project,
+                                status,
+                                action,
+                            }
+                        })
+                        .collect(),
+                ))
             })
         }),
         (&open, |ui| ui.choose(true)),

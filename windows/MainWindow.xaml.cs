@@ -563,11 +563,18 @@ public sealed partial class MainWindow : Window
                 var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, MaxWidth = 275 };
                 info.Children.Add(new TextBlock { Text = item.Title, FontSize = 17, TextTrimming = TextTrimming.CharacterEllipsis });
                 info.Children.Add(new TextBlock { Text = status });
-                info.Children.Add(new TextBlock { Text = Path.GetFileName(item.Work), FontSize = 12,
+                var folder = Path.GetFileName(item.Work);
+                info.Children.Add(new TextBlock { Text = folder, FontSize = 12,
                     TextTrimming = TextTrimming.CharacterEllipsis });
                 row.Children.Add(info);
+                // Include the same session identity for screen readers. Use the
+                // local timestamp from Project.New rather than reading the drive.
+                var session = folder.StartsWith("Session-", StringComparison.Ordinal) && folder.Length >= 23 &&
+                    DateTime.TryParseExact(folder.AsSpan(8, 15), "yyyyMMdd-HHmmss",
+                        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None,
+                        out var created) ? created.ToString("G") : folder;
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(row,
-                    item.Title + ", " + status);
+                    $"{item.Title}, {status}, {session}");
                 list.Items.Add(row);
             }
             list.ItemClick += (_, args) => { chosen = (Project)((StackPanel)args.ClickedItem).Tag; dialog.Hide(); };

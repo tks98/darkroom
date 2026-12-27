@@ -115,14 +115,37 @@ impl Entry {
         Some((m.modified().ok()?, entry))
     }
 
+    fn has_checkpoint(&self) -> bool {
+        !self.work.is_symlink() && self.work.join(".darkroom-import.json").is_file()
+    }
+
+    pub fn library_action(&self) -> (&'static str, &'static str) {
+        if self.complete {
+            ("Saved", "Open")
+        } else if self.has_checkpoint() {
+            ("Interrupted", "Resume")
+        } else {
+            ("Unavailable", "Check")
+        }
+    }
+
+    // Only a newly issued request can be withdrawn here. A missing drive must
+    // never cause us to retire a previously saved project.
+    pub fn forget_unstarted(&self) {
+        if !self.complete
+            && matches!(self.work.try_exists(), Ok(false))
+            && Self::read(self.file.clone())
+                .is_some_and(|(_, saved)| !saved.complete && saved.request == self.request)
+        {
+            let _ = fs::remove_file(&self.file);
+        }
+    }
+
     pub fn resume_request(&self) -> Result<Value> {
         if self.complete {
             return Err("This project is already complete.".into());
         }
-        if !self.work.is_dir()
-            || self.work.is_symlink()
-            || !self.work.join(".darkroom-import.json").is_file()
-        {
+        if !self.has_checkpoint() {
             return Err("Reconnect the project drive. If processing stopped before setup finished, start a new photograph.".into());
         }
         let source = Path::new(self.request["subs"].as_str().ok_or("Missing source")?);
@@ -163,6 +186,32 @@ pub fn list(dir: &Path) -> Result<Vec<(SystemTime, Entry)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failed_start_does_not_leave_a_resume_action() {
+        let dir = std::env::temp_dir().join(glib::uuid_string_random().as_str());
+        let index = dir.join("library");
+        let entry = Entry::new(
+            dir.join("Light"),
+            &json!({"count":3,"digest":"fixed"}),
+            false,
+            &dir,
+            &index,
+        )
+        .unwrap();
+        assert_eq!(entry.library_action(), ("Unavailable", "Check"));
+        entry.forget_unstarted();
+        assert!(list(&index).unwrap().is_empty());
+        entry.save(false).unwrap();
+        fs::create_dir_all(&entry.work).unwrap();
+        fs::write(entry.work.join(".darkroom-import.json"), "{}").unwrap();
+        entry.forget_unstarted();
+        assert_eq!(
+            list(&index).unwrap()[0].1.library_action(),
+            ("Interrupted", "Resume")
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn beta_one_records_keep_their_recipe_across_an_offline_upgrade() {

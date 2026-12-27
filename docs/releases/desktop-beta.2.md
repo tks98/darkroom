@@ -1,8 +1,8 @@
 # Darkroom Desktop Beta 2
 
-Beta 2 focuses on keeping projects recoverable and reducing differences between CPU and GPU stacking. The installers are candidates for review. [Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) remains the public download.
+Beta 2 focuses on keeping projects recoverable and reducing differences between CPU and GPU stacking. Features are frozen. Only fixes and validation remain before release. [Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) remains the public download.
 
-The Windows and Linux candidates include the [shared desktop editor](../desktop-editor.md). See the [installed checks and outstanding release work](beta2-desktop-checks.md#shared-editor-candidates) before promoting these builds.
+The Windows and Linux candidates include the [shared desktop editor](../desktop-editor.md). See the [installed checks and outstanding release work](beta2-desktop-checks.md#frozen-installer-upgrades) before promoting these builds.
 
 ## Before upgrading
 
@@ -13,8 +13,8 @@ A finished photo can open and export without rebuilding its stack. To resume an 
 | Platform | Candidate | Requirements |
 | --- | --- | --- |
 | [Mac](../../macos/README.md) | Build 25, DMG | Apple silicon, macOS 14 or newer. Ad hoc signed and unnotarized. |
-| [Windows](../../windows/README.md) | Build 19, MSI 0.1.19 | Windows 11 x64 with the Visual C++ x64 runtime. Unsigned per-user installer. |
-| [Linux](../../linux/README.md) | Build 18, DEB 0.1.0~beta2+18 | Ubuntu 24.04 amd64. Vulkan stacking where supported and CPU inference. |
+| [Windows](../../windows/README.md) | Build 20, MSI 0.1.20 | Windows 11 x64 with the Visual C++ x64 runtime. Unsigned per-user installer. |
+| [Linux](../../linux/README.md) | Build 19, DEB 0.1.0~beta2+19 | Ubuntu 24.04 amd64. Vulkan stacking where supported and CPU inference. |
 
 See [installation](../install.md) for platform requirements and security prompts. The installers include third-party notices. Processing models and colour data download separately. GraXpert remains the default. StarNet and the experimental CUDA backend are separate.
 

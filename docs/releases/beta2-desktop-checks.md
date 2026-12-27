@@ -208,6 +208,39 @@ Using the same copied project, set the editor recipe to `{"sat":1.75,"levelBlack
 
 These observations cover one project and one edit. They do not establish platform-wide numerical tolerances. Byte-for-byte recovery on the same backend remains a separate check.
 
+## Frozen installer upgrades
+
+These tests cover the installed apps on offline x64 VMs using CPU processing, preloaded processing models and a local Gaia cache. The input was nine real 30-second M42 exposures cropped to 1,024 × 1,280 pixels. Each test starts with the published Beta 1 installer, a finished project and a second project cancelled after stacking. The library and projects stay in place during the upgrade. These checks do not measure network setup or GPU performance.
+
+| Candidate file | SHA-256 |
+| --- | --- |
+| `Darkroom-0.1.20-win-x64.msi` | `29f4ee4e6a97e37d071818ee7f6b6f2375c9de1d151c8c6988397ebf09f9366d` |
+| `darkroom-preview_0.1.0~beta2+19_amd64.deb` | `597d7daac1671a835ddf87c2d7cec14822363a59ef2a90558dbd2598ddcbb150` |
+
+### Ubuntu 24.04, Build 15 to Build 19
+
+The DEB upgrade preserved nine hashes across the library, import records, stacks and completed outputs. An earlier failed import had left a third library entry without a checkpoint. The candidate shows **Unavailable** for that entry and keeps it for reconnection. New failed requests that never created a project folder no longer leave a Resume button.
+
+With the source folder disconnected, the saved image opened and exported in both formats. The interrupted project gave a reconnect prompt. With Orca enabled on Wayland, we checked the AT-SPI names and Orca speech log for keyboard navigation, including project identity, state and timestamp, the recovery dialog, Cancel, completion and the saved export path. The original buttons announced only the action.
+
+After reconnecting the exposures, Resume rebuilt the stack with algorithm 7. The saved Beta 1 project retained algorithm 5. Colour calibration matched 114 Gaia stars. The two JPEGs were identical, as were the two 16-bit TIFFs. The offline and resumed exports matched their project originals byte for byte. Removing the package preserved all 15 project, library and export hashes plus all nine exposure hashes. The library directory and record permissions were 0700 and 0600 respectively.
+
+We also tabbed through the editor, checking Orca prompts for the original toggle, editing mode, looks, selective edits and the version name field. Orca read progress percentages during denoising. It announced the finished photograph description when opening the saved project. The progress log ended at 100% on the resumed run.
+
+### Windows 11 x64, Build 9 to Build 20
+
+Used a standard account on the clean evaluation VM. Verified the Microsoft runtime signature and package hashes. Only the runtime needed administrator credentials. The published Build 9 MSI completed one photograph and we cancelled a second during denoising.
+
+The first run on Build 19 exposed a library accessibility issue. UI Automation named rows by target and status alone. Two saved projects of the same target would have identical names. Build 20 includes the local session date and time, falling back to the folder name for older projects.
+
+Opening the saved project on Build 19 rewrote its library entry with four optional fields set to null. Removing just these fields from a test copy reproduced the original SHA-256. We restored the test record from that verified copy and checked all eight hashes before repeating the upgrade from Build 9.
+
+The Build 20 MSI returned zero and preserved all eight hashes. The disconnected source triggered a reconnect message on Resume. The finished project still opened and exported JPEG and TIFF. Reopening it produced the same library record hash as on Build 19, with the seven remaining hashes unchanged.
+
+After reconnecting, the interrupted project rebuilt its algorithm 5 stack with algorithm 7 and finished in 55 seconds. Both library entries were complete. All four exports matched their project files byte for byte, and both runs produced identical JPEG and TIFF hashes. The MSI uninstalled successfully. We rechecked ten library and project hashes, all four exported files and the nine originals after removal.
+
+With Narrator running, we used the keyboard to select projects, trigger recovery, reach Cancel, export both formats and enter the editor. UI Automation exposed distinct timestamps even after both M42 rows had the same status. We inspected the editor names for comparison, canvas tool, mask view, looks, version name and exports. The headless console provided focus and UI Automation evidence only. We could not verify Narrator audio.
+
 ### Before publishing
 
-Repeat the published Beta 1 upgrade path with these exact installers. Exercise additional nights, disconnected media, accessibility and full processing on each installed build. The tests above cover a clean Windows installation followed by candidate upgrades and a fresh Ubuntu installation followed by a rebuild. They do not replace a new full release qualification.
+These are upgrade and keyboard smoke tests on one real field. They cover the main processing and recovery path. Additional-night handling, hands-on screen-reader review of advanced controls and final accelerated runs on hardware remain separate release checks. The comparisons above are within each platform. They do not establish byte equality across operating systems.
