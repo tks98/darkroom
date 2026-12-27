@@ -31,12 +31,16 @@ impl Entry {
         let id = glib::uuid_string_random().to_string();
         let work = pictures.join("Darkroom").join(format!("Session-{id}"));
         let request = json!({"recovery_id":id,"subs":source,"digest":scan["digest"],"group":scan["group"],
-            "skip_dark":skip_dark,"look":scan["look"],"mode":"recommended","separate":false,"work":work});
-        let label = format!(
-            "{} · {} frames",
-            scan["target"].as_str().unwrap_or("Photograph"),
-            scan["count"]
-        );
+            "parent":scan["parent"],"skip_dark":skip_dark,"look":scan["look"],"image_mode":scan["imageMode"],"mode":scan["mode"].as_str().unwrap_or("recommended"),"separate":false,"work":work});
+        let label = if scan["imageFormat"].is_string() {
+            scan["target"].as_str().unwrap_or("Photograph").to_owned()
+        } else {
+            format!(
+                "{} · {} frames",
+                scan["target"].as_str().unwrap_or("Photograph"),
+                scan["count"]
+            )
+        };
         let file = index.join(format!("{id}.json"));
         let entry = Self {
             file,
@@ -116,7 +120,12 @@ impl Entry {
         {
             return Err("Reconnect the project drive. If processing stopped before setup finished, start a new photograph.".into());
         }
-        if !Path::new(self.request["subs"].as_str().ok_or("Missing source")?).is_dir() {
+        let source = Path::new(self.request["subs"].as_str().ok_or("Missing source")?);
+        if self.request["image_mode"].is_string() {
+            if !source.is_file() {
+                return Err("Reconnect the original image and try Resume again.".into());
+            }
+        } else if !source.is_dir() {
             return Err("Reconnect the original exposure drive and try Resume again.".into());
         }
         let mut r = self.request.clone();
@@ -188,13 +197,38 @@ mod tests {
     }
 
     #[test]
+    fn single_image_recovery_requires_the_original_file() {
+        let dir = std::env::temp_dir().join(glib::uuid_string_random().as_str());
+        let index = dir.join("library");
+        let source = dir.join("Summer sky.png");
+        let entry = Entry::new(
+            source.clone(),
+            &json!({"imageFormat":"PNG","imageMode":"display","target":"Summer sky","digest":"fixed","look":"galaxy"}),
+            false, &dir, &index,
+        ).unwrap();
+        fs::create_dir_all(&entry.work).unwrap();
+        fs::write(entry.work.join(".darkroom-import.json"), "{}").unwrap();
+        let (_, restored) = list(&index).unwrap().remove(0);
+        assert!(restored
+            .resume_request()
+            .unwrap_err()
+            .contains("original image"));
+        fs::write(&source, "placeholder").unwrap();
+        let request = restored.resume_request().unwrap();
+        assert_eq!(request["image_mode"], "display");
+        assert_eq!(request["subs"], json!(source));
+        assert_eq!(request["resume"], true);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn recovery_survives_restart_and_disconnection() {
         let dir = std::env::temp_dir().join(glib::uuid_string_random().as_str());
         let index = dir.join("library");
         let source = dir.join("Light");
         let e = Entry::new(
             source.clone(),
-            &json!({"target":"M 42","count":12,"digest":"fixed","look":"nebula"}),
+            &json!({"target":"M 42","count":12,"digest":"fixed","look":"nebula","parent":dir.join("earlier"),"mode":"detail"}),
             true,
             &dir,
             &index,
@@ -220,6 +254,8 @@ mod tests {
         assert_eq!(r["skip_dark"], true);
         assert_eq!(r["recovery_id"], e.request["recovery_id"]);
         assert_eq!(r["digest"], "fixed");
+        assert_eq!(r["parent"], json!(dir.join("earlier")));
+        assert_eq!(r["mode"], "detail");
         assert!(restored.finished_work().is_err());
         e.save(true).unwrap();
         let (_, done) = list(&index).unwrap().remove(0);

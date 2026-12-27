@@ -19,22 +19,7 @@ enum Look: String, CaseIterable {
 
     func settings(_ item: Session) -> Settings {
         var values = item.initial
-        let galaxy = item.name == "M31" && item.info.look == "galaxy" && values["yb"] != nil
-        if galaxy && self != .natural {
-            values.merge(["mid":0.4,"black":0.06,"sat":2,"yb":2.1,"sharpen_radius":25,"core_white":0.75]) { _, v in v }
-        }
-        if self == .dramatic || (!galaxy && self == .natural) {
-            let bold = self == .dramatic
-            values["sat"] = min(3, values["sat",default:1] * (bold ? 1.25 : 0.8))
-            values["mid"] = min(0.95,max(0.05,values["mid",default:0.5] + (bold ? -0.04 : 0.03)))
-        }
-        if self == .soft {
-            values["hdr"] = min(1,values["hdr",default:0] + 0.25)
-            values["sat"] = min(3,values["sat",default:1] * 0.92)
-            if let detail = values["sharpen"] { values["sharpen"] = detail * 0.5 }
-        } else if self == .vivid {
-            values["sat"] = min(3,values["sat",default:1] * 1.35)
-        }
+        if let preset = item.info.presets[rawValue] { values.merge(preset) { _, value in value } }
         for key in Set(noCrop.keys).union(neutralRegions.keys) { values[key] = item.values[key] }
         return values
     }

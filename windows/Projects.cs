@@ -8,7 +8,7 @@ namespace Darkroom;
 // it, using the checkpoint, source selection and recipe in the work directory.
 internal sealed record Project(string Work, string Title, string? Source = null,
     string? Group = null, string? Digest = null, string? Look = null, string? Id = null,
-    bool Finished = true)
+    bool Finished = true, string? Parent = null, string? Mode = null, string? ImageMode = null)
 {
     internal static string Root
     {
@@ -25,12 +25,13 @@ internal sealed record Project(string Work, string Title, string? Source = null,
     private static string RecordPath(string work) => Path.Combine(Index,
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Path.GetFullPath(work).ToUpperInvariant()))) + ".json");
 
-    internal static Project New(string source, JsonElement scan, string look)
+    internal static Project New(string source, JsonElement scan, string look, string? parent, string mode)
     {
         string id = Guid.NewGuid().ToString("N");
+        bool image = scan.TryGetProperty("imageFormat", out _);
         return new(Path.Combine(Root, $"Session-{DateTime.Now:yyyyMMdd-HHmmss}-{id}"),
-            scan.GetProperty("target").GetString()!, source, scan.GetProperty("group").GetString(),
-            scan.GetProperty("digest").GetString(), look, id, false);
+            scan.GetProperty("target").GetString()!, source, image ? null : scan.GetProperty("group").GetString(),
+            scan.GetProperty("digest").GetString(), look, id, false, parent, image ? null : mode, image ? mode : null);
     }
 
     internal void Save()
@@ -104,6 +105,6 @@ internal sealed record Project(string Work, string Title, string? Source = null,
     internal object Request(bool resume) => new
     {
         subs = Source, work = Work, group = Group, digest = Digest, look = Look,
-        separate = false, mode = "recommended", recovery_id = Id, resume
+        parent = Parent, image_mode = ImageMode, separate = false, mode = Mode ?? "recommended", recovery_id = Id, resume
     };
 }

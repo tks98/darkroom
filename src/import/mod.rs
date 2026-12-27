@@ -425,6 +425,8 @@ pub fn execute() -> Result<()> {
             "duplicates": total - files.len(), "group":group, "skipped":catalog.skipped,"stacks":catalog.stacks,
             "frames": if detail == ScanDetail::Full { &report.frames[..] } else { &[] }, "previews":previews,
             "library": library, "issue": issue,
+            "modes":[{"id":"recommended","label":"Recommended stacking"},
+                {"id":"detail","label":"Prioritise detail"},{"id":"integration","label":"Use all usable exposures"}],
             "priorCount":prior.files.len(), "otherLights":incompatible, "priorMode":prior.mode,
             "priorLook":prior.look, "priorSeparate":prior.separate,
             "count": files.len(), "flagged": report.flagged_count, "digest": digest,

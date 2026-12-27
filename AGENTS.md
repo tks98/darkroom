@@ -6,7 +6,7 @@ This file is for coding agents that read `AGENTS.md`. People should start with t
 
 - Use the [agent workflow](docs/agent-workflow.md) for MCP grants, snapshots and shared Mac projects. Check permissions and revisions before proposing edits. For CLI automation, see [agent setup](docs/agents.md). The stable CLI predates MCP.
 - The desktop apps use the Rust workspace helper under `examples/workspace`. Keep image maths, scan decisions, checkpoint validation and stage reuse in Rust. The Windows helper is private to the app. Use a separate CLI build for shell commands.
-- The Mac editor supports standalone image imports, editing and versions. Windows and Linux Beta 1 focus on Seestar folders, processing, recovery and export. Never assume project libraries across platforms are interchangeable.
+- The published Windows and Linux Beta 1 apps focus on Seestar folders, processing, recovery and export. Beta 2 source adds standalone import, editing, versions and additional nights. See the [shared desktop editor](docs/desktop-editor.md). Define looks, control bounds, rendering and draft history in Rust under `src/editor/`. Preserve Mac history and agent grants. Never assume project libraries across platforms are interchangeable.
 - Put shared beginner instructions in the README, illustrated walkthroughs in `tutorials/`, requirements and setup in [installation](docs/install.md), and current platform details in the corresponding app guide. Preserve dated benchmarks and release records. Stage new documentation and run `python3 docs/check_links.py` to check local links, images and heading anchors.
 
 ## Processing images
@@ -36,10 +36,11 @@ They apply to any editing tool. Where darkroom has a setting for a fix, they nam
 - Keep Windows recovery records in `%LOCALAPPDATA%\darkroom\library` intact. Never delete the whole cache parent to fix a model download. Never commit credentials, raw test frames, QA disks or app library records.
 - **Rust engine**: darkroom uses a single Rust crate (`Cargo.toml`, MSRV 1.86) with zero Python, Siril, or GraXpert CLI dependencies.
 - Build and test with `cargo test` and `cargo build --release`. The Rust unit tests use synthetic arrays and need no external image data, ONNX models or network access.
-- GitHub runs `cargo test --locked` and `cargo build --release --locked` on every pull request and push to `main` across `ubuntu-latest`, `macos-latest`, and `windows-latest` ([workflow](.github/workflows/tests.yml)). This does not build or exercise the Windows installer.
+- GitHub runs `cargo test --locked`, `cargo test --locked --example workspace` and `cargo build --release --locked` on every pull request and push to `main` across `ubuntu-latest`, `macos-latest`, and `windows-latest` ([workflow](.github/workflows/tests.yml)). The desktop checks compile WinUI and run the Linux and Mac suites. They do not exercise the Windows installer.
 - `darkroom doctor` shows whether the `wgpu` GPU, `ort` ONNX execution providers, ONNX models, SPCC database, Gaia XP cache, and optional StarNet are usable on this machine. The full pipeline needs real subs, the models and one to three minutes on a fast machine (see `docs/benchmarks.md`). Do not run it to check a code change, unless the change is to a stage.
 - Layout:
   - `src/`:
+    - `editor/` provides the shared desktop edit contract. Keep the private workspace adapter thin. Test the same edits through both helper paths.
     - `cli.rs` and `pipeline.rs` parse arguments, resolve stages, manage skip records, and orchestrate the pipeline.
     - `config.rs` resolves settings and embeds `presets/cameras/*.toml` and `presets/looks/*.toml` via `include_str!`.
     - `fits.rs` and `image_io.rs` handle FITS, 16-bit TIFF, JPEG, Gaussian blur, morphology, and connected components.

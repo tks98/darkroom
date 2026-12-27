@@ -22,7 +22,7 @@
 
 ## Develop and verify
 
-- [Contributor instructions](../AGENTS.md) and [project direction](project-direction.md)
+- [Contributor instructions](../AGENTS.md), [project direction](project-direction.md) and [shared desktop editing](desktop-editor.md)
 - [Desktop releases](releases/) and [Mac UI review](beta-ui-review.md)
 - [Windows GPU comparison through export](releases/windows-gpu-benchmark.md), [earlier benchmarks](benchmarks.md) and [performance notes](performance.md)
 - [History](history.md) and [design notes](design-notes.md) include the retired Python implementation. Use the installation and CLI guides above for current commands.

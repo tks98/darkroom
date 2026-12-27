@@ -13,7 +13,7 @@ public sealed partial class MainWindow : Window
 {
     private CancellationTokenSource? active;
     private bool closed;
-    private string? source, project;
+    private string? source, project, parent;
     private JsonElement scan;
     private Project? pending;
     private string[] missing = [];
@@ -102,7 +102,7 @@ public sealed partial class MainWindow : Window
     {
         if (active != null || closed) return;
         using var cts = active = new();
-        Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
+        Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
             Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = false;
         Cancel.Visibility = cancel ? Visibility.Visible : Visibility.Collapsed;
         Progress.Visibility = Visibility.Visible;
@@ -125,10 +125,26 @@ public sealed partial class MainWindow : Window
             timer.Stop();
             active = null;
             Progress.Visibility = Cancel.Visibility = Visibility.Collapsed;
-            Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
+            Library.IsEnabled = Resume.IsEnabled = Import.IsEnabled = OpenImage.IsEnabled = Recipe.IsEnabled = Reopen.IsEnabled = Look.IsEnabled = ProcessButton.IsEnabled = Groups.IsEnabled =
                 Download.IsEnabled = Check.IsEnabled = Exports.IsHitTestVisible = true;
-            Resume.IsEnabled = ProcessButton.IsEnabled = missing.Length == 0 && ready;
+            UpdateProcessingAvailability();
         }
+    }
+
+    private string? SelectedRecipe => Recipe.SelectedIndex >= 0 && scan.ValueKind == JsonValueKind.Object &&
+        scan.TryGetProperty("modes", out var modes) && Recipe.SelectedIndex < modes.GetArrayLength()
+        ? modes[Recipe.SelectedIndex].GetProperty("id").GetString() : null;
+
+    private void RecipeChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (active == null && ProcessButton != null) UpdateProcessingAvailability();
+    }
+
+    private void UpdateProcessingAvailability()
+    {
+        bool installed = missing.Length == 0 && ready;
+        Resume.IsEnabled = installed || pending?.ImageMode is "display" or "stretch";
+        ProcessButton.IsEnabled = SelectedRecipe is string mode && (installed || mode is "display" or "stretch");
     }
 
     private bool ready;
@@ -184,6 +200,15 @@ public sealed partial class MainWindow : Window
     private async void Choose(object sender, RoutedEventArgs e) =>
         await Job("Select a folder", async ct => { if (await Folder() is string path) await Inspect(path, null, ct); });
 
+    private async void ChooseImage(object sender, RoutedEventArgs e) =>
+        await Job("Choose an image", async ct =>
+        {
+            var picker = new FileOpenPicker(AppWindow.Id);
+            foreach (var ext in new[] { ".fit", ".fits", ".fts", ".tif", ".tiff", ".jpg", ".jpeg", ".png" })
+                picker.FileTypeFilter.Add(ext);
+            if (await picker.PickSingleFileAsync() is { } file) await Inspect(file.Path, null, ct);
+        });
+
     private void Over(object sender, DragEventArgs e) =>
         e.AcceptedOperation = active == null && e.DataView.Contains(StandardDataFormats.StorageItems)
             ? DataPackageOperation.Copy : DataPackageOperation.None;
@@ -196,9 +221,9 @@ public sealed partial class MainWindow : Window
             await Job("Inspecting exposures", async ct =>
             {
                 var items = await e.DataView.GetStorageItemsAsync();
-                if (items.Count != 1 || items[0] is not StorageFolder folder)
-                    throw new IOException("Drop one folder of original exposures.");
-                await Inspect(folder.Path, null, ct);
+                if (items.Count != 1 || string.IsNullOrEmpty(items[0].Path))
+                    throw new IOException("Drop one folder of exposures or one RGB photograph.");
+                await Inspect(items[0].Path, null, ct);
             });
         }
         finally { deferral.Complete(); }
@@ -210,8 +235,31 @@ public sealed partial class MainWindow : Window
             await Job("Inspecting exposures", ct => Inspect(source, groupIds[Groups.SelectedIndex], ct));
     }
 
-    private async Task Inspect(string path, string? group, CancellationToken ct)
+    private async void EditPhoto(object sender, RoutedEventArgs e) =>
+        await Job("Opening editor", async ct =>
+        {
+            string work = project!;
+            var state = await Engine.Run(["--editor"], new { op = "open", work }, Report, ct);
+            var editor = new PhotoEditor(work, state, Folder, ct);
+            timer.Stop();
+            Toolbar.Visibility = Body.Visibility = Visibility.Collapsed;
+            EditorHost.Visibility = Visibility.Visible;
+            try { await editor.Show(EditorHost); }
+            finally {
+                EditorHost.Visibility = Visibility.Collapsed;
+                Toolbar.Visibility = Body.Visibility = Visibility.Visible;
+            }
+        }, false);
+
+    private async void AddNight(object sender, RoutedEventArgs e) =>
+        await Job("Choose additional exposures", async ct =>
+        {
+            if (await Folder() is string path) await Inspect(path, null, ct, project);
+        });
+
+    private async Task Inspect(string path, string? group, CancellationToken ct, string? previous = null)
     {
+        parent = previous;
         pending = null;
         Resume.Visibility = Visibility.Collapsed;
         phase = "Inspecting exposures";
@@ -229,7 +277,7 @@ public sealed partial class MainWindow : Window
         Heading.Text = Path.GetFileName(path);
         Details.Text = "";
         // Review shows aggregate counts. Keep per-frame reports and JPEGs out of the UI process.
-        try { scan = await Engine.Run(["--session"], new { subs = path, group, scan_detail = "summary" }, Report, ct); }
+        try { scan = await Engine.Run(["--session"], new { subs = path, group, parent, scan_detail = "summary" }, Report, ct); }
         catch
         {
             CanvasMessage("Drop a Seestar folder here", "Choose the folder with your original Light FITS files.");
@@ -253,6 +301,25 @@ public sealed partial class MainWindow : Window
             return;
         }
         Heading.Text = scan.GetProperty("target").GetString();
+        Recipe.Items.Clear();
+        var modes = scan.GetProperty("modes");
+        int selected = 0;
+        foreach (var mode in modes.EnumerateArray()) {
+            if (scan.TryGetProperty("priorMode", out var prior) && mode.GetProperty("id").GetString() == prior.GetString())
+                selected = Recipe.Items.Count;
+            Recipe.Items.Add(mode.GetProperty("label").GetString());
+        }
+        Recipe.SelectedIndex = selected;
+        Look.Visibility = Visibility.Visible;
+        if (scan.TryGetProperty("imageFormat", out var format)) {
+            Look.Visibility = Visibility.Collapsed;
+            Look.SelectedIndex = 0;
+            Details.Text = $"{format} · {scan.GetProperty("width")} × {scan.GetProperty("height")} px";
+            Advice.Text = modes.GetArrayLength() > 1 ? "Choose linear for an unstretched stack. Full processing requires model setup." : "Ready for editing.";
+            Options.Visibility = Visibility.Visible;
+            CanvasMessage(Heading.Text ?? "Photograph", "A new project will be created. Your original stays unchanged.");
+            return;
+        }
         var dark = scan.GetProperty("dark").GetString();
         Details.Text = $"{scan.GetProperty("camera")}\n{scan.GetProperty("count")} frames × {scan.GetProperty("exposure")} s\n" +
             (dark == null ? "No matching dark found." : "Dark calibration available.");
@@ -260,13 +327,18 @@ public sealed partial class MainWindow : Window
         if (scan.GetProperty("darkDelta").ValueKind == JsonValueKind.Number && scan.GetProperty("darkDelta").GetDouble() > 5)
             Details.Text += " Check the dark temperature (over 5 °C apart).";
         Look.SelectedIndex = Array.IndexOf(Looks, scan.GetProperty("look").GetString());
+        if (parent != null) {
+            Details.Text += $"\nAdding to {scan.GetProperty("priorCount")} previous frames. A new project will be created.";
+            if (scan.GetProperty("priorLook").GetString() is string previousLook && Array.IndexOf(Looks, previousLook) >= 0)
+                Look.SelectedIndex = Array.IndexOf(Looks, previousLook);
+        }
         Advice.Text = $"Recommended · {Look.SelectedValue}\n" + scan.GetProperty("reason").GetString();
         Options.Visibility = Visibility.Visible;
         CanvasMessage(Heading.Text ?? "Photograph", "Choose a look, then select Process photograph.");
     }
 
     private async void ProcessPhoto(object sender, RoutedEventArgs e) =>
-        await Job("Preparing project", ct => Process(Project.New(source!, scan, Looks[Look.SelectedIndex]), false, ct));
+        await Job("Preparing project", ct => Process(Project.New(source!, scan, Looks[Look.SelectedIndex], parent, SelectedRecipe ?? throw new IOException("Choose a processing mode.")), false, ct));
 
     private async void ResumeProject(object sender, RoutedEventArgs e)
     {
@@ -281,8 +353,8 @@ public sealed partial class MainWindow : Window
             if (!resume) { item.Save(); return; }
             if (Project.Find(item.Work) != item || !item.HasCheckpoint)
                 throw new IOException("This project has changed. Open it again from the library.");
-            if (!Directory.Exists(item.Source))
-                throw new IOException("Reconnect the original exposure folder and try again. " + item.Source);
+            if (item.ImageMode == null ? !Directory.Exists(item.Source) : !File.Exists(item.Source))
+                throw new IOException("Reconnect the original source and try again. " + item.Source);
         }, ct);
         CanvasMessage(item.Title, phase);
         processing = true;
@@ -290,7 +362,7 @@ public sealed partial class MainWindow : Window
         if (resume)
         {
             Resume.Visibility = Visibility.Collapsed;
-            Details.Text = $"Continuing with the saved {item.Look} look. Completed stages will be reused when valid.";
+            Details.Text = $"Continuing with the saved {item.ImageMode ?? item.Look} settings. Completed stages will be reused when valid.";
         }
         try
         {
@@ -331,7 +403,7 @@ public sealed partial class MainWindow : Window
         Options.Visibility = Groups.Visibility = Exports.Visibility = Visibility.Collapsed;
         Resume.Visibility = Visibility.Visible;
         Heading.Text = item.Title;
-        Details.Text = $"Processing interrupted · {item.Look}\nResume to check your originals and reuse completed stages.\n{item.Source}";
+        Details.Text = $"Processing interrupted · {item.ImageMode ?? item.Look}\nResume to check your originals and reuse completed stages.\n{item.Source}";
     }
 
     private readonly HashSet<string> failedChecks = new(StringComparer.OrdinalIgnoreCase);
@@ -348,6 +420,8 @@ public sealed partial class MainWindow : Window
             if (result.ValueKind != JsonValueKind.Object || !result.TryGetProperty("valid", out var valid)
                 || valid.ValueKind != JsonValueKind.True)
                 throw new IOException("The processing engine did not confirm both files.");
+            Additional.Visibility = result.TryGetProperty("canAdd", out var canAdd) && canAdd.ValueKind == JsonValueKind.True
+                ? Visibility.Visible : Visibility.Collapsed;
             failedChecks.Remove(work);
         }
         catch (Exception ex) when (!ct.IsCancellationRequested)

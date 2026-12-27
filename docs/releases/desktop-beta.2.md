@@ -2,6 +2,8 @@
 
 Beta 2 focuses on keeping projects recoverable and reducing differences between CPU and GPU stacking. The installers are candidates for review. [Desktop Beta 1](https://github.com/tks98/darkroom/releases/tag/desktop-beta.1) remains the public download.
 
+The [shared desktop editor](../desktop-editor.md) is a further Beta 2 release target. The candidate builds listed below predate it. Rebuild and repeat the installed desktop checks before promoting replacements.
+
 ## Before upgrading
 
 Close Darkroom. Back up the project folders, original exposures and your library. On Mac, include edit history in the backup. Install the new build on the same account. Keep the old installer until you have checked your work.

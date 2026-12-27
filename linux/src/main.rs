@@ -1,4 +1,5 @@
 //! Darkroom for Linux. Processing stays in the workspace executable.
+mod editor;
 mod library;
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -24,9 +25,10 @@ enum Event {
 enum Step {
     Check,
     Setup(Vec<String>, String),
-    DarkIssue(PathBuf, String),
+    Groups(PathBuf, Vec<Value>),
+    DarkIssue(PathBuf, String, Option<PathBuf>, Option<String>),
     Review(PathBuf, Value, bool),
-    Photo(PathBuf, gtk::gdk::Texture),
+    Photo(PathBuf, gtk::gdk::Texture, bool),
     Library(Vec<(std::time::SystemTime, library::Entry)>),
     InvalidPhoto(String),
     Saved(PathBuf),
@@ -159,21 +161,38 @@ fn setup(tx: &Sender<Event>) -> Result<Step> {
     ))
 }
 
-fn review(source: PathBuf, skip_dark: bool, tx: &Sender<Event>) -> Result<Step> {
+fn review(
+    source: PathBuf,
+    skip_dark: bool,
+    parent: Option<PathBuf>,
+    group: Option<String>,
+    tx: &Sender<Event>,
+) -> Result<Step> {
     let path = source
         .to_str()
         .ok_or("Choose a folder with a UTF-8 path.")?;
-    let scan = helper(
+    let mut scan = helper(
         &["--session"],
-        Some(json!({"subs":path,"skip_dark":skip_dark,"scan_detail":"samples"})),
+        Some(
+            json!({"subs":path,"group":group,"parent":parent,"skip_dark":skip_dark,"scan_detail":"samples"}),
+        ),
         tx,
     )?;
+    if let Some(parent) = parent {
+        scan["parent"] = json!(parent);
+        if scan["priorLook"].is_string() {
+            scan["look"] = scan["priorLook"].clone();
+        }
+    }
     review_scan(source, scan, skip_dark)
 }
 
 fn review_scan(source: PathBuf, scan: Value, skip_dark: bool) -> Result<Step> {
-    if scan.get("groups").is_some() {
-        return Err("Choose a single folder with one target, exposure length and filter.".into());
+    if let Some(groups) = scan["groups"].as_array() {
+        if groups.is_empty() || groups.iter().any(|g| !g["id"].is_string()) {
+            return Err("No compatible exposure groups found.".into());
+        }
+        return Ok(Step::Groups(source, groups.clone()));
     }
     if !scan["digest"].is_string() || !scan["look"].is_string() {
         return Err("No compatible session found.".into());
@@ -182,7 +201,12 @@ fn review_scan(source: PathBuf, scan: Value, skip_dark: bool) -> Result<Step> {
         if skip_dark || !scan["dark"].is_null() {
             return Err(msg.into());
         }
-        return Ok(Step::DarkIssue(source, msg.into()));
+        return Ok(Step::DarkIssue(
+            source,
+            msg.into(),
+            scan["parent"].as_str().map(PathBuf::from),
+            scan["group"].as_str().map(String::from),
+        ));
     }
     Ok(Step::Review(source, scan, skip_dark))
 }
@@ -199,10 +223,11 @@ fn process(entry: library::Entry, resume: bool, tx: &Sender<Event>) -> Result<St
     Ok(finished)
 }
 
-fn validate_finals(work: &Path, tx: &Sender<Event>) -> Result<()> {
+fn validate_finals(work: &Path, tx: &Sender<Event>) -> Result<bool> {
     let work = work.to_str().ok_or("Choose a folder with a UTF-8 path.")?;
     let response = helper(&["--validate-finals"], Some(json!({"work":work})), tx)?;
-    check_validation(&response)
+    check_validation(&response)?;
+    Ok(response["canAdd"] == true)
 }
 
 fn check_validation(response: &Value) -> Result<()> {
@@ -215,16 +240,16 @@ fn check_validation(response: &Value) -> Result<()> {
 }
 
 fn photo(work: PathBuf, tx: &Sender<Event>) -> Result<Step> {
-    validate_finals(&work, tx)?;
+    let can_add = validate_finals(&work, tx)?;
     // GDK textures are immutable. Decode on the worker, then hand GTK a ready paintable.
     let texture = gtk::gdk::Texture::from_filename(work.join("final.jpg"))
         .map_err(|e| format!("Could not display the finished photograph. {e}"))?;
-    Ok(Step::Photo(work, texture))
+    Ok(Step::Photo(work, texture, can_add))
 }
 
 fn export(from: &Path, to: PathBuf, tx: &Sender<Event>) -> Result<Step> {
     let work = from.parent().ok_or("Missing project folder.")?;
-    let verified = verified_input(from, || validate_finals(work, tx));
+    let verified = verified_input(from, || validate_finals(work, tx).map(|_| ()));
     match verified {
         Ok(input) => copy_export(input, to),
         Err(error) => Ok(Step::InvalidPhoto(error)),
@@ -316,6 +341,10 @@ struct Window {
     jpeg: gtk::Button,
     tiff: gtk::Button,
     new: gtk::Button,
+    edit: gtk::Button,
+    add: gtk::Button,
+    recipe: gtk::DropDown,
+    look: gtk::DropDown,
 }
 
 impl Window {
@@ -430,6 +459,11 @@ impl Window {
     }
 
     fn display(self: &Rc<Self>, step: Step) {
+        if let Step::Groups(source, groups) = step {
+            self.status.set_label("");
+            self.groups(source, groups);
+            return;
+        }
         if let Step::Library(entries) = step {
             self.status.set_label("");
             self.library(entries);
@@ -446,6 +480,10 @@ impl Window {
         self.jpeg.set_visible(finished);
         self.tiff.set_visible(finished);
         self.folder.set_visible(finished);
+        self.edit.set_visible(finished);
+        self.add.set_visible(false);
+        self.recipe.set_visible(false);
+        self.look.set_visible(false);
         self.empty.set_child(None::<&gtk::Widget>);
         self.picture.set_visible(finished);
         self.empty.set_visible(!finished);
@@ -479,14 +517,41 @@ impl Window {
                     "Download files"
                 });
             }
-            Step::DarkIssue(_, issue) => {
+            Step::DarkIssue(_, issue, ..) => {
                 self.title.set_label("Dark library unavailable");
                 self.details.set_label(issue);
                 self.empty.set_title("No usable master dark");
                 self.empty.set_description(Some("A master dark helps remove hot pixels and sensor noise. You can review the exposures without one, or choose New photograph after fixing the library."));
                 self.primary.set_label("Continue without a dark");
             }
+            Step::Review(_, scan, _) if scan["imageFormat"].is_string() => {
+                self.title
+                    .set_label(scan["target"].as_str().unwrap_or("Photograph"));
+                self.empty.set_title("Import an RGB photograph");
+                self.empty.set_description(Some(
+                    "A new project will be created. Your original stays unchanged.",
+                ));
+                let hint = if scan["displayOnly"] == true {
+                    "Ready for editing."
+                } else {
+                    "Choose linear for an unstretched stack. Full processing requires model setup."
+                };
+                self.details.set_label(&format!(
+                    "{} · {} × {} px\n{}",
+                    scan["imageFormat"].as_str().unwrap_or("RGB"),
+                    scan["width"],
+                    scan["height"],
+                    hint
+                ));
+                self.primary.set_label("Process photograph");
+            }
             Step::Review(_, scan, skip_dark) => {
+                self.look.set_selected(match scan["look"].as_str() {
+                    Some("nebula") => 1,
+                    Some("cluster") => 2,
+                    _ => 0,
+                });
+                self.look.set_visible(true);
                 let text = |k: &str| scan[k].as_str().unwrap_or_default();
                 self.title.set_label(text("target"));
                 self.empty.set_title("Ready to process");
@@ -515,6 +580,13 @@ impl Window {
                         "Matching dark available."
                     }
                 ));
+                if scan["parent"].is_string() {
+                    self.details.set_label(&format!(
+                        "{}\nAdding to {} previous frames. A new project will be created.",
+                        self.details.text(),
+                        scan["priorCount"]
+                    ));
+                }
                 self.primary.set_label("Process photograph");
             }
             Step::InvalidPhoto(error) => {
@@ -528,20 +600,40 @@ impl Window {
                 self.primary.set_visible(false);
                 self.new.set_visible(true);
             }
-            Step::Photo(_, texture) => {
+            Step::Photo(_, texture, can_add) => {
+                self.add.set_visible(*can_add);
                 self.title.set_label("Finished photograph");
                 self.details.set_label("Your project is saved. Choose JPEG for sharing or 16-bit TIFF for further editing.");
                 self.picture.set_paintable(Some(texture));
             }
-            Step::Saved(_) | Step::Library(_) => unreachable!(),
+            Step::Saved(_) | Step::Library(_) | Step::Groups(..) => unreachable!(),
+        }
+        if let Step::Review(_, scan, _) = &step {
+            let choices = gtk::StringList::new(&[]);
+            let mut selected = 0;
+            for item in scan["modes"].as_array().into_iter().flatten() {
+                if item["id"] == scan["priorMode"] {
+                    selected = choices.n_items();
+                }
+                choices.append(item["label"].as_str().unwrap_or_default());
+            }
+            self.recipe.set_model(Some(&choices));
+            self.recipe.set_selected(selected);
+            self.recipe.set_visible(choices.n_items() > 0);
         }
         self.mode.replace(step);
     }
 
     fn choose(self: &Rc<Self>, project: bool) {
+        self.pick(project, None);
+    }
+
+    fn pick(self: &Rc<Self>, project: bool, parent: Option<PathBuf>) {
         let ui = self.clone();
         let picker = gtk::FileDialog::builder()
-            .title(if project {
+            .title(if parent.is_some() {
+                "Choose additional exposures"
+            } else if project {
                 "Open finished project"
             } else {
                 "Choose a Seestar Light folder"
@@ -559,7 +651,9 @@ impl Window {
                 if project {
                     ui.run("Checking photograph", move |tx| photo(path, tx));
                 } else {
-                    ui.run("Inspecting exposures", move |tx| review(path, false, tx));
+                    ui.run("Inspecting exposures", move |tx| {
+                        review(path, false, parent, None, tx)
+                    });
                 }
             },
         );
@@ -578,9 +672,13 @@ impl Window {
                     setup(tx)
                 });
             }
-            Step::DarkIssue(path, _) => {
+            Step::DarkIssue(path, _, parent, group) => {
+                let group = group.clone();
+                let parent = parent.clone();
                 let source = path.clone();
-                self.run("Inspecting exposures", move |tx| review(source, true, tx));
+                self.run("Inspecting exposures", move |tx| {
+                    review(source, true, parent, group, tx)
+                });
             }
             Step::Review(path, scan, skip_dark) => {
                 let skip_dark = *skip_dark;
@@ -590,7 +688,22 @@ impl Window {
                     return;
                 };
                 let source = path.clone();
-                let selection = scan.clone();
+                let mut selection = scan.clone();
+                let choice = &scan["modes"][self.recipe.selected() as usize]["id"];
+                if !choice.is_string() {
+                    self.status.set_label("Choose a processing mode.");
+                    return;
+                }
+                if scan["imageFormat"].is_string() {
+                    selection["imageMode"] = choice.clone();
+                } else {
+                    selection["mode"] = choice.clone();
+                    selection["look"] = json!(match self.look.selected() {
+                        1 => "nebula",
+                        2 => "cluster",
+                        _ => "galaxy",
+                    });
+                }
                 self.run("Processing", move |tx| {
                     let entry = library::Entry::new(
                         source,
@@ -604,6 +717,57 @@ impl Window {
             }
             _ => (),
         }
+    }
+
+    fn groups(self: &Rc<Self>, source: PathBuf, groups: Vec<Value>) {
+        let dialog = gtk::Window::builder()
+            .transient_for(&self.shell)
+            .modal(true)
+            .title("Choose an exposure group")
+            .default_width(470)
+            .default_height(400)
+            .build();
+        let rows = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        for group in groups {
+            let info = &group["info"];
+            let text = |key: &str| info[key].as_str().unwrap_or("Unknown");
+            let label = gtk::Label::new(Some(&format!(
+                "{} · {} · {} s · {} frames\n{} · {} × {} · {} · Gain {}",
+                text("target"),
+                text("filter"),
+                info["seconds"],
+                group["count"],
+                text("camera"),
+                info["width"],
+                info["height"],
+                text("bayer"),
+                info["gain"]
+            )));
+            label.set_wrap(true);
+            label.set_xalign(0.);
+            let button = gtk::Button::new();
+            button.set_child(Some(&label));
+            let win = dialog.downgrade();
+            let ui = self.clone();
+            let source = source.clone();
+            let id = group["id"].as_str().unwrap().to_owned();
+            button.connect_clicked(move |_| {
+                if let Some(dialog) = win.upgrade() {
+                    dialog.close();
+                }
+                let (path, group) = (source.clone(), id.clone());
+                ui.run("Inspecting exposures", move |tx| {
+                    review(path, false, None, Some(group), tx)
+                });
+            });
+            rows.append(&button);
+        }
+        let scroll = gtk::ScrolledWindow::builder()
+            .child(&rows)
+            .hscrollbar_policy(gtk::PolicyType::Never)
+            .build();
+        dialog.set_child(Some(&scroll));
+        dialog.present();
     }
 
     fn library(self: &Rc<Self>, entries: Vec<(std::time::SystemTime, library::Entry)>) {
@@ -682,7 +846,7 @@ impl Window {
     }
 
     fn show_folder(self: &Rc<Self>) {
-        let Step::Photo(dir, _) = &*self.mode.borrow() else {
+        let Step::Photo(dir, ..) = &*self.mode.borrow() else {
             return;
         };
         let status = self.status.clone();
@@ -699,7 +863,7 @@ impl Window {
     }
 
     fn save(self: &Rc<Self>, extension: &str) {
-        let Step::Photo(dir, _) = &*self.mode.borrow() else {
+        let Step::Photo(dir, ..) = &*self.mode.borrow() else {
             return;
         };
         let from = dir.join(format!("final.{extension}"));
@@ -795,7 +959,22 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     new.set_visible(false);
     let library = gtk::Button::with_label("Project library");
     let open = gtk::Button::with_label("Open project");
-    for b in [&primary, &jpeg, &tiff, &folder, &new, &library, &open] {
+    let single = gtk::Button::with_label("Open a single image");
+    let recipe = gtk::DropDown::from_strings(&[]);
+    recipe.update_property(&[gtk::accessible::Property::Label("Processing")]);
+    let look = gtk::DropDown::from_strings(&["Galaxy", "Nebula", "Cluster"]);
+    look.update_property(&[gtk::accessible::Property::Label("Look")]);
+    for item in [&recipe, &look] {
+        item.set_visible(false);
+        actions.append(item);
+    }
+    let edit = gtk::Button::with_label("Edit and compare");
+    let add = gtk::Button::with_label("Add another night");
+    edit.set_visible(false);
+    add.set_visible(false);
+    for b in [
+        &primary, &jpeg, &tiff, &edit, &add, &folder, &new, &single, &library, &open,
+    ] {
         actions.append(b);
     }
     side.append(&title);
@@ -826,6 +1005,10 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         jpeg,
         tiff,
         new: new.clone(),
+        edit,
+        add,
+        recipe,
+        look,
     });
     for (button, action) in [
         (&ui.primary, Window::primary as fn(&Rc<Window>)),
@@ -836,6 +1019,34 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
             })
         }),
         (&open, |ui| ui.choose(true)),
+        (&single, |ui| {
+            let dialog = gtk::FileDialog::builder()
+                .title("Choose a colour FITS, TIFF, JPEG or PNG")
+                .build();
+            let parent = ui.shell.clone();
+            let ui = ui.clone();
+            dialog.open(Some(&parent), None::<&gio::Cancellable>, move |result| {
+                if let Ok(file) = result {
+                    if let Some(path) = file.path() {
+                        ui.run("Inspecting photograph", move |tx| {
+                            review(path, false, None, None, tx)
+                        });
+                    } else {
+                        ui.status.set_label("Choose a local image.");
+                    }
+                }
+            });
+        }),
+        (&ui.edit, |ui| {
+            if let Step::Photo(work, ..) = &*ui.mode.borrow() {
+                editor::open(ui, work.clone());
+            }
+        }),
+        (&ui.add, |ui| {
+            if let Step::Photo(work, ..) = &*ui.mode.borrow() {
+                ui.pick(false, Some(work.clone()));
+            }
+        }),
         (&ui.folder, |ui| ui.show_folder()),
         (&ui.jpeg, |ui| ui.save("jpg")),
         (&ui.tiff, |ui| ui.save("tif")),
@@ -937,12 +1148,25 @@ mod tests {
     }
 
     #[test]
+    fn group_and_prior_project_survive_a_calibration_retry() {
+        let source = PathBuf::from("Light");
+        let groups = json!({"groups":[{"id":"one"},{"id":"two"}]});
+        assert!(
+            matches!(review_scan(source.clone(),groups,false),Ok(Step::Groups(_,g)) if g.len()==2)
+        );
+        let choice = json!({"group":"two","digest":"claimed","parent":"earlier","look":"galaxy","issue":"unreadable"});
+        assert!(
+            matches!(review_scan(source,choice,false),Ok(Step::DarkIssue(_,_,Some(p),Some(g))) if p==Path::new("earlier") && g=="two")
+        );
+    }
+
+    #[test]
     fn dark_issue_requires_a_fresh_review_after_opt_out() {
         let source = PathBuf::from("Light");
         let issue = json!({"look":"galaxy","digest":"initial","issue":"Empty library","dark":null});
         assert!(matches!(
             review_scan(source.clone(), issue.clone(), false),
-            Ok(Step::DarkIssue(_, _))
+            Ok(Step::DarkIssue(..))
         ));
         assert!(review_scan(source.clone(), issue, true).is_err());
         assert!(review_scan(source.clone(), json!({"groups":[]}), false).is_err());

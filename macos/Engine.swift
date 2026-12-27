@@ -84,6 +84,7 @@ struct Engine {
 
 struct Info: Decodable {
     let values: Settings
+    let presets: [String:Settings]
     let target, camera, look, subs: String?
     let count, exposure: Double?
     var nativeProject: Bool?

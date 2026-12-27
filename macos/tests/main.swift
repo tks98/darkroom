@@ -52,6 +52,7 @@ let labels = (1...5).map { n in
 }
 precondition(Set(labels).count == 5 && labels.allSatisfy { $0.count < 45 })
 try FileManager.default.removeItem(at:longName)
+precondition(Set(session.info.presets.keys) == Set(Look.allCases.map(\.rawValue)))
 var values = session.initial
 for key in ["sharpen", "hdr", "gamma"] {
     precondition(!DraftRenderer.supports([key:0.2], [key:0.5]))
@@ -487,7 +488,7 @@ precondition(returning.setup == nil && returning.current?.id == session.id)
 returning.stopPreview()
 print("First-launch checks passed")
 
-let timed = Info(values:[:],target:"M42",camera:nil,look:nil,subs:nil,count:31,exposure:30)
+let timed = Info(values:[:],presets:[:],target:"M42",camera:nil,look:nil,subs:nil,count:31,exposure:30)
 precondition(timed.integration == "15m 30s")
 precondition(Info.exposureTime(330) == "5m 30s" && Info.exposureTime(0) == nil)
 precondition(WorkProgress.elapsed(.infinity) == "—")

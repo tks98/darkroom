@@ -15,6 +15,7 @@ mod tone;
 pub mod selective;
 pub mod sky;
 pub mod experiment;
+pub mod editor;
 mod agent;
 pub mod archive;
 pub mod calib;

@@ -1,6 +1,6 @@
 # Darkroom project direction
 
-**Baseline** · Mac Beta 1 (Build 24) and Windows Beta 1 (Build 9), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
+**Baseline** · Mac Beta 1 (Build 24), Windows Beta 1 (Build 9) and Linux Beta 1 (Build 15), December 2026. This is the product plan, separate from the [release history](history.md). Keep this file current when priorities change. Mark a milestone complete only after the workflow works end to end. The alpha numbers below describe order, not delivery dates.
 
 ## The promise
 
@@ -10,13 +10,13 @@ Prioritise the common deep-sky colour workflow. Aim for the ease of Photos, the 
 
 ## Beta 1 processing defaults
 
-Both apps use the verified GraXpert 3.0.2 denoiser for Beta 1. Keep strength controls and existing project settings. Setup downloads missing model files, and processing runs locally. Leave StarNet optional.
+All three apps use the verified GraXpert 3.0.2 denoiser for Beta 1. Keep strength controls and existing project settings. Setup downloads missing model files, and processing runs locally. Leave StarNet optional.
 
 Keep experimental denoisers out of the beta. Reconsider a second choice after testing on independent observations, including stars on bright nebulosity, diffuse detail and dim backgrounds. Compare finished photographs blind and check time, memory and project replay on supported Macs before changing the default.
 
 ## Platform commitments
 
-Continue polishing the Mac editor and test Windows import, recovery and export across more hardware. Test the [Linux Beta 1](../linux/) on more hardware, especially a native NVIDIA desktop with Vulkan and CUDA. iOS and Android are longer-term possibilities.
+For Beta 2, bring the core editing workflow to all three native apps. Follow the [shared editor contract and release checks](desktop-editor.md). Treat a feature as shared only after exercising it through the native clients. Keep a list of platform differences with the release checks. Test the [Linux Beta 1](../linux/) on more hardware, especially a native NVIDIA desktop with Vulkan and CUDA. iOS and Android are longer-term possibilities.
 
 - Keep image maths, measurement, recipes, validation, version semantics and job decisions in portable Rust. Make operations callable in process with typed inputs and results. The CLI, JSON, MCP and shared desktop workspace helper are adapters. A phone must be able to use core operations without subprocesses, a terminal, a listening server or a writable desktop project tree.
 - Keep file pickers, sandbox permissions, lifecycle, accessibility, colour-managed display and OS integrations native. Pass authorised data or scoped handles across the boundary. Use versioned, path-independent formats. Avoid baking Swift types, absolute paths or platform-specific model caches into recipes.
@@ -30,7 +30,7 @@ Continue polishing the Mac editor and test Windows import, recovery and export a
 
 The [Mac beta](../macos/README.md) already offers setup, import, frame review, smart stacking, progress and recovery, a project library, looks, interactive comparison, cropping, recommendations, versions, multi-night revisions, sky identification, automatic selective edits and masked RGB curves. The [Rust pipeline](pipeline.md) also includes calibration, GPU and CPU stacking, drizzle, mosaics, coverage and rejection diagnostics, plate solving, Gaia colour calibration, denoising and optional deconvolution. Engine support does not imply every feature is exposed in the app.
 
-Current limits include a beginner import path aimed at original S30, S30 Pro and S50 lights, Mac-only edit history, a separate Finish settings interface and full-resolution TIFF transfer for previews. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
+Current limits include a beginner import path aimed at original S30, S30 Pro and S50 lights, different desktop history formats, a separate Mac Finish settings interface and full-resolution TIFF transfer for previews. Automatic masks can confuse compact cores, halos and faint nebulosity. We have no controlled evidence of parity with competing tools.
 
 ## What to learn from other tools
 

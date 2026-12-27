@@ -4,6 +4,8 @@ This first Windows desktop build uses WinUI 3 and the same Rust workspace helper
 
 ## Beta 2 source candidate
 
+The newer [shared editor source](../docs/desktop-editor.md) adds single-image import, processing choices, additional nights, visual looks, comparison, cropping, masks, curves, named versions and edited exports. It needs a matching workspace helper. The installers listed below predate these additions.
+
 Build 13 is the [Beta 2 candidate](../docs/releases/desktop-beta.2.md). The packaging script on this branch defaults to Build 16 for [performance testing](../docs/performance.md#desktop-behavior). The download links below still point to Beta 1. Build the Windows client and its Rust helper together.
 
 **Upgrading from Beta 1.** Close Darkroom and install the newer MSI under the same Windows account. Keep the projects and [library records](#continue-an-interrupted-session). You can open and export a finished photo while the originals are disconnected. Before resuming an interrupted project, reconnect the originals at the same drive letter and path. The stacking algorithm changed, so the first resume can rebuild the stack and take as long as a new run.

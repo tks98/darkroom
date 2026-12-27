@@ -108,11 +108,18 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
     let profile = profile(&header);
     let (w, h) = (pixels.width, pixels.height);
     let Some(dir) = q.work else {
+        let mut modes = vec![json!({"id":"display","label":"Already stretched · edit only"})];
+        if !display_only {
+            modes.push(json!({"id":"stretch","label":"Linear · stretch only"}));
+            if w.min(h) >= 256 {
+                modes.push(json!({"id":"linear","label":"Linear · full processing"}));
+            }
+        }
         println!(
             "@scan {}",
             json!({"target":target,"camera":format,"filter":"RGB","count":1,"exposure":0.0,
             "flagged":0,"duplicates":0,"digest":digest,"starNet":false,"look":"galaxy","reason":"Imported RGB image",
-            "imageFormat":format,"width":w,"height":h,"displayOnly":display_only,"calibrate":profile.is_some()})
+            "modes":modes,"imageFormat":format,"width":w,"height":h,"displayOnly":display_only,"calibrate":profile.is_some()})
         );
         return Ok(());
     };
@@ -147,7 +154,7 @@ pub(super) fn import(q: Request, source: &Path) -> Result<()> {
     } else {
         fresh_work(&dir, source, None)?
     };
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "linux", windows))]
     let _lock = lock_project(&work)?;
     if !resume {
         let mut config = format!("[target]\nname = {}\n", toml::Value::String(target.into()));
