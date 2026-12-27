@@ -72,3 +72,80 @@ func checkKeyboardToggle() {
     precondition(!matches(98,[]) && !matches(98,[.command]))
     precondition(!matches(48,[]) && !matches(48,[.shift]))
 }
+
+private struct KeyboardEllipseFixture: View {
+    let image: NSImage
+    let changed: (EllipseDraft) -> Void
+    @State private var draft = EllipseDraft()
+    var body: some View {
+        DrawEllipse(image:image,draft:$draft,commit:{ _ in fatalError("Arrow key committed the draft") })
+            .onChange(of:draft.rect) { _,_ in changed(draft) }
+    }
+}
+
+// Dispatch through AppKit, including the distinction between Command-1
+// (select a point) and 1 (change the mask). No desktop access is needed.
+func checkCurveKeyboard(_ session: Session) {
+    let window = NSWindow(contentRect:NSRect(x:0,y:0,width:305,height:345),
+                          styleMask:.borderless,backing:.buffered,defer:false)
+    var edits: Settings = [:], drawing = false, renders = 0
+    let host = NSHostingView(rootView:Curves(histogram:session.image,
+        values:Binding(get:{edits},set:{edits=$0}),
+        drawing:Binding(get:{drawing},set:{drawing=$0}),
+        ellipse:.constant(EllipseDraft()),mask:.constant(false),render:{renders += 1}))
+    window.contentView = host
+    func press(_ key: String, _ code: UInt16, _ mods: NSEvent.ModifierFlags = []) {
+        RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+        host.layoutSubtreeIfNeeded()
+        let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:mods,
+            timestamp:0,windowNumber:window.windowNumber,context:nil,characters:key,
+            charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!
+        precondition(window.performKeyEquivalent(with:event), "Unhandled curve key \(key)")
+    }
+    press("1",18,.command)
+    press("=",24)
+    press("3",20,.command)
+    press("-",27)
+    press("2",19,.command)
+    press("=",24)
+    precondition(edits == ["curveRGB1":0.1,"curveRGB2":0.1,"curveRGB3":-0.1] && renders == 3)
+    press("1",18)
+    press("d",2)
+    precondition(edits["maskMode"] == 1 && drawing && renders == 4)
+    window.contentView = nil
+
+    var draft = EllipseDraft()
+    let photo = NSHostingView(rootView:KeyboardEllipseFixture(image:session.image) { draft = $0 })
+    window.contentView = photo
+    func arrow(_ key: String, _ code: UInt16, resize: Bool = false) {
+        RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+        photo.layoutSubtreeIfNeeded()
+        let flags: NSEvent.ModifierFlags = resize ? [.numericPad,.function,.shift] : [.numericPad,.function]
+        let event = NSEvent.keyEvent(with:.keyDown,location:.zero,modifierFlags:flags,
+            timestamp:0,windowNumber:window.windowNumber,context:nil,characters:key,
+            charactersIgnoringModifiers:key,isARepeat:false,keyCode:code)!
+        window.sendEvent(event)
+    }
+    arrow("\u{f703}",124) // right
+    arrow("\u{f700}",126) // up
+    arrow("\u{f702}",123,resize:true) // narrower
+    arrow("\u{f701}",125,resize:true) // taller
+    RunLoop.current.run(until:Date().addingTimeInterval(0.05))
+    precondition(draft.x == 0.51 && draft.y == 0.49 && draft.width == 0.49 && draft.height == 0.51)
+    window.contentView = nil
+    // Round-trip a draft through the cropped photograph's source coordinates.
+    let settings = ellipseSettings(draft.rect,item:session)
+    let restored = EllipseDraft(item:session,values:settings)
+    precondition(abs(restored.x-draft.x) < 1e-9 && abs(restored.y-draft.y) < 1e-9)
+    precondition(abs(restored.width-draft.width) < 1e-9 && abs(restored.height-draft.height) < 1e-9)
+    draft.set(\.x,1)
+    draft.set(\.y,0)
+    precondition(draft.rect.maxX == 1 && draft.rect.minY == 0)
+    draft.set(\.height,0)
+    precondition(draft.height == 0.01)
+    draft.set(\.width,1)
+    draft.set(\.height,1)
+    draft.nudge(.leftArrow,resize:false)
+    precondition(draft.rect == CGRect(x:0,y:0,width:1,height:1))
+    print("Curve shortcuts and cropped keyboard ellipse checks passed")
+}

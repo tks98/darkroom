@@ -19,6 +19,7 @@ struct SelectiveSheet: View {
     let base: NSImage
     var curves:Bool { library.curves }
     @State private var drawing=false
+    @State private var ellipse = EllipseDraft()
     @State private var region = Region.subject
     @State private var proposal: Settings = [:]
     @State private var mask = false
@@ -36,17 +37,12 @@ struct SelectiveSheet: View {
             HStack {
                 Label(curves ? "Curves & levels" : "Selective edits",systemImage:"circle.lefthalf.filled").font(.title2.bold())
                 Spacer()
-                Text(curves ? "Drag curve points or orange levels · Sampled RGB output" : "Automatic masks · On this Mac").foregroundStyle(.secondary)
+                Text(curves ? (drawing ? "Adjust the outline or drag to replace it" : "⌘1–3 select a curve point · − / + adjust") : "Automatic masks · On this Mac").foregroundStyle(.secondary)
             }
             HStack(spacing:18) {
                 VStack {
                     if drawing {
-                        DrawEllipse(image:base) { box in
-                            proposal.merge(ellipseSettings(box,item:item)) { _,v in v }
-                            if proposal["maskMode"] == 0 {proposal["maskMode"]=1}
-                            drawing=false; mask=true; render()
-                        }
-                        Text("Drag across the image to draw an ellipse.").foregroundStyle(.cyan)
+                        DrawEllipse(image:base,draft:$ellipse,commit:useEllipse)
                     } else {
                     FrameView(image:image ?? base, before:compare && !mask && image != nil ? base : nil,
                               split:$split,position:$position)
@@ -61,7 +57,7 @@ struct SelectiveSheet: View {
                     }
                 }
                 if curves {
-                    Curves(histogram:mask ? base : image ?? base,values:$proposal,drawing:$drawing,mask:$mask,render:render)
+                    Curves(histogram:mask ? base : image ?? base,values:$proposal,drawing:$drawing,ellipse:$ellipse,mask:$mask,render:render)
                 } else {
                 VStack(alignment:.leading,spacing:9) {
                     HStack(spacing:5) {
@@ -109,7 +105,10 @@ struct SelectiveSheet: View {
                 }
             }
             HStack {
-                if operation != nil {
+                if drawing {
+                    Text("Return previews the mask. Escape keeps the previous ellipse.")
+                        .foregroundStyle(.secondary)
+                } else if operation != nil {
                     ProgressView().controlSize(.small)
                     Text(mask ? "Finding regions…" : "Rendering full resolution…")
                 } else if let failure {
@@ -120,15 +119,31 @@ struct SelectiveSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
-                Button("Apply") {
-                    if !mask, let result { library.acceptPreview(result,settings:proposal,source:item) }
-                    close()
-                }.keyboardShortcut(.defaultAction).disabled(drawing || mask || result == nil)
+                if drawing {
+                    Button("Cancel drawing") { drawing=false }.keyboardShortcut(.cancelAction)
+                    Button("Use ellipse") { useEllipse(ellipse.rect) }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
+                    Button("Apply") {
+                        if !mask, let result { library.acceptPreview(result,settings:proposal,source:item) }
+                        close()
+                    }.keyboardShortcut(.defaultAction).disabled(mask || result == nil)
+                }
             }
         }.padding(18).frame(width:840,height:450)
         .onAppear { proposal = item.values }
+        .onChange(of:drawing) { _,active in
+            if active { ellipse = EllipseDraft(item:item,values:proposal) }
+        }
         .onDisappear { operation?.cancel() }
+    }
+
+    private func useEllipse(_ box: CGRect) {
+        proposal.merge(ellipseSettings(box,item:item)) { _,v in v }
+        if proposal["maskMode",default:0] == 0 { proposal["maskMode"] = 1 }
+        drawing = false
+        mask = true
+        render()
     }
 
     private func control(_ title:String,_ key:String) -> some View {

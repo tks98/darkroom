@@ -242,6 +242,8 @@ Choose **Looks → Curves and Levels** (⇧⌘U), or open **Advanced → Curves,
 
 Earlier histories load with neutral curves.
 
+**Keyboard controls in the Beta 4 development build.** Press ⌘1, ⌘2 or ⌘3 to select the 25%, 50% or 75% point, then = to raise it or − to lower it. Press D to draw an ellipse. Use the arrow keys on the photograph to move it or hold Shift with an arrow key to change its width or height. The position and size sliders provide the same adjustments. Press Return to preview the mask or Escape to keep the previous ellipse. Moving the outline does not render a new preview until you confirm it.
+
 ## Live drafts
 
 With **Live drafts** on, Metal estimates changes to brightness, black point, saturation, green removal and colour noise reduction while you move the sliders. The orange **Live draft** badge identifies this temporary image. Switch drafts off for full renders only. This preference is local to this Mac.

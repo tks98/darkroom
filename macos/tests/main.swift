@@ -202,6 +202,7 @@ restored.applyCrop(framing.box)
 wait { restored.canFrame }
 precondition(restored.shown?.size == framing.box.size)
 let cropped = try Session(work)
+checkCurveKeyboard(cropped)
 precondition(cropped.values == restored.current!.values)
 precondition(Look.dramatic.settings(cropped)["cropX"] == 32)
 restored.beginCrop()
