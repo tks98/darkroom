@@ -1,13 +1,11 @@
-# Shared desktop editing in Beta 2
+# Shared desktop editing in Beta 3
 
-These tools are in [Desktop Beta 2](releases/desktop-beta.2.md). For Mac, see [one editing session](../macos/README.md#one-editing-session).
+These tools are in [Desktop Beta 3](releases/desktop-beta.3.md). For Mac, see [one editing session](../macos/README.md#one-editing-session).
 
-## Beta 3 source builds
-
-The published Beta 2 builds keep the behaviour described below. For the [Beta 3 candidates](releases/beta3-desktop-checks.md), these details have changed.
+## Recovery, setup and export
 
 - Interrupted project with a saved photograph? Choose **View** on Linux or open the pending project on Windows. On Mac choose **View last photograph read-only** in the recovery menu. A verified preview can be from an earlier attempt. Resume still needs the originals. Older standalone imports can lack the finish record needed for this check.
-- Full processing needs setup files. Opening a finished photo, editing an already stretched image and stretch-only import can work without those downloads. Cancel stops the setup batch. Retry uses files that finished verification.
+- Full processing needs setup files. Opening a finished photo, editing an already stretched image and stretch-only import can work without those downloads. On Windows and Linux, Cancel stops the setup batch. On Mac, **Stop after this file** finishes the current file first. Retry uses files that finished verification.
 - In Windows and Linux, choose the export format first. Leave off the extension or use a matching one. The app refuses conflicting extensions and existing files. Project JPEG export strips private metadata without recompressing the scans. Project TIFF preserves the original file, which can contain private information. Use the editor to export the current adjustments.
 
 ## Try it on Windows or Linux
@@ -34,7 +32,7 @@ The helper reads one JSON request from standard input for `--editor`. Its result
 
 - `open` checks both finished files and returns schema 1, a revision, controls, available looks, preview views and named versions. Windows and Linux generate their panels from these controls. Mac reads the same look values through its existing workspace request and retains its native controls and preview cache.
 - `preview`, `guide`, `looks`, `save` and `export` require the revision. Submit absolute numeric settings in `edits`. The helper rejects invalid controls and empty crops. The preview response carries a bounded history. Send it back with step −1 or +1 to undo or redo. Keep the latest successful response only.
-- In the Beta 3 source build, apply changed exclusions with `scan_detail=calibration`, the same group, the original `groupDigest` as `group_digest`, and the complete list of excluded indices. Keep the previous review until this succeeds. Display the returned dark and temperature difference. Process and resume with the resulting digest and exclusions.
+- Apply changed exclusions with `scan_detail=calibration`, the same group, the original `groupDigest` as `group_digest`, and the complete list of excluded indices. Keep the previous review until this succeeds. Display the returned dark and temperature difference. Process and resume with the resulting digest and exclusions.
 - Use `--session` with `scan_detail=review`, the selected group and its digest to fetch the ordered review cards on demand. Send the excluded zero-based indices with processing and recovery requests. Changing the group clears the selection.
 - `canvas` selects the crop, comparison or sky preview. For comparison, send the optional reference recipe. Both sides use the current crop. Request a catalogue download only on explicit action. Native clients draw the divider and sky overlays. They stay out of the exported pixels.
 - `before` and `mask` are preview-only. The helper renders before cropping so the local mask stays anchored to the image. Preview JPEGs have a maximum edge of 1,440 pixels. The five look thumbnails are generated serially on demand. Renders still use full-resolution inputs and can be slow on large mosaics.

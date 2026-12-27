@@ -1,10 +1,10 @@
 # Desktop releases
 
-[Desktop Beta 2](desktop-beta.2.md) covers the upgrade, requirements and changes across all three apps.
-
-[Beta 3 candidate checks](beta3-desktop-checks.md) track work on the development branch. Beta 2 remains the public download.
+[Desktop Beta 3](desktop-beta.3.md) covers installation, upgrade and known limitations. See the [installer and hardware checks](beta3-desktop-checks.md) and [previous release](desktop-beta.2.md).
 
 ## Combined release
+
+[Desktop Beta 3](https://github.com/tks98/darkroom/releases/tag/desktop-beta.3) groups [Mac Build 27](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.3-build.27), [Windows Build 21](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.3-build.21) and [Linux Build 20](https://github.com/tks98/darkroom/releases/tag/linux-0.1.0-beta.3-build.20). The Mac source archive includes the final export guidance. Windows and Linux share a source archive. Use the named archives listed in the release for the matching installer sources.
 
 [Desktop Beta 2](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2) groups [Mac Build 25](https://github.com/tks98/darkroom/releases/tag/macos-0.1.0-beta.2-build.25), [Windows Build 20](https://github.com/tks98/darkroom/releases/tag/windows-0.1.0-beta.2-build.20) and [Linux Build 19](https://github.com/tks98/darkroom/releases/tag/linux-0.1.0-beta.2-build.19). All three packages use the [same source revision](https://github.com/tks98/darkroom/tree/018b44fe3f96a2356aa3311e3549d251e613e41b). The combined tag also includes the final documentation. See [hardware and upgrade results](beta2-desktop-checks.md#frozen-installer-upgrades).
 

@@ -1,8 +1,8 @@
-# Darkroom for Mac · Beta 2 (Build 25)
+# Darkroom for Mac · Beta 3 (Build 27)
 
 This walkthrough follows 36 exposures of the Orion Nebula from a Seestar S30 Pro. You can follow along with your own S30, S30 Pro or S50 folder. If you already have a stack or a finished picture, skip to [Import a photograph](#import-a-photograph).
 
-**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. [Download the public beta](https://github.com/tks98/darkroom/releases/tag/desktop-beta.2) and follow the [installation instructions](../docs/install.md#darkroom-for-mac). The beta is ad hoc signed and has no Apple notarization. Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
+**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. [Download the public beta](https://github.com/tks98/darkroom/releases/tag/desktop-beta.3) and follow the [installation instructions](../docs/install.md#darkroom-for-mac). The beta is ad hoc signed and has no Apple notarization. Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
 
 [Set up](#first-launch) · [Choose a folder](#from-exposures-to-a-photograph) · [Export](#export-a-photograph) · [Edit](#one-editing-session) · [Add a night](#living-projects) · [Resume](#recover-an-interrupted-import) · [Build from source](#build-from-source)
 
@@ -325,13 +325,13 @@ Darkroom checks the saved project, input selection and calibration, then verifie
 
 Recovery is available for jobs started by this version of the app once initialization finishes. If initialization was interrupted or the project settings, folder or inputs changed, start a new import. **Dismiss and keep files** removes the recovery card only. The local library index and the project's hidden `.darkroom-import.json` file are private.
 
-### In Beta 2
+### Reopen a project
 
-[Build 25](../docs/releases/desktop-beta.2.md) can reopen a finished exposure project without the original drive. If you prepare a CLI work folder for editing, save the finish settings in `darkroom.toml` before processing. For example, set `stars = "keep"` under `[finish]` when skipping StarNet. One-time CLI overrides do not update the recipe the editor reads. Changing that recipe after editing can create a separate history.
+[Build 27](../docs/releases/desktop-beta.3.md) can reopen a finished exposure project without the original drive. If you prepare a CLI work folder for editing, save the finish settings in `darkroom.toml` before processing. For example, set `stars = "keep"` under `[finish]` when skipping StarNet. One-time CLI overrides do not update the recipe the editor reads. Changing that recipe after editing can create a separate history.
 
 For an exposure folder, **Resume processing** checks completed stages as described above. For a single image, **Restart processing** reads the original and runs the whole job again.
 
-In Build 25, Darkroom automatically retries once if Core ML stops with a specific tensor shape error during noise reduction. It checks the saved exposure project before continuing. If the retry fails, the project stays in the library. Cancelling processing stops the retry too.
+Darkroom automatically retries once if Core ML stops with a specific tensor shape error during noise reduction. It checks the saved exposure project before continuing. If the retry fails, the project stays in the library. Cancelling processing stops the retry too.
 
 If you see **Recover your library**, close other copies of Darkroom. Check that you can access the folder under **Show library folder**, then choose **Retry**. If the index is damaged, compare the project and import counts under **Restore backup** and **Keep readable entries**. Choose the list you want to use. **Start an empty library** appears only when neither list is available. Darkroom keeps the old index files in a private `Recovery-…` folder under Application Support → Darkroom. Your project folders and edit histories stay in place.
 
@@ -339,7 +339,7 @@ If you rename a project and later move it back, Darkroom follows the latest edit
 
 ## Edit history and recovery
 
-**Beta 3 source build.** If a save fails, Darkroom keeps the changes in memory and retries before leaving. Choose **Stay** to keep editing or **Retry** after freeing space. **Discard Unsaved Edits** drops the changes since the last successful save. A warning about the backup alone means your primary edits are already saved. If the history changed elsewhere, keep the project open and export a separate copy before discarding anything.
+**Unsaved changes.** If a save fails, Darkroom keeps the changes in memory and retries before leaving. Choose **Stay** to keep editing or **Retry** after freeing space. **Discard Unsaved Edits** drops the changes since the last successful save. A warning about the backup alone means your primary edits are already saved. If the history changed elsewhere, keep the project open and export a separate copy before discarding anything.
 
 The editor keeps undo steps and named versions in Application Support, separate from the originals. **File → Show Edit History in Finder** reveals the private history location. Back up this folder as well as the project. A version still needs the original project files to render.
 
@@ -434,13 +434,13 @@ Packaging uses Python 3.9 or later and dmgbuild. Neither is required to run Dark
 
 On the first build, the packager downloads [supplemental licence texts](../docs/releases/README.md#checking-licences-and-source) over HTTPS and verifies each SHA-256 digest. It reuses verified files in `target/notice-cache`. A different ONNX Runtime archive or a change to the reviewed notices stops packaging. Use a clean checkout for a source link to the exact commit.
 
-Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 25. The CLI has its own version. **About Darkroom** identifies the build.
+Open the local disk image in `target/beta` and copy **Darkroom Beta** to Applications. The app targets macOS 14 or later on Apple silicon. The native app version is 0.1.0, build 27. The CLI has its own version. **About Darkroom** identifies the build.
 
 The script uses a fresh staging directory. It compiles the Swift app and Rust helper, checks deployment targets and linked libraries, signs the helper and bundle locally with the hardened runtime, then mounts the disk image read-only and verifies the copy inside. The image includes a tester guide and an Applications shortcut. Downloaded models, StarNet and projects are excluded.
 
 The mounted app must match the expected version, build and bundle identifier. The script runs its setup helper with an empty home and cache. It checks for a working runtime and exactly three missing downloads in order — background correction, denoising and colour profiles. This check downloads nothing.
 
-**Signing.** Build 25 uses ad hoc signing. macOS may block the first launch. See [installation instructions](../docs/install.md#darkroom-for-mac). For a future notarized release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+**Signing.** Build 27 uses ad hoc signing. macOS may block the first launch. See [installation instructions](../docs/install.md#darkroom-for-mac). For a future notarized release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 See the [Mac release checklist](../docs/releases/README.md) for distribution.
 
@@ -475,7 +475,7 @@ The screenshots show native views from Builds 22 and 23 with a real M42 project.
 <details>
 <summary>Changes in Builds 16–24</summary>
 
-**Build 25** includes source information and third-party notices in the app. See the [Beta 2 release notes](../docs/releases/desktop-beta.2.md).
+**Build 27** explains what to do when an external drive cannot save safely. Export to a local folder and copy the result in Finder. The build includes source information and third-party notices in the app. See the [Beta 3 release notes](../docs/releases/desktop-beta.3.md).
 
 **Build 23** keeps the project status on one line at custom zoom levels. See the [zoom and export checks](../docs/beta-ui-review.md#build-23-zoom-and-export).
 

@@ -448,7 +448,7 @@ The [performance checks](performance.md#gpu-rejection-precision) include full se
 
 ## Beta 3 source
 
-This development branch addresses [audit items A–F](beta-3-engineering-audit.md). Beta 2 remains the published desktop release.
+[Desktop Beta 3](releases/desktop-beta.3.md) addresses [audit items A–I](beta-3-engineering-audit.md). See the [installer checks](releases/beta3-desktop-checks.md) for recovery previews, setup cancellation and safe exports.
 
 - Mac retries failed primary saves before leaving. The window and application delegates protect pending versions, undo and redo. Backup-only failures still allow navigation.
 - Standalone imports now record finish completion and both file hashes. The Mac checks the TIFF bytes it loads and preserves legacy TIFF-only access. Reusing a stage requires verified downstream pixels. A changed source TIFF also blocks rendering new finish edits against a different image.
