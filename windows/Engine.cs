@@ -35,6 +35,11 @@ internal static class Engine
         return result;
     }
 
+    // Killing the helper mid-line yields a truncated final JSON string. Ignore
+    // it during cancellation so Run still drains both pipes and waits for exit.
+    internal static JsonElement ParseScan(string line, CancellationToken token) =>
+        token.IsCancellationRequested ? default : JsonSerializer.Deserialize<JsonElement>(line.AsSpan(6));
+
     // A single request owns its process. Arguments and JSON stay separate,
     // including for paths containing whitespace and non-ASCII characters.
     internal static async Task<JsonElement> Run(string[] args, object? request,
@@ -77,7 +82,7 @@ internal static class Engine
         }
         while (await proc.StandardOutput.ReadLineAsync() is string line)
         {
-            if (line.StartsWith("@scan ")) result = JsonSerializer.Deserialize<JsonElement>(line.AsSpan(6));
+            if (line.StartsWith("@scan ")) result = ParseScan(line, token);
             else if (line.StartsWith("@stage ") || line.StartsWith("@progress ") ||
                      line.StartsWith("bge backend: ") || line.StartsWith("denoise backend: ") ||
                      line.StartsWith("deconvolution backend: ")) report(line);

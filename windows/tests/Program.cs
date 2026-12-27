@@ -24,4 +24,11 @@ try {
     Engine.IndexCards(cards, new CancellationToken(canceled: true));
     throw new Exception("Cancelled review kept loading.");
 } catch (OperationCanceledException) { }
-Console.WriteLine("PASS. Elapsed time, 3,000 review cards and cancellation.");
+const string interrupted = "@scan {\"cards\":[{\"jpeg\":\"YmF";
+if (Engine.ParseScan(interrupted, new CancellationToken(canceled: true)).ValueKind != JsonValueKind.Undefined)
+    throw new Exception("Cancelled review accepted a partial response.");
+try {
+    Engine.ParseScan(interrupted, CancellationToken.None);
+    throw new Exception("Unexpected truncation should fail.");
+} catch (JsonException) { }
+Console.WriteLine("PASS. Elapsed time, 3,000 review cards and cancellation during read and indexing.");
