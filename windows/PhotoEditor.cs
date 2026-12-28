@@ -66,6 +66,7 @@ internal sealed partial class PhotoEditor
         view.Children.Add(scroll);
         AutomationProperties.SetName(picture, "Photograph preview");
         AutomationProperties.SetName(name, "Version name");
+        AutomationProperties.SetName(saved, "Saved versions");
         var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         nav.Children.Add(undo);
         nav.Children.Add(redo);

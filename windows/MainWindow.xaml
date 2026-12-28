@@ -27,10 +27,10 @@
      <TextBlock x:Name="Heading" Text="Get started" TextWrapping="Wrap" Style="{StaticResource TitleTextBlockStyle}"/>
      <TextBlock x:Name="Details" TextWrapping="Wrap" Text="Darkroom will check your exposures and recommend a look. Your originals stay untouched."/>
      <Button x:Name="OpenImage" Click="ChooseImage" Content="Open a single image"/>
-     <ComboBox x:Name="Groups" Header="Exposure group" HorizontalAlignment="Stretch" Visibility="Collapsed" SelectionChanged="SelectGroup"/>
+     <ComboBox x:Name="Groups" Header="Exposure group" AutomationProperties.Name="Exposure group" HorizontalAlignment="Stretch" Visibility="Collapsed" SelectionChanged="SelectGroup"/>
      <StackPanel x:Name="Options" Spacing="10" Visibility="Collapsed">
-      <ComboBox x:Name="Recipe" SelectionChanged="RecipeChanged" Header="Processing" HorizontalAlignment="Stretch"/>
-      <ComboBox x:Name="Look" Header="Look" HorizontalAlignment="Stretch">
+      <ComboBox x:Name="Recipe" SelectionChanged="RecipeChanged" Header="Processing" AutomationProperties.Name="Processing" HorizontalAlignment="Stretch"/>
+      <ComboBox x:Name="Look" Header="Look" AutomationProperties.Name="Look" HorizontalAlignment="Stretch">
        <x:String>Galaxy</x:String><x:String>Nebula</x:String><x:String>Cluster</x:String>
       </ComboBox>
       <TextBlock x:Name="Advice" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -41,8 +41,8 @@
      <Button x:Name="Resume" Click="ResumeProject" Content="Resume processing" Visibility="Collapsed" Style="{StaticResource AccentButtonStyle}"/>
      <StackPanel x:Name="Exports" Visibility="Collapsed" Spacing="10">
       <TextBlock Text="Share a JPEG without camera metadata. The original 16-bit TIFF may contain private metadata." TextWrapping="Wrap"/>
-      <Button Click="Export" Tag="jpg" Content="Export JPEG" Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
-      <Button Click="Export" Tag="tif" Content="Export 16-bit TIFF"/>
+      <Button x:Name="ExportJpeg" Click="Export" Tag="jpg" Content="Export JPEG" AutomationProperties.HelpText="Share a JPEG without camera metadata." Style="{StaticResource AccentButtonStyle}" HorizontalAlignment="Stretch"/>
+      <Button Click="Export" Tag="tif" Content="Export 16-bit TIFF" AutomationProperties.HelpText="The original TIFF may contain private metadata."/>
       <Button Click="EditPhoto" Content="Edit and compare"/>
       <Button x:Name="Prior" Click="PreviousProject" Content="Open previous project" Visibility="Collapsed"/>
       <Button x:Name="Additional" Click="AddNight" Content="Add another night"/>

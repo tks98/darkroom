@@ -25,6 +25,8 @@ public sealed partial class MainWindow : Window
     private readonly Stopwatch elapsed = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(1) };
     private string phase = "";
+    // Controls are disabled during a job. Move focus only once the next screen is usable.
+    private Control? resultFocus;
     private string availableHardware = "";
     private static readonly string[] Looks = ["galaxy", "nebula", "cluster"];
 
@@ -109,6 +111,7 @@ public sealed partial class MainWindow : Window
         if (active != null || closed) return;
         using var cts = active = new();
         var previous = FocusManager.GetFocusedElement(Body.XamlRoot) as Control;
+        resultFocus = null;
         SetCommands(false);
         Cancel.Visibility = cancel ? Visibility.Visible : Visibility.Collapsed;
         Progress.Visibility = Visibility.Visible;
@@ -138,7 +141,10 @@ public sealed partial class MainWindow : Window
             UpdateProcessingAvailability();
             if (!closed) {
                 if (Activity.Text.Length > 0) Announcements.Speak(Activity);
-                if (previous == Download || previous == Check) {
+                if (resultFocus != null) {
+                    previous = resultFocus.IsEnabled ? resultFocus :
+                        Download.Visibility == Visibility.Visible ? Download : Check;
+                } else if (previous == Download || previous == Check) {
                     if (Resume.Visibility == Visibility.Visible && Resume.IsEnabled) previous = Resume;
                     else if (Options.Visibility == Visibility.Visible && ProcessButton.IsEnabled) previous = ProcessButton;
                     else if (Download.Visibility != Visibility.Visible) previous = Check;
@@ -206,6 +212,7 @@ public sealed partial class MainWindow : Window
             : missing.Length == 0 ? "Models and colour profiles ready."
             : bytes == 0 ? "Download the camera colour profiles before processing."
             : $"Download processing files (about {Math.Ceiling(bytes / 1e6)} MB plus profiles).";
+        Announcements.Speak(Setup);
     }
 
     private async void Fetch(object sender, RoutedEventArgs e) =>
@@ -367,6 +374,7 @@ public sealed partial class MainWindow : Window
                     $"{info.GetProperty("camera")} · {info.GetProperty("width")} × {info.GetProperty("height")}");
             }
             Groups.Visibility = Visibility.Visible;
+            resultFocus = Groups;
             Details.Text = "Choose one set of compatible exposures.";
             CanvasMessage("Choose an exposure group", "Select a group to check the frames and get a recommended look.");
             return;
@@ -381,6 +389,7 @@ public sealed partial class MainWindow : Window
             Recipe.Items.Add(mode.GetProperty("label").GetString());
         }
         Recipe.SelectedIndex = selected;
+        resultFocus = Recipe;
         ReviewFrames.Visibility = Look.Visibility = Visibility.Visible;
         if (scan.TryGetProperty("imageFormat", out var format)) {
             ReviewFrames.Visibility = Look.Visibility = Visibility.Collapsed;
@@ -481,6 +490,7 @@ public sealed partial class MainWindow : Window
         CanvasMessage(item.Title, "Resume processing to check saved progress and continue.");
         Options.Visibility = Groups.Visibility = Exports.Visibility = Visibility.Collapsed;
         Resume.Visibility = Visibility.Visible;
+        resultFocus = Resume;
         Heading.Text = item.Title;
         Details.Text = $"Processing interrupted · {item.ImageMode ?? item.Look}\nResume to check your originals and reuse completed stages.\n{item.Source}";
     }
@@ -658,6 +668,7 @@ public sealed partial class MainWindow : Window
         Photo.Source = new BitmapImage(new Uri(jpeg));
         Welcome.Visibility = Options.Visibility = Groups.Visibility = Visibility.Collapsed;
         Exports.Visibility = Visibility.Visible;
+        resultFocus = ExportJpeg;
     }
 
     private async void Reveal(object sender, RoutedEventArgs e) =>

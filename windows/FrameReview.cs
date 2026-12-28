@@ -41,6 +41,7 @@ internal static class FrameReview
         async Task Update() {
             metrics.Text = cards[Current()].Caption;
             AutomationProperties.SetHelpText(index, metrics.Text);
+            AutomationProperties.SetHelpText(keep, metrics.Text);
             Summary();
             preview.Source = null;
             // Keep at most one bitmap decode in flight while scrubbing or
@@ -59,6 +60,8 @@ internal static class FrameReview
                         if (closed) return;
                         if (row != Current()) continue;
                         metrics.Text += "\nNo thumbnail available.";
+                        AutomationProperties.SetHelpText(index, metrics.Text);
+                        AutomationProperties.SetHelpText(keep, metrics.Text);
                     }
                     Announcements.Speak(metrics);
                     break;

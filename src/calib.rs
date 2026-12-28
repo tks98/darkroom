@@ -11,7 +11,7 @@ use sha1::{Digest, Sha1};
 
 use crate::darks::{self, Survey, WARN_TEMP_DIFF};
 use crate::error::{Result, StageError};
-use crate::fits::{read_fits, write_mono_f32_fits};
+use crate::fits::{checked_pixel_bytes, read_fits, read_fits_rows, read_header, write_mono_f32_fits};
 use crate::image_io::median_f32;
 use crate::paths::{logs_dir, resolve_path};
 
@@ -236,6 +236,10 @@ pub fn describe_calib(src: &Path, sv: &Survey, lights: Option<&Survey>) -> Strin
     }
 }
 
+// Target for decoded calibration bands and their raw FITS bytes together.
+// The output, optional bias and flat median samples are separate.
+const MASTER_BAND_BYTES: usize = 128 << 20;
+
 /// Pure-Rust Winsorized sigma-clipped master stacking for bias, dark, or flat frames.
 /// For flats, subtracts `master_bias` (if given) and applies multiplicative normalization per frame.
 pub fn stack_master_frames(
@@ -243,6 +247,16 @@ pub fn stack_master_frames(
     files: &[PathBuf],
     out_path: &Path,
     master_bias: Option<&Path>,
+) -> Result<()> {
+    stack_master_banded(kind, files, out_path, master_bias, MASTER_BAND_BYTES)
+}
+
+fn stack_master_banded(
+    kind: &str,
+    files: &[PathBuf],
+    out_path: &Path,
+    master_bias: Option<&Path>,
+    band_bytes: usize,
 ) -> Result<()> {
     if files.is_empty() {
         return Err(StageError::new(format!("no {kind} frames to stack")));
@@ -257,74 +271,113 @@ pub fn stack_master_frames(
         None
     };
 
-    let first = read_fits(&files[0])?;
-    let w = first.header.width;
-    let h = first.header.height;
+    let headers = files.par_iter().map(|path| {
+        let header = read_header(path)?;
+        checked_pixel_bytes(path, &header)?;
+        Ok(header)
+    }).collect::<Result<Vec<_>>>()?;
+    let ref_hdr = &headers[0];
+    let (w, h) = (ref_hdr.width, ref_hdr.height);
     let npix = w * h;
-    if first.header.channels != 1 {
+    if ref_hdr.channels != 1 {
         return Err(StageError::new(format!(
             "{}: expected 2D monochrome/CFA calibration frame, got {} channels",
-            files[0].display(),
-            first.header.channels
+            files[0].display(), ref_hdr.channels
         )));
     }
-    let ref_hdr = first.header.clone();
     if let Some(bias) = &bias_data {
         if bias.len() != npix {
             return Err(StageError::new("master bias size does not match the calibration frames"));
         }
     }
+    let pattern = ref_hdr.get_str("BAYERPAT").and_then(BayerPattern::parse);
+    let mut raw_bytes = 0;
+    for (path, hdr) in files.iter().zip(&headers) {
+        if let Some(pattern) = pattern {
+            pattern.check_header(hdr, path)?;
+        }
+        if hdr.width != w || hdr.height != h || hdr.channels != 1 {
+            return Err(StageError::new(format!(
+                "{}: calibration frame dimensions {}x{}x{} do not match {}x{}x1",
+                path.display(), hdr.width, hdr.height, hdr.channels, w, h
+            )));
+        }
+        raw_bytes = raw_bytes.max(hdr.bitpix.unsigned_abs() as usize / 8);
+    }
 
-    let mut frames: Vec<Vec<f32>> = files
-        .par_iter()
-        .map(|p| -> Result<Vec<f32>> {
-            let mut img = read_fits(p)?;
-            if let Some(pattern) = ref_hdr.get_str("BAYERPAT").and_then(BayerPattern::parse) {
-                pattern.check_header(&img.header, p)?;
-            }
-            if img.header.width != w || img.header.height != h || img.header.channels != 1 {
-                return Err(StageError::new(format!(
-                    "{}: calibration frame dimensions {}x{}x{} do not match {}x{}x1",
-                    p.display(),
-                    img.header.width,
-                    img.header.height,
-                    img.header.channels,
-                    w,
-                    h
-                )));
-            }
-            if let Some(ref b) = bias_data {
-                for (v, &bv) in img.data.iter_mut().zip(b.iter()) {
+    let n = files.len();
+    let pixels = band_bytes / (size_of::<f32>() + raw_bytes);
+    let band_rows = (pixels / n / w).clamp(1, h);
+    let read_band = |start: usize, frames: &mut [Vec<f32>], y: usize, rows: usize| {
+        frames.par_iter_mut().enumerate().try_for_each(|(i, frame)| -> Result<()> {
+            let hdr = &headers[start + i];
+            frame.resize(rows * w, 0.0);
+            read_fits_rows(
+                &files[start + i], hdr.data_offset, hdr.bitpix, hdr.bscale, hdr.bzero,
+                w, y, rows, &mut Vec::new(), frame,
+            )?;
+            if let Some(bias) = &bias_data {
+                for (v, &bv) in frame.iter_mut().zip(&bias[y * w..]) {
                     *v = (*v - bv).max(0.0);
                 }
             }
-            Ok(img.data)
+            Ok(())
         })
-        .collect::<Result<Vec<_>>>()?;
+    };
 
-    // For flats: multiplicative normalization to match first frame's median (like Siril -norm=mul)
-    if kind == "flats" {
-        let mut ref_med = {
-            let mut s: Vec<f32> = frames[0].iter().step_by(8).copied().collect();
-            median_f32(&mut s)
-        };
-        if ref_med <= 1e-6 {
-            ref_med = 1.0;
+    // Flats use every eighth pixel of each bias-corrected *whole* frame,
+    // starting at zero even for odd widths. When all frames fit, reuse the
+    // single read below. Otherwise measure medians in bounded batches first.
+    let mut medians = Vec::new();
+    if kind == "flats" && band_rows < h {
+        let batch = (pixels / npix).max(1);
+        let mut frames = vec![Vec::new(); batch];
+        for start in (0..n).step_by(batch) {
+            let group = &mut frames[..batch.min(n - start)];
+            read_band(start, group, 0, h)?;
+            medians.par_extend(group.par_iter().map(|frame| flat_median(frame)));
         }
-        frames.par_iter_mut().for_each(|f| {
-            let mut s: Vec<f32> = f.iter().step_by(8).copied().collect();
-            let m = median_f32(&mut s);
-            if m > 1e-6 {
-                let scale = ref_med / m;
-                for v in f.iter_mut() {
-                    *v *= scale;
-                }
-            }
-        });
     }
 
-    let n = frames.len();
+    let mut frames = vec![Vec::new(); n];
     let mut out = vec![0.0f32; npix];
+    for (band, dst) in out.chunks_mut(band_rows * w).enumerate() {
+        read_band(0, &mut frames, band * band_rows, dst.len() / w)?;
+        if kind == "flats" {
+            if medians.is_empty() {
+                medians.par_extend(frames.par_iter().map(|frame| flat_median(frame)));
+            }
+            let ref_med = if medians[0] <= 1e-6 { 1.0 } else { medians[0] };
+            frames.par_iter_mut().zip(&medians).for_each(|(frame, &m)| {
+                if m > 1e-6 {
+                    let scale = ref_med / m;
+                    for v in frame {
+                        *v *= scale;
+                    }
+                }
+            });
+        }
+        stack_master_band(&frames, dst);
+    }
+
+    write_mono_f32_fits(
+        out_path,
+        w,
+        h,
+        &out,
+        Some(ref_hdr),
+        Some(n),
+        &[format!("darkroom master_{kind} Winsorized stack ({n} frames)")],
+    )
+}
+
+fn flat_median(frame: &[f32]) -> f32 {
+    let mut samples: Vec<f32> = frame.iter().step_by(8).copied().collect();
+    median_f32(&mut samples)
+}
+
+fn stack_master_band(frames: &[Vec<f32>], out: &mut [f32]) {
+    let n = frames.len();
     out.par_iter_mut().enumerate().for_each(|(i, dst)| {
         if n <= 2 {
             let sum: f32 = frames.iter().map(|f| f[i]).sum();
@@ -372,7 +425,7 @@ pub fn stack_master_frames(
         let hi = center + 3.0 * sigma;
         let mut sum = 0.0f32;
         let mut cnt = 0usize;
-        for f in &frames {
+        for f in frames {
             let v = f[i];
             if v >= lo && v <= hi {
                 sum += v;
@@ -381,16 +434,6 @@ pub fn stack_master_frames(
         }
         *dst = if cnt > 0 { sum / cnt as f32 } else { center };
     });
-
-    write_mono_f32_fits(
-        out_path,
-        w,
-        h,
-        &out,
-        Some(&ref_hdr),
-        Some(n),
-        &[format!("darkroom master_{kind} Winsorized stack ({n} frames)")],
-    )
 }
 
 pub(crate) fn hash_frame_identity(h: &mut Sha1, path: &Path, name: &Path) -> Result<String> {
@@ -1336,6 +1379,81 @@ mod master_tests {
 
     fn build(work: &Path, flats: &Path, bias: Option<&Path>) -> Result<Calibration> {
         prepare(Some(work), None, None, bias, Some(flats), false, false, |_| {})
+    }
+
+    #[test]
+    fn banded_masters_match_whole_frames_including_flat_normalization() {
+        with_flats(|work, flats, bias| {
+            let (w, h) = (13, 11);
+            let offsets: Vec<_> = (0..w * h).map(|i| (i % 7) as f32 / 64.0).collect();
+            write_mono_f32_fits(bias, w, h, &offsets, None, None, &[]).unwrap();
+            let mut files = Vec::new();
+            for k in 0..7 {
+                let path = flats.join(format!("{k}.fit"));
+                let mut data: Vec<_> = (0..w * h)
+                    .map(|i| ((13 * k + 5 * i) % 127) as f32 / 128.0)
+                    .collect();
+                if k == 5 {
+                    data[4 * w + 1] = 12.0;
+                }
+                write_mono_f32_fits(&path, w, h, &data, None, None, &[]).unwrap();
+                if k == 1 {
+                    let mut bytes = fs::read(&path).unwrap();
+                    let card = bytes[..crate::fits::BLOCK].chunks_exact_mut(80)
+                        .find(|c| c.starts_with(b"BSCALE  ")).unwrap();
+                    card[10..30].copy_from_slice(format!("{:>20}", "5.0D-1").as_bytes());
+                    fs::write(&path, bytes).unwrap();
+                }
+                files.push(path);
+            }
+
+            let whole = work.with_extension("whole.fit");
+            let banded = work.with_extension("banded.fit");
+            for (kind, master_bias) in [("dark", None), ("flats", None), ("flats", Some(bias))] {
+                stack_master_frames(kind, &files, &whole, master_bias).unwrap();
+                // Four rows per band, three rows at the end and two flats per median batch.
+                stack_master_banded(kind, &files, &banded, master_bias, 4 * w * 8 * files.len()).unwrap();
+                assert_eq!(fs::read(&whole).unwrap(), fs::read(&banded).unwrap());
+            }
+
+            // Check the two-frame result independently using the whole-image decoder.
+            let mut pair = files[..2].iter().map(|path| {
+                let img = read_fits(path).unwrap();
+                img.data.iter().zip(&offsets).map(|(v, b)| (v - b).max(0.0)).collect::<Vec<_>>()
+            });
+            let a = pair.next().unwrap();
+            let b = pair.next().unwrap();
+            let median = |v: &[f32]| median_f32(&mut v.iter().step_by(8).copied().collect::<Vec<_>>());
+            let factor = median(&a) / median(&b);
+            let expected: Vec<_> = a.iter().zip(&b).map(|(x, y)| (x + y * factor) / 2.0).collect();
+            stack_master_banded("flats", &files[..2], &banded, Some(bias), 1).unwrap();
+            assert_eq!(read_fits(&banded).unwrap().data, expected);
+        });
+    }
+
+    #[test]
+    fn banded_master_rejects_bad_inputs_without_replacing_output() {
+        with_flats(|work, flats, _| {
+            let paths = [flats.join("one.fit"), flats.join("bad.fit")];
+            let out = work.with_extension("fit");
+            frame(&out, 0.125);
+            let original = fs::read(&out).unwrap();
+            let reject = |message: &str| {
+                let error = stack_master_banded("dark", &paths, &out, None, 1).unwrap_err();
+                assert!(error.to_string().contains(message), "{error}");
+                assert_eq!(fs::read(&out).unwrap(), original);
+            };
+            write_mono_f32_fits(&paths[1], 8, 32, &[0.0; 256], None, None, &[]).unwrap();
+            reject("dimensions");
+            frame(&paths[1], 0.5);
+            let mut bytes = fs::read(&paths[1]).unwrap();
+            let end = crate::fits::BLOCK + 256 * 4;
+            bytes[end - 4..end].copy_from_slice(&f32::NAN.to_be_bytes());
+            fs::write(&paths[1], &bytes).unwrap();
+            reject("non-finite FITS pixels");
+            fs::write(&paths[1], &bytes[..end - 1]).unwrap();
+            reject("truncated");
+        });
     }
 
     #[test]

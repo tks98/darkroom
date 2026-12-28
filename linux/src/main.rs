@@ -511,6 +511,7 @@ impl Window {
                             ui.empty.set_title(&s);
                         }
                         ui.progress.set_visible(false);
+                        ui.progress.update_property(&[gtk::accessible::Property::Label(&s)]);
                         phase = s;
                         percent.clear();
                     }
@@ -652,6 +653,7 @@ impl Window {
                 self.excluded.replace(excluded);
                 self.calibration_details(scan, *skip);
                 self.status.set_label("");
+                self.frames.grab_focus();
             }
             return;
         }
@@ -821,10 +823,18 @@ impl Window {
                 self.empty.set_description(Some("For full processing, choose Check setup to verify the required files without losing your selection."));
             }
         }
+        // Disabling the action panel during the job can leave focus on a
+        // hidden Cancel button. Land on the next choice once it is enabled.
+        let review = matches!(step, Step::Review(..));
+        let setup = matches!(step, Step::Setup(..) | Step::DarkIssue(..));
         self.mode.replace(step);
         self.update_review_action();
         if finished {
             self.jpeg.grab_focus();
+        } else if review && self.recipe.is_visible() {
+            self.recipe.grab_focus();
+        } else if review || setup {
+            self.primary.grab_focus();
         }
     }
 
@@ -1195,6 +1205,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     folder.set_visible(false);
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let primary = gtk::Button::with_label("Check setup");
+    primary.update_relation(&[gtk::accessible::Relation::DescribedBy(&[details.upcast_ref()])]);
     primary.add_css_class("suggested-action");
     let jpeg = gtk::Button::with_label("Export JPEG");
     jpeg.update_property(&[gtk::accessible::Property::Description(
@@ -1202,6 +1213,9 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     )]);
     jpeg.add_css_class("suggested-action");
     let tiff = gtk::Button::with_label("Export 16-bit TIFF");
+    tiff.update_property(&[gtk::accessible::Property::Description(
+        "The original TIFF may contain private metadata.",
+    )]);
     jpeg.set_visible(false);
     tiff.set_visible(false);
     let new = gtk::Button::with_label("New photograph");
@@ -1220,6 +1234,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let edit = gtk::Button::with_label("Edit and compare");
     let prior = gtk::Button::with_label("Open previous project");
     let frames = gtk::Button::with_label("Review frames…");
+    frames.update_relation(&[gtk::accessible::Relation::DescribedBy(&[details.upcast_ref()])]);
     prior.set_visible(false);
     frames.set_visible(false);
     let add = gtk::Button::with_label("Add another night");

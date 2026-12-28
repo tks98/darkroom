@@ -1434,6 +1434,7 @@ pub(crate) fn run_stack_mode(
         ("Rayon CPU".to_string(), r, g, b)
     };
 
+    store.log_reads(&mut log);
     drop(store);
 
     // Output normalization matching Siril `-output_norm`: rescale [min, max] of populated

@@ -53,6 +53,10 @@ In Beta 3, **Unavailable** means Darkroom could not find the checkpoint for an u
 
 The library index lives in `$XDG_DATA_HOME/darkroom/library` (normally `~/.local/share/darkroom/library`). It contains local paths. Keep it private and back it up with your Pictures projects. Restore both at their original locations.
 
+## Check exposure accessibility
+
+In the GNOME test session, open **Review frames**. Run `/usr/bin/python3 linux/test-review.py` from the repository root and return to the dialog within five seconds. The [read-only check](test-review.py) uses AT-SPI to compare the exposure number, inclusion label, keyboard focus and quality descriptions. Repeat after pressing End and Tab. With Orca running, also listen for the selected exposure, inclusion state and warnings. The script checks what the app exposes to assistive technology, and cannot verify speech.
+
 ## Build an Ubuntu test package
 
 Run `bash linux/package-deb.sh` from the repository root on Ubuntu 24.04 amd64. It builds the app and helper, verifies notices and creates the test package and checksum in `dist/`. Keep the package and its checksum together. From that directory run the following commands, stopping if verification fails.

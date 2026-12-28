@@ -57,6 +57,8 @@ pub fn show(ui: &Rc<Window>, cards: Vec<Value>) {
     index.set_sensitive(count > 1);
     panel.append(&index);
     let include = gtk::CheckButton::new();
+    // With a single exposure the scale is disabled and focus goes straight here.
+    include.update_relation(&[gtk::accessible::Relation::DescribedBy(&[info.upcast_ref()])]);
     panel.append(&include);
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
     let all = gtk::Button::with_label("Include all");

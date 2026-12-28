@@ -46,6 +46,9 @@ function Check-Position([int]$Expected) {
     if ($range.Current.Value -ne $Expected) {
         throw "Expected exposure $Expected, got $($range.Current.Value)"
     }
+    if ($slider.Current.Name -ne 'Exposure number' -or [string]::IsNullOrWhiteSpace($slider.Current.HelpText)) {
+        throw "Missing exposure name or quality description at $Expected"
+    }
 }
 
 $review = Wait-Control 'ReviewFrames'
@@ -68,6 +71,10 @@ Send-ReviewKey $slider '{END}'
 Check-Position $Count
 Send-ReviewKey $slider '{TAB}'
 $include = Wait-Control 'IncludeExposure'
+if ($include.Current.Name -notlike "Include exposure $Count of $Count*" -or
+    $include.Current.HelpText -ne $slider.Current.HelpText) {
+    throw 'Inclusion control lost the selected exposure or its quality description.'
+}
 $toggle = $include.GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
 $before = $toggle.Current.ToggleState
 Send-ReviewKey $include ' '

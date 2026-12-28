@@ -451,6 +451,7 @@ impl Editor {
             q["destination"] = json!(destination);
         }
         self.writing.set(true);
+        self.status.set_selectable(false);
         self.update_commands();
         q["name"] = json!(self.name.text().as_str());
         self.tools.set_sensitive(false);
@@ -481,6 +482,10 @@ impl Editor {
                     }
                 }
             }
+            // Saving disables the focused action. Read the final result once,
+            // without moving focus for ordinary slider preview updates.
+            ui.status.set_selectable(true);
+            ui.status.grab_focus();
         });
     }
 }
@@ -497,7 +502,7 @@ pub fn open(parent: &Rc<Window>, work: PathBuf) {
         }
         ui.status.set_label("");
         if let Err(e) = state.and_then(|s| build(&ui, work, s)) {
-            ui.status.set_label(&e);
+            ui.job_error(&e);
         }
     });
 }
@@ -515,6 +520,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         .build();
     let body = gtk::Box::new(gtk::Orientation::Horizontal, 0);
     let picture = gtk::Picture::new();
+    picture.update_property(&[gtk::accessible::Property::Label("Photograph preview")]);
     picture.set_paintable(parent.picture.paintable().as_ref());
     picture.set_hexpand(true);
     picture.set_can_shrink(true);
@@ -594,6 +600,7 @@ fn build(parent: &Window, work: PathBuf, state: Value) -> Result<()> {
         .placeholder_text("Name this version")
         .max_length(80)
         .build();
+    name.update_property(&[gtk::accessible::Property::Label("Version name")]);
     tools.append(&name);
     let save = gtk::Button::with_label("Save version");
     tools.append(&save);

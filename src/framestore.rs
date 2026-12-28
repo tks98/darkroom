@@ -16,6 +16,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::calib::{pack_cfa_f16_into, CalibrationContext};
@@ -74,6 +75,15 @@ const CALIB_MARGIN: usize = 2;
 /// 3840-pixel frame, with the margins), so that the work stays in the CPU cache.
 const FITS_BLOCK_ROWS: usize = 32;
 
+/// Logical I/O during stacking, excluding the initial pass over every sub.
+/// FITS reads include calibration margins, repacked rows exclude them.
+#[derive(Default)]
+struct ReadProfile {
+    fits_bytes: AtomicU64,
+    packed_rows: AtomicU64,
+    temp_bytes: AtomicU64,
+}
+
 pub struct FrameStore {
     backing: Backing,
     pub width: usize,
@@ -83,6 +93,7 @@ pub struct FrameStore {
     /// Bytes of read-ahead rows across all kept frames (disk / FitsDirect backings).
     read_budget: u64,
     streamed_frames: usize,
+    profile: Option<ReadProfile>,
 }
 
 impl FrameStore {
@@ -121,6 +132,7 @@ impl FrameStore {
             order: (0..n).collect(),
             read_budget: DEFAULT_READ_BUDGET,
             streamed_frames: n,
+            profile: crate::profile::on().then(ReadProfile::default),
         })
     }
 
@@ -157,6 +169,18 @@ impl FrameStore {
             order: (0..n).collect(),
             read_budget: DEFAULT_READ_BUDGET,
             streamed_frames: n,
+            profile: crate::profile::on().then(ReadProfile::default),
+        }
+    }
+
+    pub(crate) fn log_reads(&self, log: &mut impl FnMut(&str)) {
+        if let Some(p) = &self.profile {
+            log(&format!(
+                "profile: stack: FITS bytes reread={}, rows repacked={}, temporary bytes read={}",
+                p.fits_bytes.load(Ordering::Relaxed),
+                p.packed_rows.load(Ordering::Relaxed),
+                p.temp_bytes.load(Ordering::Relaxed),
+            ));
         }
     }
 
@@ -273,12 +297,17 @@ impl FrameStore {
                     } else {
                         y0.min(self.height - n)
                     };
+                    // A short read can overwrite part of the previous window.
+                    win.rows = 0;
                     win.data.resize(n * self.width, 0);
                     read_at(
                         file,
                         bytemuck::cast_slice_mut(&mut win.data),
                         slot_offset(slot, self.frame_px()) + (start * self.width) as u64 * 2,
                     )?;
+                    if let Some(p) = &self.profile {
+                        p.temp_bytes.fetch_add((win.data.len() * 2) as u64, Ordering::Relaxed);
+                    }
                     win.y0 = start;
                     win.rows = n;
                 }
@@ -362,6 +391,10 @@ impl FrameStore {
                         });
                         b0 += rows_b;
                     }
+                    if let Some(p) = &self.profile {
+                        p.fits_bytes.fetch_add(raw_scratch.len() as u64, Ordering::Relaxed);
+                        p.packed_rows.fetch_add(n as u64, Ordering::Relaxed);
+                    }
                     scratch.lock().unwrap_or_else(|e| e.into_inner()).push(buffers);
                     win.y0 = start;
                     win.rows = n;
@@ -392,6 +425,52 @@ impl Drop for FrameStore {
             let _ = std::fs::remove_file(path);
         }
     }
+}
+
+#[test]
+fn failed_temp_refill_invalidates_the_old_window() {
+    let dir = crate::paths::temp_beside(&std::env::temp_dir().join("cache"));
+    std::fs::create_dir(&dir).unwrap();
+    let mut store = FrameStore::new(1, 2, 8, false, &dir).unwrap();
+    store.profile = Some(ReadProfile::default());
+    store.set_read_budget(8); // Two rows
+    store.put(0, (0..16).collect()).unwrap();
+    assert_eq!(store.read_rows(0, 0, 1).unwrap(), [0, 1]);
+    assert_eq!(store.read_rows(0, 1, 1).unwrap(), [2, 3]);
+    let Backing::Disk { file, windows, .. } = &store.backing else { unreachable!() };
+    file.set_len(6 * 4).unwrap();
+    assert!(store.read_rows(0, 5, 2).is_err());
+    assert_eq!(windows[0].lock().unwrap().rows, 0);
+    assert_eq!(store.read_rows(0, 0, 1).unwrap(), [0, 1]);
+    assert_eq!(store.profile.as_ref().unwrap().temp_bytes.load(Ordering::Relaxed), 16);
+    drop(store);
+    std::fs::remove_dir(dir).unwrap();
+}
+
+#[test]
+fn fits_profile_counts_refills_including_raw_margins_but_not_cache_hits() {
+    let path = crate::paths::temp_beside(&std::env::temp_dir().join("rows"));
+    let (w, h) = (8, 12);
+    std::fs::write(&path, vec![0; w * h * 2]).unwrap();
+    let src = FitsFrameSource {
+        path: path.clone(), data_offset: 0, bitpix: 16, bscale: 1., bzero: 0., calib_idx: 0,
+    };
+    let calib = CalibrationContext::new(w, h, crate::calib::BayerPattern::Rggb, None, None, None, 3.).unwrap();
+    let mut store = FrameStore::new_fits_direct(vec![src.clone(), src], w, h, Arc::new(calib));
+    store.profile = Some(ReadProfile::default());
+    store.put(0, vec![1; w * h]).unwrap();
+    store.keep(&[1, 0]);
+    store.set_read_budget((w * 2 * 3) as u64); // Three rows per streamed frame
+    assert_eq!(store.read_rows(1, 0, h).unwrap(), vec![1; w * h]);
+    store.read_rows(0, 3, 2).unwrap(); // 3 packed, 7 raw
+    store.read_rows(0, 4, 2).unwrap(); // Cache hit
+    store.read_rows(0, 0, 1).unwrap(); // 3 packed, 5 raw
+    store.read_rows(0, 7, 5).unwrap(); // 5 packed, 7 raw, exceeds the read budget
+    let p = store.profile.as_ref().unwrap();
+    assert_eq!(p.fits_bytes.load(Ordering::Relaxed), 19 * 8 * 2);
+    assert_eq!(p.packed_rows.load(Ordering::Relaxed), 11);
+    assert_eq!(p.temp_bytes.load(Ordering::Relaxed), 0);
+    std::fs::remove_file(path).unwrap();
 }
 
 fn slot_offset(slot: usize, frame_px: usize) -> u64 {
