@@ -22,6 +22,7 @@ type Job = Arc<Mutex<std::process::Child>>;
 enum Event {
     Started(Job),
     Stage(String),
+    Download(u8),
     Progress(u64, u64),
 }
 
@@ -64,10 +65,18 @@ fn stage_label(stage: &str) -> String {
         "denoise" => "Reducing noise",
         "stretch" => "Revealing detail",
         "finish" => "Finishing photograph",
-        s if s.parse::<u8>().is_ok() => return format!("Downloading · {s}%"),
         s => s,
     }
     .to_owned()
+}
+
+// Setup reports a percent in @stage. Keep the progress bar's accessible
+// name stable and expose the number through its native range value.
+fn stage_event(stage: &str) -> Event {
+    match stage.parse::<u8>() {
+        Ok(percent) => Event::Download(percent.min(100)),
+        Err(_) => Event::Stage(stage_label(stage)),
+    }
 }
 
 fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Value> {
@@ -126,7 +135,7 @@ fn run_helper(
         if let Some(s) = line.strip_prefix("@scan ") {
             scan = Some(serde_json::from_str(s));
         } else if let Some(stage) = line.strip_prefix("@stage ") {
-            let _ = tx.send(Event::Stage(stage_label(stage)));
+            let _ = tx.send(stage_event(stage));
         } else if let Some(record) = line.strip_prefix("@progress ") {
             let mut words = record.split_whitespace().skip(1);
             if let (Some(done), Some(total)) = (
@@ -515,6 +524,13 @@ impl Window {
                         phase = s;
                         percent.clear();
                     }
+                    Event::Download(pct) => {
+                        phase = "Downloading".into();
+                        percent = progress_label(u64::from(pct), 100);
+                        ui.progress.update_property(&[gtk::accessible::Property::Label(&phase)]);
+                        ui.progress.set_fraction(f64::from(pct) / 100.0);
+                        ui.progress.set_visible(true);
+                    }
                     Event::Progress(done, total) => {
                         ui.progress.set_visible(total > 0);
                         if total > 0 {
@@ -636,8 +652,12 @@ impl Window {
                     .build();
                 let weak = Rc::downgrade(self);
                 dialog.choose(Some(&self.shell), None::<&gio::Cancellable>, move |result| {
-                    if let (Ok(1), Some(ui)) = (result, weak.upgrade()) {
-                        ui.review_setup(files);
+                    if let Some(ui) = weak.upgrade() {
+                        if matches!(result, Ok(1)) {
+                            ui.review_setup(files);
+                        } else {
+                            ui.primary.grab_focus();
+                        }
                     }
                 });
             }
@@ -1470,7 +1490,9 @@ mod tests {
             "Aligning and stacking · 3%"
         );
         assert_eq!(progress_label(1, 0), "");
-        assert_eq!(stage_label("58"), "Downloading · 58%");
+        assert!(matches!(stage_event("58"), Event::Download(58)));
+        assert!(matches!(stage_event("101"), Event::Download(100)));
+        assert!(matches!(stage_event("stack"), Event::Stage(s) if s == "Aligning and stacking"));
     }
 
     #[test]
