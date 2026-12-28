@@ -35,7 +35,11 @@ The PC has only the first session of M81, so its M81 column has fewer subs. With
 
 ![How stack is built: pass 1 on the CPU, registration, and the GPU stack phase](images/diagrams/stack_overview.png)
 
-The default frame budget is a quarter of physical memory, capped at 16 GB. When memory detection fails it uses 2 GiB. The cap holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
+The default frame budget is a quarter of physical memory, capped at 16 GB. On Linux with a standard cgroup v2 mount, Darkroom also considers the smallest visible `memory.max` in the process hierarchy before taking that quarter. When memory detection fails it uses 2 GiB. The cap holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
+
+`DARKROOM_STACK_RAM_GB` overrides the frame budget in decimal GB. Leave room for read-ahead, output images, calibration, registration and GPU buffers. With `DARKROOM_PROFILE=1`, the stack log reports logical FITS bytes reread after pass 1 (including calibration margins), rows repacked (excluding margins) and bytes read from the temporary cache. These counts include repeated requests even when the OS serves the bytes from memory.
+
+Building a master from a folder now combines corresponding row bands across the frames. The target for decoded bands and raw input buffers together is 128 MiB, with a minimum of one row per frame. The output plane, optional bias and median samples use additional memory. Large flat sets need a separate pass to measure each bias-corrected frame's normalization across the whole image. This pass reads at least one complete frame at a time. A supplied master skips construction. See the [Phase 4 measurements](beta-4-audit.md#phase-4--low-memory-stacking-and-screen-readers).
 
 ## Changes that help both machines
 

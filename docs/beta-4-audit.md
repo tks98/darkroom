@@ -88,6 +88,43 @@ The Ubuntu app reached a peak RSS of 305 MiB across three review openings. The f
 
 These tests exercise large import, review and selected editor interactions. They leave full stacking, raw master construction, mosaic and drizzle pressure in P1.4 open. The synthetic field cannot establish registration success or photograph quality. A full screen-reader listening pass, physical external-drive timings and latency distributions on real projects remain separate checks.
 
+## Phase 4 · Low-memory stacking and screen readers
+
+### Real stacks
+
+Compared the Phase 3 executable with the Phase 4 engine on an M1 Max with 32 GB unified memory. Each run used a fresh work directory, the same inputs, Metal, direct FITS overflow and `DARKROOM_PROFILE=1`. Time covers the stacker's own timer. Peak is the process memory footprint from macOS `/usr/bin/time -l`. GB is decimal throughout. Each pair is one run in each configuration, so small timing differences cannot establish a speedup.
+
+| Project | Registered / input | Kept | Frame budget (GB) | Seconds before → after | Peak GB before → after | GB reread | Rows repacked |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| M31 | 1,467 / 1,467 | 1,178 | 2 | 15.7 → 15.6 | 4.15 → 4.14 | 30.66 | 6,862,649 |
+| M42 | 816 / 816 | 703 | 2 | 8.5 → 8.6 | 4.02 → 4.01 | 14.31 | 3,241,744 |
+| M27 | 40 / 42 | 35 | 0.25 | 0.3 → 0.3 | 0.94 → 0.94 | 0.38 | 61,308 |
+| IC 1805 mosaic | 200 / 200 | 165 | 0.25 | 2.9 → 2.6 | 3.25 → 3.28 | 10.23 | 4,735,676 |
+| M31 2× Bayer drizzle | 36 / 36 | 30 | 0.25 | 0.7 → 0.6 | 1.33 → 1.37 | 0.55 | 126,582 |
+
+Every before/after pair passed a byte comparison of the entire `stack.fit`. The five revised stacks had finite pixels. M31 and M42 used a supplied dark with a temperature warning. [OriginStack M27](https://zenodo.org/records/23896478) used the supplied dark and flat, with a warning about the 62-day interval between flat and lights. The mosaic used no dark. These are regression checks, not endorsements of those calibration choices. [Memory accounting](performance.md#how-stack-works) explains why the frame budget is smaller than the footprint. The mosaic's repeated reads warrant a separate storage test.
+
+**Cache crossover check.** Repeated the full M31 and M42 projects with the same revised executable and budgets of 2, 0.25, 0.25 and 2 GB in that order. All eight files matched the Phase 3 baseline. On M31, peak footprint fell from 4.14 to 2.82–2.84 GB and stack time was 14.9–15.9 s versus 14.9–15.0 s. On M42 the corresponding peaks were 4.01–4.02 and 2.64–2.65 GB, with times of 8.3 s versus 8.1–8.2 s. Retaining 7 frames instead of 60 changed logical rereads from 30.66 to 31.65 GB on M31 and 14.31 to 14.21 GB on M42. The smaller budget also changes read-ahead. Filesystem cache state was uncontrolled. Keep the automatic policy until slower storage is measured.
+
+### Building a master
+
+The local Seestar projects had a master dark but no independent raw dark sequence. For a repeatable stress case we supplied 48 copies of that master as separate input files, then calibrated and stacked 36 real S30 Pro M31 exposures. This exercises the master builder and measures memory. Identical samples make clipping unusually easy. Separate automated tests vary pixels, FITS scaling, flat normalization, bias subtraction and the last band, and check malformed inputs.
+
+- Metal on the 32 GB host used 2.21 GB → 1.26 GB peak footprint for the complete command.
+- CPU in an 8 GB Sonoma VM with a 0.25 GB cache used 1.75 GB → 0.60 GB maximum resident memory. At 250 copies, the new implementation completed with 0.50 GB maximum resident memory. Just the previous implementation's decoded input planes would require 8.29 GB at that count. We did not attempt the 250-file baseline in this VM.
+
+Both 48-file pairs produced identical masters and stacks on their respective backends. The 250-file stack matched the revised 48-file CPU stack. The 250-file master records a different input count.
+
+A separate M27 stress case exercised the full bias, dark and flat folder path with 16 copies of each supplied calibration file. The three generated masters and the resulting stack matched the old executable byte for byte. Peak footprint fell from 1.34 to 1.07 GB. The measurements do not separate GPU allocations, establish swap-free operation or qualify 3,000 independent exposures. Independent dark and flat sequences, a 16 GB machine and slow external storage remain useful follow-ups.
+
+### Screen-reader checks
+
+- **VoiceOver, Sonoma.** Opened the packaged app, imported the 36 M31 lights and located Review frames with VoiceOver search. The caption panel read the frame number, warnings, stars, sky, width, roundness, time and selection. Activating the card announced “Excluded”. Cancel returned to Review frames.
+- **Narrator, Windows 11.** Installed the x64 MSI in the clean VM. Imported 15 synthetic exposures. Narrator's focus outline followed Open folder, Processing, frame review and the inclusion checkbox. End, Tab and Space excluded frame 15, and Escape returned to Review frames. The [UI Automation regression](../windows/test-review.ps1) passed with Narrator active, including matching quality descriptions. The headless session did not provide a speech transcript or audible verification.
+- **Orca, Ubuntu 24.04.** Added 15 synthetic exposures to an existing test project. Orca's speech log announced Recommended stacking, the first and last exposure positions, quality and warnings, the unchecked state, 14 kept and the return to Review frames with one exclusion. The [AT-SPI check](../linux/test-review.py) passed on the slider and checkbox.
+
+The first Ubuntu build lost focus after dismissing the setup confirmation. In the revised package Orca announced Check setup on return, both before and after a frame exclusion. We also fed a copy of the app simulated download updates in the offline VM. AT-SPI exposed the Downloading progress bar at 23% and 58%. Orca 46.1 spoke 57% for the latter, a one-point difference from the displayed value. No models were downloaded. The screen-reader evidence covers these tasks, not a full spoken walkthrough of all controls.
+
 ## Reproduction and acceptance
 
 ### P0.1 · Mac project switch
