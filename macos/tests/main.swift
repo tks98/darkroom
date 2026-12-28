@@ -361,6 +361,13 @@ precondition(retry.error?.contains("source is unavailable") == true && retry.job
 precondition(retry.error?.contains(missing.path) == true)
 try FileManager.default.createDirectory(at:missing,withIntermediateDirectories:false)
 try interrupted.checkRecoveryFiles()
+// A backend announcement is not a diagnosis when the helper disappears.
+for signalled in [true, false] {
+    let message = Engine.processingFailure("denoise backend: CoreML (load 7s)", denoising:true, signalled:signalled)
+    precondition(message.contains("resume processing") && !message.contains("CoreML"))
+}
+precondition(Engine.processingFailure("Cannot write image", denoising:true, signalled:false) == "Cannot write image")
+precondition(Engine.processingFailure("Reading frames", denoising:false, signalled:true).contains("logs"))
 // Inject a helper failure without crashing the test process. A retry must
 // preserve the complete request and use the same validated recovery path.
 precondition(DenoiseAbort.matches("MPSGraphTensorData.mm:266: shape.count = 0 != strides.count = 4"))

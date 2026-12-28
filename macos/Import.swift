@@ -208,6 +208,16 @@ extension Engine {
         return .ready(scan)
     }
 
+    static func processingFailure(_ diagnostic: String, denoising: Bool, signalled: Bool) -> String {
+        if denoising && (signalled || diagnostic.isEmpty || diagnostic.hasPrefix("denoise backend:")) {
+            return "Noise reduction stopped unexpectedly. Check free disk space, close other apps and resume processing from the library."
+        }
+        if signalled || diagnostic.isEmpty {
+            return "Processing stopped unexpectedly. Check free disk space and the project logs."
+        }
+        return diagnostic
+    }
+
     static func stream(_ arguments: [String], inputData: Data = Data(), handle: OperationHandle,
                        onProgress: @escaping (WorkProgress) -> Void = { _ in }, onStage: @escaping (String) -> Void) throws -> Data {
         let process = Process()
@@ -263,12 +273,14 @@ extension Engine {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else {
             // A process abort may leave its final diagnostic without a newline.
+            let tail = String(decoding:pending, as:UTF8.self).trimmingCharacters(in:.whitespacesAndNewlines)
             if denoising, process.terminationReason == .uncaughtSignal, process.terminationStatus == SIGABRT,
-               shapeAssertion || DenoiseAbort.matches(String(decoding:pending,as:UTF8.self)) {
+               shapeAssertion || DenoiseAbort.matches(tail) {
                 throw DenoiseAbort()
             }
             throw NSError(domain:"Darkroom", code:1, userInfo:[NSLocalizedDescriptionKey:
-                diagnostic.isEmpty ? "Processing stopped. Check disk space and the project logs." : diagnostic])
+                processingFailure(tail.isEmpty ? diagnostic : String(tail.suffix(800)),
+                                  denoising:denoising, signalled:process.terminationReason == .uncaughtSignal)])
         }
         return result ?? Data()
     }

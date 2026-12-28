@@ -223,7 +223,7 @@ On macOS, `bge` uses ONNX Runtime's CPU provider for its single 256-pixel tile. 
 - `MLProgram` model format, and `CPUAndGPU` compute units. The Neural Engine was no faster for these models.
 - Static input shapes, `FastPrediction` and low-precision accumulation on the GPU. Together with the model cache, they cut the warm load from 1.1 s to 0.3 to 0.4 s (tks98/darkroom#40).
 - A model cache under darkroom's cache folder, so later runs skip CoreML's 2 to 3 s compile (tks98/darkroom#35). The cache is keyed by the model's path, size and date.
-- A fixed batch size of 8 for `denoise` and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
+- A fixed batch size of 8 for `denoise` (1 on Macs with at most 8 GiB of physical memory in Beta 4 development) and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
 
 The `deconv` override is important. CoreML runs only models with fixed shapes. Without the override, ONNX Runtime ran the whole deconvolution model on the CPU, and the stage took 187 s instead of 15 s. The log still said CoreML (tks98/darkroom#43). After any change to an ONNX session, compare the time per tile in the stage log with the time before.
 
@@ -546,3 +546,16 @@ These are single baseline-first observations on isolated copies of existing QA p
 | M110 | 1,642 | 1,324 | 855 | 753 |
 
 On all four targets the gallery images, comparison and mask preview responses matched the baseline. Full-resolution JPEG and TIFF exports matched byte for byte after a midtone change to 0.345, background light +0.10, subject colour −0.20 and trims of 3% left and 5% bottom. Export timings varied. For example, the M31 JPEG took 596 ms before and 657 ms after in this run. No general export speedup is claimed.
+
+## Beta 4 low-memory Mac denoising
+
+The [Phase 5 checks](beta-4-audit.md#phase-5--storage-independent-calibration-and-recovery) found a low-swap termination on an 8 GiB Sonoma guest. The smaller batch limits simultaneous inference work. It does not cap total process memory. A changed batch uses a separate compiled Core ML graph and invalidates the prediction cache. Allow free disk space for compilation, intermediate images and swap.
+
+We timed a single replay per batch on the **32 GiB M1 Max** using identical colour-stage inputs, no saved prediction and stride 192. A test build selected the small batch on the larger machine. Tile time divides the denoiser loop time by the number of tiles. Load is separate. The first run for each shape may include compilation.
+
+| Field | Tiles | Session load, 8 → 1 | Mean per tile, 8 → 1 | Maximum RSS, 8 → 1 |
+|---|---:|---:|---:|---:|
+| M31 | 200 | 2.7 → 3.6 s | 65 → 99.5 ms | 2.30 → 2.14 GB |
+| M42 | 180 | 1.1 → 1.0 s | 52.2 → 56.1 ms | 1.76 → 1.76 GB |
+
+One tile costs throughput on this host. Keep eight on larger Macs. These RSS measurements exclude some GPU allocations. The guest has a virtual GPU, so its absolute timing cannot predict performance on an 8 GiB physical Mac.

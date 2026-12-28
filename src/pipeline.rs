@@ -54,6 +54,9 @@ pub fn algorithm_version(stage: &str) -> u32 {
         // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.
         #[cfg(any(windows, target_os = "linux"))]
         "denoise" => 4,
+        // The single-tile Core ML session can round differently from batch 8.
+        #[cfg(target_os = "macos")]
+        "denoise" if crate::onnx::denoise_batches().0 == 1 => 5,
         // 3: odd-stride tiles can no longer overrun the padded image.
         #[cfg(not(any(windows, target_os = "linux")))]
         "denoise" => 3,
@@ -1527,7 +1530,7 @@ fn cgroup_memory_limit(membership: &str, root: &Path) -> Option<u64> {
 }
 
 /// Physical memory available on the host. The frame budget is only one part of peak use.
-fn physical_memory() -> Option<u64> {
+pub(crate) fn physical_memory() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         // SAFETY: sysconf takes only a selector and returns -1 on failure.

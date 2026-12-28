@@ -474,3 +474,11 @@ The following replay used the same saved denoised inputs before and after this c
 | M110 | 0.1220 → 0.0737 | 0.9494 → 0.9233 |
 
 The new renderings have darker skies, particularly M81 and M110. No luminance sample reached 0 or 0.999 in these comparisons. Review the black point when reprocessing an older custom recipe. An M42 test retaining a 0.13 black point while keeping stars drove the dim sky close to black. Existing finished images and saved settings stay untouched. No StarNet output was used.
+
+## Beta 4 development · Denoising on low-memory Macs
+
+On a Mac with at most 8 GiB of detected physical memory, GraXpert 3.0.2 now runs one tile at a time. This applies to Core ML and its CPU fallback. Larger Macs retain batches of eight. The stack cache override does not select the denoise batch.
+
+We replayed each colour-calibrated M31 and M42 image with both batch sizes on one M1 Max at stride 192. The maximum absolute change in linear sample values across the target and sky FITS was 1.49 × 10⁻⁸ on M31 and 2.98 × 10⁻⁸ on M42. All samples were finite. The outputs differ in rounding, so low-memory Macs use denoise algorithm version 5. Other Macs retain version 3. Existing exports stay intact. See the [Phase 5 checks](beta-4-audit.md#phase-5--storage-independent-calibration-and-recovery).
+
+With the same stretch and finish settings and stars kept, the final 16-bit TIFFs differed by at most two levels out of 65,535. On M31 0.116% of channel samples changed, and on M42 0.198% changed. Decoding the final JPEGs gave maximum changes of four and five levels out of 255 respectively, with fewer than 0.023% of channel samples changed in either field.

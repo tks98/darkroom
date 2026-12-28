@@ -470,6 +470,14 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
+For a real processing check, use a **disposable** directory containing a `lights/` folder with copies of one compatible Seestar group and optionally a sibling `darklibrary/`. Set `SCRATCH` to its absolute path. Install the models and colour data first. The check uses the normal processing cache and a separate project index in that directory. It keeps stars and leaves the new project, JPEG and TIFF there for inspection.
+
+```sh
+DARKROOM_STACK_RAM_GB=0.25 bash macos/test.sh --beginner "$SCRATCH"
+```
+
+To test recovery, interrupt processing after a stage completes and repeat the command with `--resume` at the end. Use the same directory. The check requires an interrupted import and refuses to overwrite existing test exports. It calls the app's drop handler, processing, look selection, version, export and reopen methods directly. It cannot validate native drag gestures or file pickers.
+
 ## Build history and checks
 
 The screenshots show native views from Builds 22 and 23 with a real M42 project. The source contains no separate StarNet layer. The processing and recovery screens replay example states. Elapsed time in the walkthrough is illustrative. The [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22) and [Build 22 checks](../docs/beta-ui-review.md#build-22-release-checks) cover the packaged app.

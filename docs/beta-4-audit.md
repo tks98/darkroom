@@ -125,6 +125,38 @@ A separate M27 stress case exercised the full bias, dark and flat folder path wi
 
 The first Ubuntu build lost focus after dismissing the setup confirmation. In the revised package Orca announced Check setup on return, both before and after a frame exclusion. We also fed a copy of the app simulated download updates in the offline VM. AT-SPI exposed the Downloading progress bar at 23% and 58%. Orca 46.1 spoke 57% for the latter, a one-point difference from the displayed value. No models were downloaded. The screen-reader evidence covers these tasks, not a full spoken walkthrough of all controls.
 
+## Phase 5 · Storage, independent calibration and recovery
+
+### Reading over a slower connection
+
+On the M1 Max, we ran two 120-frame M31 selections with a supplied dark, Metal and a 0.25 GB frame cache. All work and temporary files stayed on local SSD. The network input was mounted read-only over SMB. Times are seconds reported by the stacker. Each row gives execution order. The last row revisits selection A.
+
+| Source and selection | Kept | First run | Next run |
+|---|---:|---:|---:|
+| SSD A | 101 | Direct 1.3 | Temporary 2.0 |
+| SMB A | 101 | Direct 20.4 | Temporary 2.9 |
+| SMB B | 105 | Temporary 20.4 | Direct 1.7 |
+| SMB A again | 101 | Temporary 20.1 | Direct 1.0 |
+
+Within each selection all stack FITS files matched byte for byte. The initial read accounted for about 19 seconds of a 20-second network run. Direct overflow on A reread 1,774,189,440 logical FITS bytes and repacked 404,915 rows. The alternative read 1,819,255,680 bytes of local scratch. Logical reads include cache hits. Changing the run order reversed the apparent winner. We kept direct overflow as the default. We did not flush caches, measure network traffic or test a removable drive.
+
+### Independent raw masters
+
+We used Matthew Craig's [Sample raw images from thermo-electrically cooled CCD](https://doi.org/10.5281/zenodo.3245296), [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/), Example 2 of the Astropy CCD guide. The archive MD5 matched the published value. No images are redistributed. The 4109 × 4096 monochrome sequence is independent of our Seestar sessions. We combined ten bias frames, ten 90-second darks and ten flats separately, applying the master bias to the flats. None of these masters were applied to Seestar lights.
+
+Compared with the whole-frame builder at `a297729`, all three FITS files matched exactly. In two runs per implementation in ABBA order, maximum resident memory for the three consecutive builds fell from 1.32 GB to 0.30–0.31 GB. Elapsed times were 6.71 and 4.78 seconds before, 5.50 and 5.74 seconds after. The timing ranges overlap. Use separate Cargo target directories for the two source trees and verify the source paths in the build dependency files.
+
+To repeat the hash check, set `DARKROOM_CCD_EXAMPLE` to the directory containing the extracted FITS files and run `cargo test --release --locked --test cli_e2e independent_calibration -- --ignored`. The test uses filename order and requires no network access.
+
+### Beginner workflow and interruption
+
+The [Mac integration check](../macos/README.md#local-checks) hosts the actual SwiftUI workspace, calls the library actions and runs the release helper. It uses a private test index, installed GraXpert models, 0.25 GB stack cache and no star separation. It covers folder drop handling through reopening a saved version. App actions bypass the Finder drag and save dialogs. The data in each field consisted of 18 full-resolution 30-second S30 Pro exposures and a supplied dark. Both runs registered 18 frames and kept 17. The M31 dark temperature warning was common to both storage strategies.
+
+- On the 32 GiB M1 Max, M31 took 20.0 seconds from inspection through a Vivid edit, version save, JPEG and TIFF export and reopen. M42 also completed. The test checks JPEG dimensions and absence of GPS and EXIF dictionaries, byte equality of the TIFF and rendered buffer, and the reopened settings and version.
+- We deliberately terminated only the M42 test helper during denoising. The app offered recovery guidance. A new process resumed at denoise, reached both exports and reopened the edited version in 14.2 seconds. Checksums matched for the 19 inputs, stack, background-corrected image, colour image and the stack and colour records.
+- On 8 GiB Sonoma, the kernel explicitly logged a low-swap kill of the M31 helper during batch-eight Core ML inference. The first failed run reached 5.64 GB maximum RSS, leaving 181 MiB of disk space. The UI surfaced a backend announcement as the error. Darkroom now gives disk, memory and resume guidance on unexpected termination. Ordinary helper errors retain their diagnostic. Automatic retry remains limited to the known shape assertion.
+- After restarting the guest and clearing disposable compiled graphs, the same project resumed under the one-tile helper with 3.0 GiB free. The stage logs confirmed batch 1 and no restart of stack, BGE or colour. Recovery through both exports and reopen took 337.7 seconds. Maximum RSS was 2.77 GB. Swap stayed at zero at the sampled intervals and all 19 inputs passed SHA-256 verification. Disk availability differed between attempts, so this is a recovery result on virtual hardware, not an isolated estimate of the batch effect on a physical Mac.
+
 ## Reproduction and acceptance
 
 ### P0.1 · Mac project switch

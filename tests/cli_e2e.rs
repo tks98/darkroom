@@ -904,3 +904,34 @@ fn preflight_incomplete_scan_preserves_last_stack() {
     assert!(run_stack(&work, &args).contains("stacked of 4"));
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Independent CCD sequence, separate from the synthetic Seestar fixtures.
+/// Use the extracted Example 2 directory from doi:10.5281/zenodo.3245296.
+/// Digests are from the whole-frame builder at a297729, in filename order.
+#[test]
+#[ignore = "requires DARKROOM_CCD_EXAMPLE and the public raw CCD frames"]
+fn independent_calibration_masters_match_whole_frame_reference() {
+    let input = PathBuf::from(std::env::var_os("DARKROOM_CCD_EXAMPLE").expect("CCD directory"));
+    let out = tmp_dir("independent_masters");
+    let bias = out.join("bias.fit");
+    for (kind, prefix, expected) in [
+        ("bias", "Bias-", "dc67876ddd0c66e7e3e84ad436cc7cfcc959f7d3c937985bfc8d12efbd0d49f5"),
+        ("dark", "Dark-", "25dda95d4ad8cf694fa2b6ac8c45645ace664891b90d75786b37756c8799e816"),
+        ("flats", "AutoFlat-", "f27481d16a11306458fae9445a9e5518eee0575fad6fd0c0895ec42c5f20db33"),
+    ] {
+        let mut files: Vec<_> = fs::read_dir(&input).unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| {
+                let name = path.file_name().unwrap().to_string_lossy();
+                name.starts_with(prefix) && name.ends_with(".fit")
+            })
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), 10, "unexpected {kind} sequence");
+        let output = out.join(format!("{kind}.fit"));
+        let subtract = (kind == "flats").then_some(bias.as_path());
+        darkroom::calib::stack_master_frames(kind, &files, &output, subtract).unwrap();
+        assert_eq!(darkroom::models::sha256_file(&output).unwrap(), expected, "{kind}");
+    }
+    fs::remove_dir_all(out).unwrap();
+}
