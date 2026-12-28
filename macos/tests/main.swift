@@ -5,6 +5,13 @@ precondition(cameraDisplayName("seestar-s50") == "Seestar S50")
 precondition(cameraDisplayName("seestar-s30-pro") == "Seestar S30 Pro")
 precondition(cameraDisplayName("Custom") == "Custom")
 
+let spokenFrame = LightFrame(file:"private.fit", date_obs:"2026-12-24T06:07:08.000",
+                             fwhm:2.5, roundness:1, bkg:0.0123, stars:53, flags:["trailed"])
+precondition(spokenFrame.reviewLabel(number:7) ==
+             "Frame 7, Trails, 53 stars, Sky 1.23 percent, Width 2.50 pixels, Roundness 1.00, 2026-12-24 06:07:08")
+precondition(LightFrame(file:"private.fit", date_obs:nil, fwhm:nil, roundness:nil,
+                        bkg:nil, stars:0, flags:[]).reviewLabel(number:1) == "Frame 1, No warnings, 0 stars")
+
 let app = NSApplication.shared
 let root = URL(fileURLWithPath:CommandLine.arguments[1], isDirectory:true)
 let work = root.appendingPathComponent("Work Ω")
