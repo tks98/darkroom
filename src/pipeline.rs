@@ -54,6 +54,9 @@ pub fn algorithm_version(stage: &str) -> u32 {
         // Windows and Linux CPU fallback now runs one tile at a time, changing rounding.
         #[cfg(any(windows, target_os = "linux"))]
         "denoise" => 4,
+        // The single-tile Core ML session can round differently from batch 8.
+        #[cfg(target_os = "macos")]
+        "denoise" if crate::onnx::denoise_batches().0 == 1 => 5,
         // 3: odd-stride tiles can no longer overrun the padded image.
         #[cfg(not(any(windows, target_os = "linux")))]
         "denoise" => 3,
@@ -1510,15 +1513,38 @@ pub fn run_init_with_recipe(a: &InitArgs, recipe: HashMap<(String, String), Val>
 }
 
 
+/// On a standard cgroup v2 mount any visible ancestor can impose a tighter
+/// memory ceiling, including the mount root inside a cgroup namespace.
+#[cfg(any(target_os = "linux", test))]
+fn cgroup_memory_limit(membership: &str, root: &Path) -> Option<u64> {
+    let group = membership.lines().find_map(|line| line.strip_prefix("0::/"))?;
+    let mut path = root.to_path_buf();
+    for component in Path::new(group).components() {
+        let std::path::Component::Normal(name) = component else { return None };
+        path.push(name);
+    }
+    path.ancestors()
+        .take_while(|dir| dir.starts_with(root))
+        .filter_map(|dir| fs::read_to_string(dir.join("memory.max")).ok()?.trim().parse().ok())
+        .min()
+}
+
 /// Physical memory available on the host. The frame budget is only one part of peak use.
-fn physical_memory() -> Option<u64> {
+pub(crate) fn physical_memory() -> Option<u64> {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
         // SAFETY: sysconf takes only a selector and returns -1 on failure.
         let (pages, bytes) = unsafe {
             (libc::sysconf(libc::_SC_PHYS_PAGES), libc::sysconf(libc::_SC_PAGESIZE))
         };
-        u64::try_from(pages).ok()?.checked_mul(u64::try_from(bytes).ok()?)
+        let physical = u64::try_from(pages).ok()?.checked_mul(u64::try_from(bytes).ok()?)?;
+        #[cfg(target_os = "linux")]
+        if let Some(limit) = fs::read_to_string("/proc/self/cgroup").ok()
+            .and_then(|s| cgroup_memory_limit(&s, Path::new("/sys/fs/cgroup")))
+        {
+            return Some(physical.min(limit));
+        }
+        Some(physical)
     }
     #[cfg(windows)]
     {
@@ -1542,6 +1568,25 @@ fn automatic_cache_leaves_space_for_working_buffers() {
         assert_eq!(automatic_budget(Some(gb << 30)), (gb as usize / 4) << 30);
     }
     assert_eq!(automatic_budget(Some(128 << 30)), 16_000_000_000);
+}
+
+#[test]
+fn cgroup_ceiling_includes_parents_and_ignores_unlimited_or_missing_files() {
+    let root = crate::paths::temp_beside(&std::env::temp_dir().join("cgroup"));
+    let leaf = root.join("session").join("worker");
+    fs::create_dir_all(&leaf).unwrap();
+    let membership = "3:cpu:/other\n0::/session/worker\n";
+    assert_eq!(cgroup_memory_limit(membership, &root), None);
+    fs::write(leaf.join("memory.max"), "max\n").unwrap();
+    fs::write(root.join("session/memory.max"), "8589934592\n").unwrap();
+    fs::write(root.join("memory.max"), "17179869184\n").unwrap();
+    assert_eq!(cgroup_memory_limit(membership, &root), Some(8 << 30));
+    assert_eq!(cgroup_memory_limit("0::/\n", &root), Some(16 << 30));
+    fs::write(leaf.join("memory.max"), "4294967296\n").unwrap();
+    assert_eq!(cgroup_memory_limit(membership, &root), Some(4 << 30));
+    assert_eq!(cgroup_memory_limit("0::/../outside\n", &root), None);
+    assert_eq!(cgroup_memory_limit("3:cpu:/session\n", &root), None);
+    fs::remove_dir_all(root).unwrap();
 }
 
 fn stack_ram_budget() -> usize {

@@ -33,6 +33,15 @@ struct LightFrame: Codable {
                      "trailed":"Trails"][$0] ?? $0 }.joined(separator:" · ")
     }
 
+    func reviewLabel(number: Int) -> String {
+        var parts = ["Frame \(number)", flags.isEmpty ? "No warnings" : warning, "\(stars) stars"]
+        if let bkg { parts.append(String(format:"Sky %.2f percent", bkg * 100)) }
+        if let fwhm { parts.append(String(format:"Width %.2f pixels", fwhm)) }
+        if let roundness { parts.append(String(format:"Roundness %.2f", roundness)) }
+        if let date_obs { parts.append(String(date_obs.prefix(19)).replacingOccurrences(of:"T",with:" ")) }
+        return parts.joined(separator:", ")
+    }
+
     static func sessions(_ frames: [LightFrame]) -> [Observation] {
         // A session can cross midnight. DATE-OBS has no reliable local zone.
         let parser = ISO8601DateFormatter()
@@ -185,7 +194,7 @@ struct ContactSheet: View {
                     Text("Excluded \(excluded.count)").tag(2)
                 }.pickerStyle(.segmented).labelsHidden().frame(width:340)
             }
-            Text("Click a frame to include or exclude it. Each preview is stretched separately. Smaller stars and roundness near 1 are better.")
+            Text("Click a frame or press Space to include or exclude it. Each preview is stretched separately. Smaller stars and roundness near 1 are better.")
                 .font(.callout).foregroundStyle(.secondary)
             ScrollView {
                 LazyVGrid(columns:Array(repeating:GridItem(.flexible()),count:4),spacing:10) {
@@ -240,7 +249,9 @@ struct FrameCard: View {
         }.buttonStyle(.plain)
             .focusable()
             .onKeyPress(.space) { toggle(); return .handled }
+            .accessibilityLabel(frame.reviewLabel(number:index+1))
             .accessibilityValue(included ? "Included" : "Excluded")
+            .accessibilityHint(included ? "Exclude from the stack" : "Include in the stack")
             .help(frame.file + "  " + frame.warning)
     }
 }

@@ -5,6 +5,13 @@ precondition(cameraDisplayName("seestar-s50") == "Seestar S50")
 precondition(cameraDisplayName("seestar-s30-pro") == "Seestar S30 Pro")
 precondition(cameraDisplayName("Custom") == "Custom")
 
+let spokenFrame = LightFrame(file:"private.fit", date_obs:"2026-12-24T06:07:08.000",
+                             fwhm:2.5, roundness:1, bkg:0.0123, stars:53, flags:["trailed"])
+precondition(spokenFrame.reviewLabel(number:7) ==
+             "Frame 7, Trails, 53 stars, Sky 1.23 percent, Width 2.50 pixels, Roundness 1.00, 2026-12-24 06:07:08")
+precondition(LightFrame(file:"private.fit", date_obs:nil, fwhm:nil, roundness:nil,
+                        bkg:nil, stars:0, flags:[]).reviewLabel(number:1) == "Frame 1, No warnings, 0 stars")
+
 let app = NSApplication.shared
 let root = URL(fileURLWithPath:CommandLine.arguments[1], isDirectory:true)
 let work = root.appendingPathComponent("Work Ω")
@@ -202,6 +209,7 @@ restored.applyCrop(framing.box)
 wait { restored.canFrame }
 precondition(restored.shown?.size == framing.box.size)
 let cropped = try Session(work)
+checkCurveKeyboard(cropped)
 precondition(cropped.values == restored.current!.values)
 precondition(Look.dramatic.settings(cropped)["cropX"] == 32)
 restored.beginCrop()
@@ -353,6 +361,13 @@ precondition(retry.error?.contains("source is unavailable") == true && retry.job
 precondition(retry.error?.contains(missing.path) == true)
 try FileManager.default.createDirectory(at:missing,withIntermediateDirectories:false)
 try interrupted.checkRecoveryFiles()
+// A backend announcement is not a diagnosis when the helper disappears.
+for signalled in [true, false] {
+    let message = Engine.processingFailure("denoise backend: CoreML (load 7s)", denoising:true, signalled:signalled)
+    precondition(message.contains("resume processing") && !message.contains("CoreML"))
+}
+precondition(Engine.processingFailure("Cannot write image", denoising:true, signalled:false) == "Cannot write image")
+precondition(Engine.processingFailure("Reading frames", denoising:false, signalled:true).contains("logs"))
 // Inject a helper failure without crashing the test process. A retry must
 // preserve the complete request and use the same validated recovery path.
 precondition(DenoiseAbort.matches("MPSGraphTensorData.mm:266: shape.count = 0 != strides.count = 4"))
@@ -607,6 +622,54 @@ print("Open routing, preview sampling, orientation and cancellation passed")
 func fixtureSession(_ item:Session) throws -> Session {
     try History(entries:[item.values]).save(item.historyFile)
     return try Session(item.id)
+}
+// Hold the library busy past the coalescing deadline, as when opening
+// an unavailable recent project. No extra interaction should be required.
+do {
+    let switching = Library()
+    switching.current = try fixtureSession(session)
+    switching.adjust("sat",to:1.8,in:0...3)
+    wait { !switching.previewing }
+    switching.adjust("sat",to:1.6,in:0...3)
+    switching.busy = true
+    RunLoop.current.run(until:Date().addingTimeInterval(0.30))
+    precondition(switching.pending != nil && !switching.canFrame)
+    switching.busy = false
+    wait { !switching.previewing }
+    precondition(switching.canFrame && switching.current?.rendered?["sat"] == 1.6)
+    let expected = try Engine.render(work,edits:switching.current!.values)
+    precondition(switching.current?.preview == expected)
+    let recovered = root.appendingPathComponent("after-switch.tif")
+    switching.writeExport(to:recovered,jpeg:false,reveal:false)
+    wait { !switching.busy }
+    let exported = try Data(contentsOf:recovered)
+    precondition(exported == expected)
+    switching.adjust("sat",to:1.4,in:0...3)
+    switching.openProjects([root.appendingPathComponent("missing-project")])
+    wait { !switching.busy }
+    precondition(switching.error != nil && switching.current?.id == session.id)
+    switching.adjust("sat",to:1.3,in:0...3)
+    wait { !switching.previewing }
+    precondition(switching.current?.rendered?["sat"] == 1.3 && switching.canFrame)
+    switching.adjust("sat",to:1.2,in:0...3)
+    switching.busy = true
+    switching.busy = false
+    switching.stopPreview()
+    RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+    precondition(!switching.previewing && switching.previewHandle == nil)
+
+    let other = root.appendingPathComponent("other-project",isDirectory:true)
+    try FileManager.default.createDirectory(at:other,withIntermediateDirectories:false)
+    for file in ["stretched.tif", "final.tif", "darkroom.toml"] {
+        try FileManager.default.copyItem(at:work.appendingPathComponent(file),to:other.appendingPathComponent(file))
+    }
+    switching.adjust("sat",to:1.1,in:0...3)
+    switching.openProjects([other])
+    wait { !switching.busy && !switching.previewing }
+    RunLoop.current.run(until:Date().addingTimeInterval(0.25))
+    precondition(switching.current?.id == projectID(other) && switching.current?.preview == nil)
+    precondition(switching.canFrame)
+    print("Pending preview recovery, export and project switch checks passed")
 }
 let edits = Library()
 edits.current = try fixtureSession(cropped)

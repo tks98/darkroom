@@ -352,6 +352,17 @@ pub fn read_fits_raw(path: &Path, raw: &mut Vec<u8>) -> Result<FitsHeader> {
         .map_err(|e| StageError::new(format!("cannot open {}: {e}", path.display())))?;
     let mut reader = BufReader::with_capacity(1 << 20, f);
     let header = read_header_from(&mut reader, path)?;
+    let total_bytes = checked_pixel_bytes(path, &header)?;
+    raw.resize(total_bytes, 0);
+    reader
+        .read_exact(raw)
+        .map_err(|e| StageError::new(format!("read pixels {}: {e}", path.display())))?;
+
+    Ok(header)
+}
+
+/// Check the image layout and payload before allocating whole images or row bands.
+pub(crate) fn checked_pixel_bytes(path: &Path, header: &FitsHeader) -> Result<usize> {
     if header.naxis < 2 || header.naxis > 3 {
         return Err(StageError::new(format!(
             "{}: expected NAXIS 2 or 3, got {}",
@@ -381,12 +392,7 @@ pub fn read_fits_raw(path: &Path, raw: &mut Vec<u8>) -> Result<FitsHeader> {
             )));
         }
     }
-    raw.resize(total_bytes, 0);
-    reader
-        .read_exact(raw)
-        .map_err(|e| StageError::new(format!("read pixels {}: {e}", path.display())))?;
-
-    Ok(header)
+    Ok(total_bytes)
 }
 
 /// Decode raw big-endian FITS pixel bytes into normalized `f32` values (`[0, 1]` for integer BITPIX).

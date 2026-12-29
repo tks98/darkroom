@@ -10,7 +10,7 @@ pub(super) struct Canvas {
     pub reference: gtk::DropDown,
     bars: gtk::Picture,
     aspect: Cell<f64>,
-    divider: Cell<f64>,
+    divider: gtk::Scale,
     corner: Cell<Option<usize>>,
     other: RefCell<Option<Pixbuf>>,
     labels: RefCell<Value>,
@@ -27,7 +27,7 @@ impl Canvas {
         stage.add_overlay(&layer);
         let mode = gtk::DropDown::from_strings(&[
             "Edit",
-            "Compare · drag divider",
+            "Compare",
             "Crop · drag corners",
             "Identify sky",
         ]);
@@ -37,6 +37,22 @@ impl Canvas {
         reference.update_property(&[gtk::accessible::Property::Label("Compare against")]);
         reference.set_visible(false);
         tools.append(&reference);
+        let divider = gtk::Scale::with_range(gtk::Orientation::Horizontal, 0., 100., 1.);
+        divider.set_value(50.);
+        divider.set_draw_value(true);
+        divider.set_digits(0);
+        divider.set_format_value_func(|_, value| format!("Divider {value:.0}%"));
+        divider.update_property(&[gtk::accessible::Property::Label(
+            "Comparison divider, percent from left",
+        )]);
+        divider.set_visible(false);
+        let overlay = layer.downgrade();
+        divider.connect_value_changed(move |_| {
+            if let Some(layer) = overlay.upgrade() {
+                layer.queue_draw();
+            }
+        });
+        tools.append(&divider);
         let catalogue = gtk::Button::with_label("Download sky catalogue (9 MB)");
         catalogue.set_visible(false);
         tools.append(&catalogue);
@@ -56,7 +72,7 @@ impl Canvas {
             reference,
             bars,
             aspect: Cell::new(1.),
-            divider: Cell::new(0.5),
+            divider,
             corner: Cell::new(None),
             other: RefCell::new(None),
             labels: RefCell::new(Value::Null),
@@ -129,6 +145,7 @@ impl Editor {
                 return;
             };
             ui.canvas.reference.set_visible(mode.selected() == 1);
+            ui.canvas.divider.set_visible(mode.selected() == 1);
             if ui.changing.get() {
                 return;
             }
@@ -156,7 +173,7 @@ impl Editor {
         let weak = Rc::downgrade(self);
         let click = gtk::GestureClick::new();
         click.connect_pressed(move |_, _, x, _| {
-            if let Some(ui) = weak.upgrade().filter(|ui| ui.valid.get()) {
+            if let Some(ui) = weak.upgrade().filter(|ui| ui.can_interact()) {
                 let u = (x / ui.canvas.bars.width().max(1) as f64).clamp(0., 1.);
                 ui.control(if u < 0.5 { "levelBlack" } else { "levelWhite" })
                     .set_value((u.min(1. - u) / 0.49).min(1.));
@@ -178,7 +195,7 @@ impl Editor {
             match c.mode.selected() {
                 1 => {
                     if let Some(image) = c.other.borrow().as_ref() {
-                        let dx = w * c.divider.get();
+                        let dx = w * c.divider.value() / 100.;
                         let _ = ctx.save();
                         ctx.rectangle(x, y, dx, h);
                         ctx.clip();
@@ -233,7 +250,7 @@ impl Editor {
         let drag = gtk::GestureDrag::new();
         let weak = Rc::downgrade(self);
         drag.connect_drag_begin(move |_, a, b| {
-            let Some(ui) = weak.upgrade().filter(|ui| ui.valid.get()) else {
+            let Some(ui) = weak.upgrade().filter(|ui| ui.can_interact()) else {
                 return;
             };
             let [x, y, w, h] = ui.canvas.rect();
@@ -257,7 +274,8 @@ impl Editor {
             let [x, y, w, h] = ui.canvas.rect();
             let (u, v) = ((a + dx - x) / w, (b + dy - y) / h);
             if ui.canvas.mode.selected() == 1 {
-                ui.canvas.divider.set(u.clamp(0., 1.));
+                ui.canvas.divider.set_value(u.clamp(0., 1.) * 100.);
+                return;
             }
             if ui.canvas.mode.selected() == 2 {
                 let (i, j) = ((corner & 1) * 2, 1 + (corner & 2));

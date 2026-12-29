@@ -5,18 +5,20 @@ import json
 import math
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 
 
 HELPER = Path(sys.argv[1]).resolve()
 
 
-def call(command, request, *, reject=None):
+def call(command, request, *, reject=None, timeout=60):
     p = subprocess.run([HELPER, command], input=json.dumps(request).encode(),
-                       capture_output=True, timeout=60)
+                       capture_output=True, timeout=timeout)
     message = p.stderr.decode(errors="replace")
     if reject:
         assert p.returncode != 0 and reject in message, (command, message)
@@ -82,6 +84,13 @@ def standalone(root):
     project = dict(work=str(work))
     assert call("--validate-finals", project)["valid"]
     editor = call("--editor", dict(project, op="open"))
+    preview = dict(project, op="preview", revision=editor["revision"])
+    good = call("--editor", dict(preview, edits=dict(trimLeft=60)))
+    rejected = dict(preview, edits=dict(trimLeft=60, trimRight=50), history=good["history"])
+    call("--editor", rejected, reject="crop must leave")
+    restored = call("--editor", dict(rejected, step=-1, restore=True))
+    assert restored["jpeg"] == good["jpeg"] and restored["history"] == good["history"]
+    assert restored["canUndo"] and not restored["canRedo"]
     for ext in ("jpg", "tif"):
         output = dict(project, format=ext, destination=str(root / "export"))
         saved = call("--editor", dict(output, op="export", revision=editor["revision"], edits={}))
@@ -130,6 +139,28 @@ def review(root):
     request = dict(subs=str(lights), library=str(darks))
     scan = call("--session", dict(request, scan_detail="summary"))
     assert scan["dark"] == "MasterDark_25.fit" and scan["count"] == 5
+    sheet = Path(os.environ["DARKROOM_CACHE"]) / "frame-review.bin"
+    cards = dict(request, group=scan["group"], digest=scan["digest"], scan_detail="review")
+    assert scan["previews"] == [] and scan["frames"] == []
+    # Compare the reduced response, a corrupt-cache fallback and a cold scan
+    # through separate processes, including exact JPEGs and warning order.
+    cached = call("--session", cards)
+    assert len(cached["cards"]) == 5
+    if sheet.exists():
+        data = sheet.read_bytes()
+        assert str(lights).encode() not in data
+        if os.name == "posix":
+            assert sheet.stat().st_mode & 0o077 == 0
+        sheet.write_bytes(data[:-1] + bytes([data[-1] ^ 1]))
+        assert call("--session", cards) == cached
+        assert sheet.read_bytes() == data
+        sheet.unlink()
+    assert call("--session", cards) == cached
+    samples = call("--session", dict(request, scan_detail="samples"))
+    assert samples["previews"] == [
+        c["jpeg"] if i in (0, 2, 4) else "" for i, c in enumerate(cached["cards"])
+    ]
+    assert call("--session", cards) == cached
     keep = dict(request, group=scan["group"], group_digest=scan["groupDigest"],
                 excluded=[2, 3, 4])
     review = call("--session", dict(keep, scan_detail="calibration"))
@@ -138,11 +169,65 @@ def review(root):
     work = root / "stale"
     job = dict(keep, look=scan["look"], work=str(work))
     call("--session", dict(job, digest=scan["digest"]), reject="changed")
+    reviewed = dict(keep, scan_detail="review", digest=review["digest"])
+    assert len(call("--session", reviewed)["cards"]) == 5
     master = darks / review["dark"]
     master.write_bytes(master.read_bytes()[:-1] + b"\1")
     call("--session", dict(job, digest=review["digest"]), reject="changed")
+    call("--session", reviewed, reject="changed")
+    light = lights / "Light_0.fit"
+    moved = root / "disconnected.fit"
+    light.rename(moved)
+    call("--session", cards, reject="changed")
+    moved.rename(light)
+    replaced = call("--session", dict(request, scan_detail="summary"))
+    light.write_bytes(light.read_bytes()[:-1] + b"\1")
+    call("--session", dict(cards, digest=replaced["digest"]), reject="changed")
     assert not work.exists()
     print("Post-exclusion rematch, stale selection and changed master checks passed")
+
+
+def large_review(root):
+    """Opt-in stress check. Each exposure has a distinct ID and the same synthetic sky."""
+    count, w, h = 1500, 1920, 1080
+    lights = root / "large night"
+    lights.mkdir()
+    row = struct.pack(f">{w}h", *(1500 + x * 7 % 89 for x in range(w)))
+    pixels = bytearray(row * h)
+    for y in range(50, h - 20, 89):
+        for x in range(50, w - 20, 103):
+            for dy in range(-8, 9):
+                for dx in range(-8, 9):
+                    value = 1550 + int(14000 * math.exp(-(dx * dx + dy * dy) / 6))
+                    struct.pack_into(">h", pixels, 2 * ((y + dy) * w + x + dx), value)
+    seed = root / "template.fit"
+    fits(seed, dict(SIMPLE="T", BITPIX=16, NAXIS=2, NAXIS1=w, NAXIS2=h,
+                    OBJECT="'M31'", CREATOR="'ZWO Seestar S50'", BAYERPAT="'GRBG'",
+                    FILTER="'IRCUT'", GAIN=80, EXPTIME=10, XBINNING=1, FRAMEID=0), pixels)
+    if shutil.disk_usage(root).free < count * seed.stat().st_size + 3 * 2**30:
+        raise RuntimeError("Large review requires 9 GiB free in the temporary directory")
+    offset = seed.read_bytes().index(b"FRAMEID = ") + 10
+    for i in range(count):
+        path = lights / f"Light_{i:04}.fit"
+        shutil.copyfile(seed, path)
+        with path.open("r+b") as output:
+            output.seek(offset)
+            output.write(f"{i:20d}".encode("ascii"))
+
+    request = dict(subs=str(lights), skip_dark=True)
+    start = time.monotonic()
+    scan = call("--session", dict(request, scan_detail="samples"), timeout=900)
+    ready = time.monotonic()
+    assert scan["count"] == count
+    result = call("--session", dict(request, scan_detail="review", group=scan["group"],
+                                   digest=scan["digest"]), timeout=900)
+    done = time.monotonic()
+    cards = result["cards"]
+    assert len(cards) == count and all(c["jpeg"] for c in cards)
+    for i, preview in enumerate(scan["previews"]):
+        if preview:
+            assert preview == cards[i]["jpeg"]
+    print(f"{count} exposures including JSON decoding: samples {ready-start:.2f}s, review {done-ready:.2f}s")
 
 
 with tempfile.TemporaryDirectory(prefix="darkroom desktop Ω ") as tmp:
@@ -150,3 +235,5 @@ with tempfile.TemporaryDirectory(prefix="darkroom desktop Ω ") as tmp:
     os.environ["DARKROOM_STARNET_DIR"] = str(Path(tmp) / "unused")
     standalone(Path(tmp))
     review(Path(tmp))
+    if "--large-review" in sys.argv[2:]:
+        large_review(Path(tmp))

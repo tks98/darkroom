@@ -181,18 +181,30 @@ impl Experiment {
     }
 }
 
-fn quantize(image: &mut RgbImage) {
+pub(crate) fn quantize(image: &mut RgbImage) {
     use rayon::prelude::*;
     image.data.par_iter_mut().for_each(|v| {
         *v = ((*v).clamp(0., 1.) * 65535. + 0.5) as u16 as f32 / 65535.;
     });
 }
 
-/// One full-frame reference, with lazy automatic masks. Evict before
-/// constructing the next base so two full projects never accumulate.
+// A finished base has already crossed the TIFF16 rounding boundary.
+// Keeping those samples as u16 is lossless. Masks retain full f32 precision.
+const PREVIEW_BYTES: usize = 192 << 20;
+const MAX_CACHED_PIXELS: usize = PREVIEW_BYTES / (3 * size_of::<u16>() + 2 * size_of::<f32>());
+
+struct CachedFrame {
+    params: crate::finish::FinishParams,
+    sources: [String; 2],
+    width: usize,
+    height: usize,
+    pixels: Vec<u16>,
+    masks: Option<(Vec<f32>, Vec<f32>)>,
+}
+
 #[derive(Default)]
 pub struct Preview {
-    cached: Option<(crate::finish::FinishParams, [String; 2], Experiment)>,
+    cached: Option<CachedFrame>,
 }
 
 impl Preview {
@@ -217,11 +229,20 @@ impl Preview {
         if let Some(work) = original.parent() {
             crate::finals::check_edit_sources(work, &key)?;
         }
-        if !self
+        use rayon::prelude::*;
+        let mut frame = if let Some(cached) = self
             .cached
             .as_ref()
-            .is_some_and(|(p, k, _)| p == params && k == &key)
+            .filter(|c| c.params == *params && c.sources == key)
         {
+            let rgb = cached
+                .pixels
+                .par_iter()
+                .map(|&v| v as f32 / 65535.)
+                .collect();
+            RgbImage::new(cached.width, cached.height, rgb)
+        } else {
+            // Evict the old project before allocating the next full frame.
             self.cached = None;
             let mut base = crate::finish::render_finish(original, starless, params, |_| {})?;
             if fingerprint()? != key {
@@ -229,20 +250,37 @@ impl Preview {
                     "The project changed during rendering. Retry the edit.",
                 ));
             }
-            // Preserve the old TIFF16 boundary without encoding an intermediate.
-            quantize(&mut base);
-            self.cached = Some((
-                params.clone(),
-                key,
-                Experiment::new(base, Controls::new(), [0; 4])?,
-            ));
-        }
-        let exp = &mut self.cached.as_mut().unwrap().2;
-        let [w, h] = exp.dimensions();
-        let frame = exp.render_adjustments(edits, None)?;
-        // At most 192 MiB retained, even if both masks were requested.
-        if w * h > (192 << 20) / 20 {
-            self.cached = None;
+            if base.data.len() / 3 <= MAX_CACHED_PIXELS {
+                let pixels = base
+                    .data
+                    .par_iter_mut()
+                    .map(|v| {
+                        let sample = ((*v).clamp(0., 1.) * 65535. + 0.5) as u16;
+                        *v = sample as f32 / 65535.;
+                        sample
+                    })
+                    .collect();
+                self.cached = Some(CachedFrame {
+                    params: params.clone(),
+                    sources: key,
+                    width: base.width,
+                    height: base.height,
+                    pixels,
+                    masks: None,
+                });
+            } else {
+                quantize(&mut base);
+            }
+            base
+        };
+        if edits.active() {
+            if let Some(cached) = self.cached.as_mut().filter(|_| edits.automatic()) {
+                let masks = cached.masks.get_or_insert_with(|| selective::masks(&frame));
+                edits.apply_masks(&mut frame, masks);
+            } else {
+                edits.apply(&mut frame);
+            }
+            quantize(&mut frame);
         }
         if crop == [0; 4] {
             Ok(frame)

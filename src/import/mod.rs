@@ -5,6 +5,7 @@ mod catalog;
 pub(crate) mod exposures;
 mod single;
 mod recovery;
+mod review;
 pub use recovery::recovery_preview;
 #[path = "living.rs"]
 mod living;
@@ -487,25 +488,39 @@ fn with_lights(q: Request, subs: PathBuf, process: impl FnOnce(&Path, &config::S
                 "library":library,"dark":dark_name,"darkDelta":delta,"issue":issue}));
             return Ok(());
         }
-        let slots = if detail == ScanDetail::Summary { 0 } else { files.len() };
+        let sheet = if !q.agent && detail != ScanDetail::Full {
+            review::Sheet::new(&subs, library.as_deref(), &files, &group_digest, &master)
+        } else { None };
+        if detail == ScanDetail::Review {
+            if let Some(cards) = sheet.as_ref().and_then(review::Sheet::load) {
+                println!("@scan {{\"cards\":{}}}", serde_json::to_string(&cards)?);
+                return Ok(());
+            }
+        }
+        let slots = if detail == ScanDetail::Summary && sheet.is_none() { 0 } else { files.len() };
         let previews: Vec<_> = (0..slots).map(|_| std::sync::OnceLock::new()).collect();
         let report = inspect::inspect_binned(&subs, &files, dark.as_deref(), |i, data, w, h| {
-            if !q.agent && detail.needs_preview(i, files.len()) {
+            if !q.agent && (sheet.is_some() || detail.needs_preview(i, files.len())) {
                 let _ = previews[i].set(catalog::thumbnail(data, w, h));
             }
         })?;
-        let previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if report.stars.max == 0.0 { return Err("No stars detected. Check focus and choose light exposures.".into()); }
+        let mut previews: Vec<_> = previews.into_iter().map(|p| p.into_inner().unwrap_or_default()).collect();
         if detail == ScanDetail::Review {
-            // Keep paths out of the review payload. Indices refer to this verified selection.
-            let cards: Vec<_> = report.frames.iter().zip(previews).map(|(f,jpeg)| {
-                let note=if f.flags.is_empty() {"No warnings".to_owned()} else { f.flags.join(", ") };
-                let caption=format!("{}\n{} stars · FWHM {:.2} px · Roundness {:.2}\nBackground {:.4} · {}",
-                    f.date_obs.as_deref().unwrap_or("Time unavailable"), f.stars, f.fwhm, f.roundness, f.bkg, note);
-                json!({"caption":caption,"warning":!f.flags.is_empty(),"jpeg":jpeg})
-            }).collect();
-            println!("@scan {}", json!({"cards":cards}));
+            let cards = review::cards(&report, previews);
+            if let Some(sheet) = sheet { let _ = sheet.store(&cards); }
+            println!("@scan {{\"cards\":{}}}", serde_json::to_string(&cards)?);
             return Ok(());
+        }
+        if let Some(sheet) = sheet {
+            let samples = if detail == ScanDetail::Samples {
+                previews.iter().enumerate().map(|(i, jpeg)| {
+                    if detail.needs_preview(i, files.len()) { jpeg.clone() } else { String::new() }
+                }).collect()
+            } else { Vec::new() };
+            // Missing, unwritable or full caches only cost a fresh review.
+            let _ = sheet.store(&review::cards(&report, previews));
+            previews = samples;
         }
         let (look, reason) = recommend(object, filter);
         println!("@scan {}", json!({

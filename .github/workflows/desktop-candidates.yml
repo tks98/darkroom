@@ -39,9 +39,12 @@ jobs:
         if: runner.os == 'Windows'
         run: |
           dotnet new globaljson --sdk-version 8.0.428 --roll-forward latestPatch
-          dotnet tool install wix --version 4.0.6 --tool-path target\wix-tools
-          .\target\wix-tools\wix.exe extension add WixToolset.UI.wixext/4.0.6
-          .\windows\package.ps1 -Wix .\target\wix-tools\wix.exe
+          # The Rust cache restores target/ without a complete .NET tool store.
+          $tools = Join-Path $env:RUNNER_TEMP 'wix-tools'
+          dotnet tool install wix --version 4.0.6 --tool-path $tools
+          $wix = Join-Path $tools 'wix.exe'
+          & $wix extension add WixToolset.UI.wixext/4.0.6
+          .\windows\package.ps1 -Wix $wix
           New-Item -Type Directory candidate
           Copy-Item target\windows-preview\*.msi candidate
           Get-ChildItem candidate\*.msi | ForEach-Object {

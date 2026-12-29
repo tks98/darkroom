@@ -16,7 +16,8 @@ internal sealed partial class PhotoEditor
     private readonly Image picture = new() { Stretch = Microsoft.UI.Xaml.Media.Stretch.Uniform };
     private readonly TextBlock message = new() { TextWrapping = TextWrapping.Wrap };
     private readonly ScrollViewer scroll = new();
-    private readonly StackPanel tools = new() { Spacing = 10, Padding = new Thickness(14) };
+    private readonly ContentControl settings = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    private readonly StackPanel tools = new() { Spacing = 10 };
     private readonly StackPanel gallery = new() { Spacing = 5 };
     private readonly ComboBox mask = new() { HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly ComboBox saved = new() { Header = "Saved versions", HorizontalAlignment = HorizontalAlignment.Stretch };
@@ -29,7 +30,10 @@ internal sealed partial class PhotoEditor
     private readonly Button close = new() { Content = "Close" };
     private readonly TaskCompletionSource<bool> done = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private CancellationTokenSource? pending;
-    private bool loading, writing, valid = true;
+    private bool loading, writing, valid, failed, canUndo, canRedo;
+    private readonly List<Button> commands = new();
+    private readonly List<Button> writes = new();
+    private readonly EditorReader reader = new();
     private object history = new { entries = Array.Empty<object>(), cursor = 0 };
     private readonly Button undo = new() { Content = "Undo", IsEnabled = false };
     private readonly Button redo = new() { Content = "Redo", IsEnabled = false };
@@ -55,21 +59,29 @@ internal sealed partial class PhotoEditor
             Grid.SetColumn(scroll, narrow ? 0 : 1);
             Grid.SetRow(scroll, narrow ? 1 : 0);
         };
-        scroll.Content = tools;
+        var panel = new StackPanel { Spacing = 10, Padding = new Thickness(14) };
+        scroll.Content = panel;
         Grid.SetColumn(scroll, 1);
 
         view.Children.Add(scroll);
         AutomationProperties.SetName(picture, "Photograph preview");
         AutomationProperties.SetName(name, "Version name");
+        AutomationProperties.SetName(saved, "Saved versions");
         var nav = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 5 };
         nav.Children.Add(undo);
         nav.Children.Add(redo);
         nav.Children.Add(close);
-        tools.Children.Add(nav);
+        panel.Children.Add(nav);
+        undo.AccessKey = "U";
+        redo.AccessKey = "R";
+        AutomationProperties.SetAutomationId(message, "EditorStatus");
+        view.Loaded += (_, _) => before.Focus(FocusState.Programmatic);
         undo.Click += (_, _) => Preview(-1);
         redo.Click += (_, _) => Preview(1);
         close.Click += (_, _) => RequestClose();
-        tools.Children.Add(message);
+        panel.Children.Add(message);
+        settings.Content = tools;
+        panel.Children.Add(settings);
         tools.Children.Add(before);
         before.Click += (_, _) => { loading = true; mode.SelectedIndex = 0; mask.SelectedIndex = 0; loading = false; Preview(); };
         BuildCanvas();
@@ -92,11 +104,11 @@ internal sealed partial class PhotoEditor
             }
         };
         tools.Children.Add(name);
-        Add("Save version", () => Write(null));
+        writes.Add(Add("Save version", () => Write(null)));
         var exports = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
         tools.Children.Add(exports);
-        Add("Export JPEG", () => Write("jpg"), exports);
-        Add("16-bit TIFF", () => Write("tif"), exports);
+        writes.Add(Add("Export JPEG", () => Write("jpg"), exports));
+        writes.Add(Add("16-bit TIFF", () => Write("tif"), exports));
         Add("Reset edits", () => Set(default, true));
         var groups = new Dictionary<string, StackPanel>();
         foreach (var c in state.GetProperty("controls").EnumerateArray())
@@ -111,20 +123,39 @@ internal sealed partial class PhotoEditor
             var s = new Slider { Header = c.GetProperty("label").GetString(), Minimum = c.GetProperty("min").GetDouble(),
                 Maximum = c.GetProperty("max").GetDouble(), StepFrequency = c.GetProperty("step").GetDouble(),
                 Value = c.GetProperty("initial").GetDouble() };
+            s.SmallChange = s.StepFrequency;
+            s.LargeChange = Math.Min(s.Maximum - s.Minimum, 10 * s.StepFrequency);
+            AutomationProperties.SetName(s, $"{section}, {s.Header}");
+            AutomationProperties.SetAutomationId(s, "Edit-" + key);
             sliders.Add(key, s);
             defaults.Add(key, s.Value);
-            s.ValueChanged += (_, _) => { if (!loading) { before.IsChecked = false; Preview(); } };
+            s.ValueChanged += (_, _) => { if (!loading) { before.IsChecked = false; Preview(slider: true); } };
             group.Children.Add(s);
         }
         picture.Source = new BitmapImage(new Uri(Path.Combine(work,"final.jpg")));
         message.Text = "Save a version to keep changes. The project original stays unchanged.";
     }
 
-    private void Add(string label, Action action, StackPanel? target = null)
+    private Button Add(string label, Action action, StackPanel? target = null)
     {
         var button = new Button { Content = label, HorizontalAlignment = HorizontalAlignment.Stretch };
         button.Click += (_, _) => action();
         (target ?? tools).Children.Add(button);
+        if (target != gallery) commands.Add(button);
+        return button;
+    }
+
+    private void RefreshCommands()
+    {
+        bool ready = pending == null && !writing;
+        close.IsEnabled = !writing;
+        undo.IsEnabled = ready && (failed || canUndo);
+        redo.IsEnabled = ready && !failed && canRedo;
+        saved.IsEnabled = ready && saved.Items.Count > 0;
+        foreach (var button in commands) button.IsEnabled = ready;
+        bool edited = before.IsChecked != true && mask.SelectedIndex == 0 && Mode == "";
+        foreach (var button in writes) button.IsEnabled = ready && valid && edited;
+        overlay.IsHitTestVisible = ready && valid;
     }
 
     private bool confirmingClose;
@@ -143,6 +174,7 @@ internal sealed partial class PhotoEditor
                 };
                 if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
             }
+            pending?.Cancel();
             if (done.TrySetResult(true)) closeWindow?.Invoke();
         } catch (Exception ex) { message.Text = ex.Message; }
         finally { confirmingClose = false; }
@@ -169,7 +201,7 @@ internal sealed partial class PhotoEditor
         }
         reference.SelectedIndex = 0;
         loading = false;
-        saved.IsEnabled = saved.Items.Count > 0;
+        RefreshCommands();
     }
 
     private void Set(JsonElement edits, bool reset, bool render = true)
@@ -206,11 +238,12 @@ internal sealed partial class PhotoEditor
         if (pending != null || writing) return;
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         pending = request;
-        scroll.IsEnabled = false;
+        settings.IsEnabled = false;
+        RefreshCommands();
         try {
             message.Text = guide ? "Checking the photograph…" : "Preparing look previews…";
-            var result = await Engine.Run(["--editor"], new { op = guide ? "guide" : "looks", work, revision, edits = Values() },
-                _ => { }, request.Token);
+            var result = await reader.Run(new { op = guide ? "guide" : "looks", work, revision, edits = Values() }, request.Token);
+            request.Token.ThrowIfCancellationRequested();
             gallery.Children.Clear();
             if (guide) {
                 foreach (var suggestion in result.GetProperty("suggestions").EnumerateArray())
@@ -220,6 +253,7 @@ internal sealed partial class PhotoEditor
             }
             foreach (var item in presets.EnumerateObject()) {
                 var image = await Decode(result.GetProperty("thumbnails").GetProperty(item.Name));
+                request.Token.ThrowIfCancellationRequested();
                 var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 10 };
                 row.Children.Add(new Image { Width = 90, Height = 64, Source = image });
                 row.Children.Add(new TextBlock { Text = item.Name, VerticalAlignment = VerticalAlignment.Center });
@@ -233,15 +267,23 @@ internal sealed partial class PhotoEditor
             message.Text = ex.Message;
             if (Mode == "sky" && ex.Message.Contains("catalogue required")) catalogue.Visibility = Visibility.Visible;
         } }
-        finally { if (pending == request) pending = null; scroll.IsEnabled = true; }
+        finally {
+            if (pending == request) {
+                pending = null;
+                settings.IsEnabled = true;
+                RefreshCommands();
+            }
+        }
     }
 
-    private async void Preview(int step = 0)
+    private async void Preview(int step = 0, bool slider = false)
     {
+        if (done.Task.IsCompleted || writing || !settings.IsEnabled) return;
+        bool restore = step == -1 && failed;
         if (step != 0) {
             if (pending != null) return;
             Set(default, false, false);
-            scroll.IsEnabled = false;
+            settings.IsEnabled = false;
         }
         valid = false;
         comparison.Source = null;
@@ -251,35 +293,52 @@ internal sealed partial class PhotoEditor
         pending?.Cancel();
         using var request = CancellationTokenSource.CreateLinkedTokenSource(token);
         pending = request;
+        RefreshCommands();
         try {
             message.Text = "Updating preview…";
-            await Task.Delay(180, request.Token);
+            if (slider) await Task.Delay(90, request.Token);
             bool original = before.IsChecked == true;
             object? other = Mode == "compare" && reference.SelectedIndex > 0 ? versions[reference.SelectedIndex-1].GetProperty("edits") : null;
             bool fetch = download && Mode == "sky"; download = false;
-            var result = await Engine.Run(["--editor"], new { op = "preview", work, revision, edits = Values(), history, step, canvas = Mode, reference = other, download = fetch, before = original, mask = mask.SelectedIndex },
-                _ => { }, request.Token);
+            var result = await reader.Run(new { op = "preview", work, revision, edits = Values(), history, step, restore, canvas = Mode, reference = other, download = fetch, before = original, mask = mask.SelectedIndex }, request.Token);
+            request.Token.ThrowIfCancellationRequested();
             var image = await Decode(result.GetProperty("jpeg"));
+            request.Token.ThrowIfCancellationRequested();
             var bars = await Decode(result.GetProperty("histogram"));
+            request.Token.ThrowIfCancellationRequested();
             var otherImage = result.TryGetProperty("comparison",out var alt) ? await Decode(alt) : null;
             if (request.IsCancellationRequested) return;
             if (step != 0) Set(result.GetProperty("edits"), true, false);
             history = result.GetProperty("history");
-            undo.IsEnabled = result.GetProperty("canUndo").GetBoolean();
-            redo.IsEnabled = result.GetProperty("canRedo").GetBoolean();
+            canUndo = result.GetProperty("canUndo").GetBoolean();
+            canRedo = result.GetProperty("canRedo").GetBoolean();
             picture.Source = image;
             histogram.Source = bars;
             comparison.Source = otherImage;
             result.TryGetProperty("sky", out sky);
             aspect = result.GetProperty("width").GetDouble()/result.GetProperty("height").GetDouble();
             valid = true;
+            failed = false;
             Draw();
             message.Text = (original ? "Original" : mask.SelectedIndex == 0 ? "Edited" : "Mask preview") + $" · {result.GetProperty("width")} × {result.GetProperty("height")} px";
         } catch (Exception ex) { if (!request.IsCancellationRequested) {
-            message.Text = ex.Message;
+            failed = true;
+            message.Text = ex.Message + " Use Undo to retry the last accepted edit.";
             if (Mode == "sky" && ex.Message.Contains("catalogue required")) catalogue.Visibility = Visibility.Visible;
         } }
-        finally { if (pending == request) pending = null; if (step != 0) scroll.IsEnabled = true; }
+        finally {
+            if (pending == request) {
+                pending = null;
+                if (step != 0) settings.IsEnabled = true;
+                RefreshCommands();
+                if (!request.IsCancellationRequested && failed && !done.Task.IsCompleted) {
+                    // Preserve focus on the editable slider. A failed history
+                    // request disabled the entire panel, so restore it to Undo.
+                    if (step != 0) undo.Focus(FocusState.Keyboard);
+                    Announcements.Speak(message);
+                }
+            }
+        }
     }
 
     private async void Write(string? extension)
@@ -292,7 +351,8 @@ internal sealed partial class PhotoEditor
             return;
         }
         writing = true;
-        scroll.IsEnabled = false;
+        settings.IsEnabled = false;
+        RefreshCommands();
         try {
             string? destination = null;
             if (extension != null) {
@@ -309,7 +369,7 @@ internal sealed partial class PhotoEditor
                 message.Text = "Version saved.";
             } else message.Text = "Saved " + result.GetProperty("saved").GetString();
         } catch (Exception ex) { message.Text = ex.Message; }
-        finally { writing = false; scroll.IsEnabled = true; }
+        finally { writing = false; settings.IsEnabled = true; RefreshCommands(); Announcements.Speak(message); }
     }
 
     internal async Task Show(Grid host)
@@ -317,6 +377,10 @@ internal sealed partial class PhotoEditor
         host.Children.Add(view);
         Preview();
         try { await done.Task.WaitAsync(token); }
-        finally { pending?.Cancel(); host.Children.Remove(view); }
+        finally {
+            pending?.Cancel();
+            host.Children.Remove(view);
+            await reader.Drain();
+        }
     }
 }

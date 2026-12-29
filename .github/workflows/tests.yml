@@ -50,6 +50,9 @@ jobs:
           fi
       - name: Build release binary
         run: cargo build --release --locked
+      - name: Check large Windows frame reviews and announcements
+        if: runner.os == 'Windows'
+        run: dotnet run --project windows/tests/ReviewChecks.csproj -c Release
       - name: Compile the native Windows editor and XAML
         if: runner.os == 'Windows'
         run: dotnet build windows/Darkroom.csproj -c Release

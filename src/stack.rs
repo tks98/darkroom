@@ -977,14 +977,14 @@ pub(crate) fn run_stack_mode(
             format!("cached {:.2} GB f16 CFA in RAM", total_cfa_bytes as f64 / 1e9)
         } else if cfg.overflow == Overflow::TempFile {
             format!(
-                "{:.2} GB f16 CFA over the {:.0} GB RAM budget: cached on disk in {}",
+                "{:.2} GB f16 CFA over the {:.2} GB RAM budget: cached on disk in {}",
                 total_cfa_bytes as f64 / 1e9,
                 cfg.ram_budget_bytes as f64 / 1e9,
                 cache_dir.display()
             )
         } else {
             format!(
-                "{:.2} GB f16 CFA over the {:.0} GB RAM budget: cached {ram_slots} subs, rereading uncached subs without a temporary file",
+                "{:.2} GB f16 CFA over the {:.2} GB RAM budget: cached {ram_slots} subs, rereading uncached subs without a temporary file",
                 total_cfa_bytes as f64 / 1e9,
                 cfg.ram_budget_bytes as f64 / 1e9,
             )
@@ -1434,6 +1434,7 @@ pub(crate) fn run_stack_mode(
         ("Rayon CPU".to_string(), r, g, b)
     };
 
+    store.log_reads(&mut log);
     drop(store);
 
     // Output normalization matching Siril `-output_norm`: rescale [min, max] of populated

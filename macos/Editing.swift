@@ -394,6 +394,8 @@ extension Library {
     // Coalesce slider events. Only the latest request may publish pixels.
     func schedulePreview() {
         pending?.cancel()
+        previewHandle?.cancel()
+        previewHandle = nil
         previewing = true
         let task = DispatchWorkItem { [weak self] in self?.render() }
         pending = task

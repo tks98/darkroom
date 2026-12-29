@@ -19,6 +19,7 @@ struct SelectiveSheet: View {
     let base: NSImage
     var curves:Bool { library.curves }
     @State private var drawing=false
+    @State private var ellipse = EllipseDraft()
     @State private var region = Region.subject
     @State private var proposal: Settings = [:]
     @State private var mask = false
@@ -27,6 +28,7 @@ struct SelectiveSheet: View {
     @State private var position = CanvasPosition()
     @State private var operation: OperationHandle?
     @State private var image: NSImage?
+    @State private var displayedMask = 0
     @State private var result: PreviewFrame?
     @State private var failure: String?
 
@@ -35,23 +37,18 @@ struct SelectiveSheet: View {
             HStack {
                 Label(curves ? "Curves & levels" : "Selective edits",systemImage:"circle.lefthalf.filled").font(.title2.bold())
                 Spacer()
-                Text(curves ? "Drag curve points or orange levels · Sampled RGB output" : "Automatic masks · On this Mac").foregroundStyle(.secondary)
+                Text(curves ? (drawing ? "Adjust the outline or drag to replace it" : "⌘1–3 select a curve point · − / + adjust") : "Automatic masks · On this Mac").foregroundStyle(.secondary)
             }
             HStack(spacing:18) {
                 VStack {
                     if drawing {
-                        DrawEllipse(image:base) { box in
-                            proposal.merge(ellipseSettings(box,item:item)) { _,v in v }
-                            if proposal["maskMode"] == 0 {proposal["maskMode"]=1}
-                            drawing=false; mask=true; render()
-                        }
-                        Text("Drag across the image to draw an ellipse.").foregroundStyle(.cyan)
+                        DrawEllipse(image:base,draft:$ellipse,commit:useEllipse)
                     } else {
-                    FrameView(image:image ?? base, before:compare && !mask && result != nil ? base : nil,
+                    FrameView(image:image ?? base, before:compare && !mask && image != nil ? base : nil,
                               split:$split,position:$position)
                         .background(.black).clipShape(RoundedRectangle(cornerRadius:8))
                     HStack {
-                        Toggle("Before / After",isOn:$compare).disabled(mask || result == nil)
+                        Toggle("Before / After",isOn:$compare).disabled(mask || image == nil)
                             .keyboardShortcut("b",modifiers:[])
                         Spacer()
                         Button("Fit") { position = CanvasPosition() }
@@ -60,7 +57,7 @@ struct SelectiveSheet: View {
                     }
                 }
                 if curves {
-                    Curves(histogram:mask ? base : image ?? base,values:$proposal,drawing:$drawing,mask:$mask,render:render)
+                    Curves(histogram:mask ? base : image ?? base,values:$proposal,drawing:$drawing,ellipse:$ellipse,mask:$mask,render:render)
                 } else {
                 VStack(alignment:.leading,spacing:9) {
                     HStack(spacing:5) {
@@ -108,7 +105,10 @@ struct SelectiveSheet: View {
                 }
             }
             HStack {
-                if operation != nil {
+                if drawing {
+                    Text("Return previews the mask. Escape keeps the previous ellipse.")
+                        .foregroundStyle(.secondary)
+                } else if operation != nil {
                     ProgressView().controlSize(.small)
                     Text(mask ? "Finding regions…" : "Rendering full resolution…")
                 } else if let failure {
@@ -119,15 +119,31 @@ struct SelectiveSheet: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
-                Button("Apply") {
-                    if !mask, let result { library.acceptPreview(result,settings:proposal,source:item) }
-                    close()
-                }.keyboardShortcut(.defaultAction).disabled(drawing || mask || result == nil)
+                if drawing {
+                    Button("Cancel drawing") { drawing=false }.keyboardShortcut(.cancelAction)
+                    Button("Use ellipse") { useEllipse(ellipse.rect) }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel") { close() }.keyboardShortcut(.cancelAction)
+                    Button("Apply") {
+                        if !mask, let result { library.acceptPreview(result,settings:proposal,source:item) }
+                        close()
+                    }.keyboardShortcut(.defaultAction).disabled(mask || result == nil)
+                }
             }
         }.padding(18).frame(width:840,height:450)
         .onAppear { proposal = item.values }
+        .onChange(of:drawing) { _,active in
+            if active { ellipse = EllipseDraft(item:item,values:proposal) }
+        }
         .onDisappear { operation?.cancel() }
+    }
+
+    private func useEllipse(_ box: CGRect) {
+        proposal.merge(ellipseSettings(box,item:item)) { _,v in v }
+        if proposal["maskMode",default:0] == 0 { proposal["maskMode"] = 1 }
+        drawing = false
+        mask = true
+        render()
     }
 
     private func control(_ title:String,_ key:String) -> some View {
@@ -162,10 +178,12 @@ struct SelectiveSheet: View {
         operation = nil
         result = nil
         failure = nil
-        image = nil
-        guard mask || proposal != item.values else { return }
-        let showingMask = mask
-        let settings = mask ? proposal.merging(["showMask":curves ? 4 : Double(region.rawValue)]) { _,v in v } : proposal
+        // Keep comparison steady while the next edit renders. Only a new
+        // result may be applied, and a mask must never stand in for a photo.
+        let nextMask = mask ? (curves ? 4 : region.rawValue) : 0
+        if displayedMask != nextMask { image = nil }
+        guard mask || proposal != item.values else { image = nil; return }
+        let settings = mask ? proposal.merging(["showMask":Double(nextMask)]) { _,v in v } : proposal
         let handle = OperationHandle(), work = item.id
         operation = handle
         library.previewQueue.asyncAfter(deadline:.now()+0.16) {
@@ -179,11 +197,13 @@ struct SelectiveSheet: View {
                 guard !handle.cancelled else { return }
                 operation = nil
                 guard let frame = try? response.get(), frame.image.size == base.size else {
+                    image = nil
                     failure = "Preview failed. Check project files and free space."
                     return
                 }
                 image = frame.image
-                if !showingMask { result = frame }
+                displayedMask = nextMask
+                if nextMask == 0 { result = frame }
             }
         }
     }

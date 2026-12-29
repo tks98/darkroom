@@ -1,6 +1,6 @@
 //! Native ONNX Runtime (`ort`) AI stages:
 //!   - `bge`: GraXpert AI background extraction (model 1.0.1)
-//!   - `denoise`: GraXpert AI denoise (model 3.0.2, batch 8, optional sky_strength dual output)
+//!   - `denoise`: GraXpert AI denoise (model 3.0.2, optional sky_strength dual output)
 //!   - `deconv`: GraXpert AI object deconvolution (model 1.0.1, auto-PSF FWHM measurement)
 //!
 //! Uses CoreML on macOS, DirectML on Windows, optional CUDA via `--features cuda`, and CPU fallback.
@@ -495,13 +495,34 @@ pub fn run_bge<F: FnMut(&str)>(
 const DN_BATCH: usize = 8;
 // An eight-tile CPU session can commit 10 GB. Keep the session override,
 // tensor shape and cached prediction key in sync, including CPU fallback.
+#[cfg(not(target_os = "macos"))]
 const DN_CPU_BATCH: usize = if cfg!(any(windows, target_os = "linux")) { 1 } else { DN_BATCH };
 // A standard Linux build has no GPU provider for ONNX inference.
+#[cfg(not(target_os = "macos"))]
 const DN_DEFAULT_BATCH: usize = if cfg!(all(target_os = "linux", not(feature = "cuda"))) {
     DN_CPU_BATCH
 } else {
     DN_BATCH
 };
+
+// Core ML and the desktop share physical RAM. The frame-cache override
+// controls stacking only and must not change denoise results.
+#[cfg(any(target_os = "macos", test))]
+fn mac_denoise_batch(memory: Option<u64>) -> usize {
+    if memory.is_some_and(|bytes| bytes > 0 && bytes <= 8 << 30) { 1 } else { DN_BATCH }
+}
+
+pub(crate) fn denoise_batches() -> (usize, usize) {
+    #[cfg(target_os = "macos")]
+    {
+        // The Mac CPU fallback reuses the same dimension override.
+        let batch = mac_denoise_batch(crate::pipeline::physical_memory());
+        (batch, batch)
+    }
+    #[cfg(not(target_os = "macos"))]
+    (DN_DEFAULT_BATCH, DN_CPU_BATCH)
+}
+
 const DN_WIN: usize = 256;
 const DN_STRIDE: usize = 128;
 const DN_THR: f32 = 10.0;
@@ -520,7 +541,8 @@ fn denoise_prediction_key(img: &[f32], w: usize, h: usize, stride: usize, cpu: b
     hash.update(std::env::consts::OS);
     hash.update(std::env::consts::ARCH);
     hash.update([cpu as u8, cfg!(feature = "cuda") as u8, cfg!(target_endian = "little") as u8]);
-    for value in [w, h, stride, if cpu { DN_CPU_BATCH } else { DN_DEFAULT_BATCH }] {
+    let (default_batch, cpu_batch) = denoise_batches();
+    for value in [w, h, stride, if cpu { cpu_batch } else { default_batch }] {
         hash.update((value as u64).to_le_bytes());
     }
     hash.update(bytemuck::cast_slice::<f32, u8>(img));
@@ -727,10 +749,11 @@ fn predict_denoise(
     mut log: impl FnMut(&str),
 ) -> Result<(Vec<f32>, &'static str)> {
     let t_load = Instant::now();
+    let (default_batch, cpu_batch) = denoise_batches();
     let (mut sess, backend) = build_session(
-        model, cpu, false, Some(("batch_size", DN_DEFAULT_BATCH as i64)), Some(DN_CPU_BATCH),
+        model, cpu, false, Some(("batch_size", default_batch as i64)), Some(cpu_batch),
     )?;
-    let dn_batch = if backend == "CPU" { DN_CPU_BATCH } else { DN_BATCH };
+    let dn_batch = if backend == "CPU" { cpu_batch } else { default_batch };
     log(&format!(
         "denoise backend: {backend}{}  (load {:.1}s, stride {dn_stride}, batch {dn_batch})",
         if cpu { " (--cpu)" } else { "" },
@@ -1769,6 +1792,16 @@ pub fn run_deconv<F: FnMut(&str)>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mac_denoise_uses_a_single_tile_only_on_known_low_memory_hosts() {
+        for gib in [4, 8] {
+            assert_eq!(mac_denoise_batch(Some(gib << 30)), 1);
+        }
+        for memory in [None, Some(0), Some((8 << 30) + 1), Some(16 << 30)] {
+            assert_eq!(mac_denoise_batch(memory), 8);
+        }
+    }
 
     #[test]
     fn denoise_final_tiles_fit_for_every_supported_stride() {

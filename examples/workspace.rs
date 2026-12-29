@@ -198,7 +198,14 @@ mod desktop_tests {
             mac.insert(key.into(),x);
         }
         let preview = root.join("mac");
-        run(work.clone(),Some(preview.clone()),mac,&mut experiment::Preview::default()).unwrap();
+        let mut cache = experiment::Preview::default();
+        run(work.clone(), Some(preview.clone()), mac.clone(), &mut cache).unwrap();
+        let mut alternate = mac.clone();
+        alternate.insert("subjectLight".into(), -0.31);
+        run(work.clone(), Some(root.join("alternate")), alternate, &mut cache).unwrap();
+        run(work.clone(), Some(root.join("repeated")), mac, &mut cache).unwrap();
+        assert_eq!(fs::read(preview.join("preview.tif")).unwrap(),
+                   fs::read(root.join("repeated/preview.tif")).unwrap());
         edits["trimLeft"] = json!(10.);
         edits["trimTop"] = json!(10.);
         let dest = root.join("desktop.tif");

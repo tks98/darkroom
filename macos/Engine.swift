@@ -249,7 +249,19 @@ final class Library: ObservableObject {
     var dragging = false
     @Published var previewing = false
     @Published var stopping = false
-    @Published var busy = false
+    @Published var busy = false {
+        didSet {
+            // A project open can outlast the slider timer. Let the completion
+            // activate or close its project before retrying the same edit.
+            guard oldValue, !busy, let pending, let item = current else { return }
+            let work = item.id, settings = item.values
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.pending === pending, self.current?.id == work,
+                      self.current?.values == settings else { return }
+                self.render()
+            }
+        }
+    }
     @Published var error: String?
     @Published var before: NSImage?
     @Published var split = 0.5

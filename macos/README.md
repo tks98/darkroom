@@ -1,8 +1,8 @@
-# Darkroom for Mac · Beta 3 (Build 27)
+# Darkroom for Mac · Beta 4 (Build 28)
 
 This walkthrough follows 36 exposures of the Orion Nebula from a Seestar S30 Pro. You can follow along with your own S30, S30 Pro or S50 folder. If you already have a stack or a finished picture, skip to [Import a photograph](#import-a-photograph).
 
-**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. [Download the public beta](https://github.com/tks98/darkroom/releases/tag/desktop-beta.3) and follow the [installation instructions](../docs/install.md#darkroom-for-mac). The beta is ad hoc signed and has no Apple notarization. Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
+**Before you start** · You need an Apple silicon Mac with macOS Sonoma 14 or later. [Download the public beta](https://github.com/tks98/darkroom/releases/tag/desktop-beta.4) and follow the [installation instructions](../docs/install.md#darkroom-for-mac). The beta is ad hoc signed and has no Apple notarization. Close other copies of Darkroom and back up your projects and edit history. The beta has separate preferences but shares the library, history and model cache with the development app. Older builds may be unable to reopen updated histories.
 
 [Set up](#first-launch) · [Choose a folder](#from-exposures-to-a-photograph) · [Export](#export-a-photograph) · [Edit](#one-editing-session) · [Add a night](#living-projects) · [Resume](#recover-an-interrupted-import) · [Build from source](#build-from-source)
 
@@ -242,6 +242,8 @@ Choose **Looks → Curves and Levels** (⇧⌘U), or open **Advanced → Curves,
 
 Earlier histories load with neutral curves.
 
+**Keyboard controls.** Press ⌘1, ⌘2 or ⌘3 to select the 25%, 50% or 75% point, then = to raise it or − to lower it. Press D to draw an ellipse. Use the arrow keys on the photograph to move it or hold Shift with an arrow key to change its width or height. The position and size sliders provide the same adjustments. Press Return to preview the mask or Escape to keep the previous ellipse. Moving the outline does not render a new preview until you confirm it.
+
 ## Live drafts
 
 With **Live drafts** on, Metal estimates changes to brightness, black point, saturation, green removal and colour noise reduction while you move the sliders. The orange **Live draft** badge identifies this temporary image. Switch drafts off for full renders only. This preference is local to this Mac.
@@ -327,7 +329,7 @@ Recovery is available for jobs started by this version of the app once initializ
 
 ### Reopen a project
 
-[Build 27](../docs/releases/desktop-beta.3.md) can reopen a finished exposure project without the original drive. If you prepare a CLI work folder for editing, save the finish settings in `darkroom.toml` before processing. For example, set `stars = "keep"` under `[finish]` when skipping StarNet. One-time CLI overrides do not update the recipe the editor reads. Changing that recipe after editing can create a separate history.
+[Build 28](../docs/releases/desktop-beta.4.md) can reopen a finished exposure project without the original drive. If you prepare a CLI work folder for editing, save the finish settings in `darkroom.toml` before processing. For example, set `stars = "keep"` under `[finish]` when skipping StarNet. One-time CLI overrides do not update the recipe the editor reads. Changing that recipe after editing can create a separate history.
 
 For an exposure folder, **Resume processing** checks completed stages as described above. For a single image, **Restart processing** reads the original and runs the whole job again.
 
@@ -440,7 +442,7 @@ The script uses a fresh staging directory. It compiles the Swift app and Rust he
 
 The mounted app must match the expected version, build and bundle identifier. The script runs its setup helper with an empty home and cache. It checks for a working runtime and exactly three missing downloads in order — background correction, denoising and colour profiles. This check downloads nothing.
 
-**Signing.** Build 27 uses ad hoc signing. macOS may block the first launch. See [installation instructions](../docs/install.md#darkroom-for-mac). For a future notarized release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
+**Signing.** Build 28 uses ad hoc signing. macOS may block the first launch. See [installation instructions](../docs/install.md#darkroom-for-mac). For a future notarized release, use a Developer ID Application identity with secure timestamps, submit the signed distribution to Apple, staple and validate the accepted ticket, and test the downloaded artifact with Gatekeeper on a separate Mac. See [Apple’s notarization guide](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 See the [Mac release checklist](../docs/releases/README.md) for distribution.
 
@@ -468,12 +470,22 @@ The helper links the existing darkroom crate. It ships inside the local app bund
 
 Run `bash macos/test.sh` for offline Swift and helper integration checks with a synthetic RGB TIFF. Run `cargo test --locked` for the Rust import checks. The Swift checks use a temporary home and cover first launch, invalid files, failed downloads, drop, export during comparison, history restoration and recovery with a disconnected drive. On Metal devices they also exercise the shader, frame coalescing and cancellation. Check Finder drag and the save panel manually on a Mac.
 
+For a real processing check, use a **disposable** directory containing a `lights/` folder with copies of one compatible Seestar group and optionally a sibling `darklibrary/`. Set `SCRATCH` to its absolute path. Install the models and colour data first. The check uses the normal processing cache and a separate project index in that directory. It keeps stars and leaves the new project, JPEG and TIFF there for inspection.
+
+```sh
+DARKROOM_STACK_RAM_GB=0.25 bash macos/test.sh --beginner "$SCRATCH"
+```
+
+To test recovery, interrupt processing after a stage completes and repeat the command with `--resume` at the end. Use the same directory. The check requires an interrupted import and refuses to overwrite existing test exports. It calls the app's drop handler, processing, look selection, version, export and reopen methods directly. It cannot validate native drag gestures or file pickers.
+
 ## Build history and checks
 
 The screenshots show native views from Builds 22 and 23 with a real M42 project. The source contains no separate StarNet layer. The processing and recovery screens replay example states. Elapsed time in the walkthrough is illustrative. The [Sonoma review](../docs/beta-ui-review.md#sonoma-1461-builds-21-and-22) and [Build 22 checks](../docs/beta-ui-review.md#build-22-release-checks) cover the packaged app.
 
 <details>
-<summary>Changes in Builds 16–24</summary>
+<summary>Changes in Builds 16–28</summary>
+
+**Build 28** reduces denoising memory on Macs with 8 GiB or less and fixes export after a failed project switch. See the [Beta 4 release notes](../docs/releases/desktop-beta.4.md).
 
 **Build 27** explains what to do when an external drive cannot save safely. Export to a local folder and copy the result in Finder. The build includes source information and third-party notices in the app. See the [Beta 3 release notes](../docs/releases/desktop-beta.3.md).
 

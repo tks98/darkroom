@@ -21,7 +21,11 @@ internal sealed partial class PhotoEditor
     private readonly Button catalogue = new() { Content = "Download verified sky catalogue (9 MB)", Visibility = Visibility.Collapsed };
     private readonly TextBlock hint = new() { TextWrapping = TextWrapping.Wrap };
     private JsonElement sky;
-    private double divider = .5, aspect;
+    private readonly Slider divider = new() {
+        Header = "Comparison divider (%)", Minimum = 0, Maximum = 100, Value = 50,
+        StepFrequency = 1, SmallChange = 1, LargeChange = 10, Visibility = Visibility.Collapsed
+    };
+    private double aspect;
     private int corner = -1;
     private bool download;
     private string Mode => mode.SelectedIndex switch { 1 => "compare", 2 => "crop", 3 => "sky", _ => "" };
@@ -40,6 +44,11 @@ internal sealed partial class PhotoEditor
         AutomationProperties.SetName(reference, "Compare against");
         tools.Children.Add(mode);
         tools.Children.Add(reference);
+        AutomationProperties.SetName(divider, "Comparison divider (%)");
+        AutomationProperties.SetAutomationId(divider, "ComparisonDivider");
+        divider.PreviewKeyDown += SliderKeys.Page;
+        divider.ValueChanged += (_, _) => Draw();
+        tools.Children.Add(divider);
         tools.Children.Add(hint);
         tools.Children.Add(catalogue);
         tools.Children.Add(histogram);
@@ -51,10 +60,10 @@ internal sealed partial class PhotoEditor
             sliders[x < .5 ? "levelBlack" : "levelWhite"].Value = Math.Min(1, Math.Min(x, 1-x)/.49);
         };
         mode.SelectionChanged += (_, _) => {
-            reference.Visibility = Mode == "compare" ? Visibility.Visible : Visibility.Collapsed;
+            divider.Visibility = reference.Visibility = Mode == "compare" ? Visibility.Visible : Visibility.Collapsed;
             hint.Text = Mode switch {
                 "crop" => "Drag a corner, then choose Edit to see the crop.",
-                "compare" => "Reference on the left, current edit on the right.",
+                "compare" => "Reference on the left, edit on the right. Drag the divider or use the slider’s arrow keys.",
                 "sky" => "D3-Celestial · labels are preview only.",
                 _ => ""
             };
@@ -97,7 +106,7 @@ internal sealed partial class PhotoEditor
         if (r.Width <= 0 || r.Height <= 0) return;
         var p = e.GetCurrentPoint(overlay).Position;
         double x = (p.X-r.X)/r.Width, y = (p.Y-r.Y)/r.Height;
-        if (Mode == "compare") divider = Math.Clamp(x, 0, 1);
+        if (Mode == "compare") { divider.Value = 100 * Math.Clamp(x, 0, 1); return; }
         if (Mode == "crop") {
             loading = true;
             var edges = Trim();
@@ -123,7 +132,7 @@ internal sealed partial class PhotoEditor
         }
         var white = new SolidColorBrush(Colors.White);
         if (Mode == "compare") {
-            double x = r.X+r.Width*divider;
+            double x = r.X+r.Width*divider.Value/100;
             comparison.Clip = new RectangleGeometry { Rect = new Rect(0,0,x,overlay.ActualHeight) };
             Put(new Rectangle { Width = 2, Height = r.Height, Fill = white },x-1,r.Y);
         } else if (Mode == "crop") {

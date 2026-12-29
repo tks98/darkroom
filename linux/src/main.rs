@@ -22,6 +22,7 @@ type Job = Arc<Mutex<std::process::Child>>;
 enum Event {
     Started(Job),
     Stage(String),
+    Download(u8),
     Progress(u64, u64),
 }
 
@@ -36,6 +37,7 @@ struct LibraryRow {
 enum Step {
     Check,
     Setup(Vec<String>, String),
+    ReviewSetup(Vec<String>),
     Groups(PathBuf, Vec<Value>),
     DarkIssue(PathBuf, String, Option<PathBuf>, Option<String>),
     Review(PathBuf, Value, bool),
@@ -63,14 +65,22 @@ fn stage_label(stage: &str) -> String {
         "denoise" => "Reducing noise",
         "stretch" => "Revealing detail",
         "finish" => "Finishing photograph",
-        s if s.parse::<u8>().is_ok() => return format!("Downloading · {s}%"),
         s => s,
     }
     .to_owned()
 }
 
+// Setup reports a percent in @stage. Keep the progress bar's accessible
+// name stable and expose the number through its native range value.
+fn stage_event(stage: &str) -> Event {
+    match stage.parse::<u8>() {
+        Ok(percent) => Event::Download(percent.min(100)),
+        Err(_) => Event::Stage(stage_label(stage)),
+    }
+}
+
 fn helper(args: &[&str], input: Option<Value>, tx: &Sender<Event>) -> Result<Value> {
-    run_helper(args, input, tx, None)
+    run_helper(args, input, tx, None, None)
 }
 
 fn run_helper(
@@ -78,6 +88,7 @@ fn run_helper(
     input: Option<Value>,
     tx: &Sender<Event>,
     setup: Option<&SetupJob>,
+    render: Option<&editor::RenderJob>,
 ) -> Result<Value> {
     if setup.is_some_and(SetupJob::stopped) {
         return Err("Setup cancelled.".into());
@@ -102,14 +113,17 @@ fn run_helper(
             .last()
     });
     let mut stdin = child.stdin.take().unwrap();
+    let output = child.stdout.take().unwrap();
+    let job = Arc::new(Mutex::new(child));
+    if let Some(render) = render {
+        render.attach(job.clone());
+    }
     let send = input.map(|v| stdin.write_all(v.to_string().as_bytes()));
     if let Some(batch) = setup {
         batch.attach(stdin);
     } else {
         drop(stdin);
     }
-    let output = child.stdout.take().unwrap();
-    let job = Arc::new(Mutex::new(child));
     if args == ["--session"] {
         let _ = tx.send(Event::Started(job.clone()));
     }
@@ -121,7 +135,7 @@ fn run_helper(
         if let Some(s) = line.strip_prefix("@scan ") {
             scan = Some(serde_json::from_str(s));
         } else if let Some(stage) = line.strip_prefix("@stage ") {
-            let _ = tx.send(Event::Stage(stage_label(stage)));
+            let _ = tx.send(stage_event(stage));
         } else if let Some(record) = line.strip_prefix("@progress ") {
             let mut words = record.split_whitespace().skip(1);
             if let (Some(done), Some(total)) = (
@@ -169,11 +183,11 @@ fn setup_error(error: String) -> String {
     error
 }
 
-fn setup(tx: &Sender<Event>, batch: &SetupJob, files: Vec<String>) -> Result<Step> {
+fn setup(tx: &Sender<Event>, batch: &SetupJob, files: Vec<String>) -> Result<(Vec<String>, String)> {
     for file in files {
-        run_helper(&["--setup", &file], None, tx, Some(batch)).map_err(setup_error)?;
+        run_helper(&["--setup", &file], None, tx, Some(batch), None).map_err(setup_error)?;
     }
-    let state = run_helper(&["--setup", "check"], None, tx, Some(batch))?;
+    let state = run_helper(&["--setup", "check"], None, tx, Some(batch), None)?;
     if state["runtime"] != true {
         return Err("ONNX Runtime is unavailable.".into());
     }
@@ -189,7 +203,7 @@ fn setup(tx: &Sender<Event>, batch: &SetupJob, files: Vec<String>) -> Result<Ste
     }
     let device = state["gpu"].as_str().unwrap_or("CPU");
     let provider = state["provider"].as_str().unwrap_or("CPU");
-    Ok(Step::Setup(
+    Ok((
         missing,
         format!("Stacking available · {device}\nInference available · {provider}"),
     ))
@@ -412,6 +426,17 @@ impl Window {
     }
 
     fn run_setup(self: &Rc<Self>, files: Vec<String>) {
+        self.start_setup(files, None);
+    }
+
+    fn review_setup(self: &Rc<Self>, files: Vec<String>) {
+        if let Step::Review(path, scan, skip) = &*self.mode.borrow() {
+            let request = review::check_request(path, scan, *skip, &self.excluded.borrow());
+            self.start_setup(files, Some((request, scan["digest"].clone())));
+        }
+    }
+
+    fn start_setup(self: &Rc<Self>, files: Vec<String>, check: Option<(Value, Value)>) {
         if self.busy.is_spinning() {
             return;
         }
@@ -423,7 +448,17 @@ impl Window {
         } else {
             "Setting up"
         };
-        self.run(message, move |tx| setup(tx, &batch, files));
+        self.run(message, move |tx| {
+            let (missing, hardware) = setup(tx, &batch, files)?;
+            let Some((request, expected)) = check else {
+                return Ok(Step::Setup(missing, hardware));
+            };
+            if missing.is_empty() && !batch.stopped() {
+                let fresh = helper(&["--session"], Some(request), tx)?;
+                review::check_digest(&expected, &fresh)?;
+            }
+            Ok(Step::ReviewSetup(missing))
+        });
     }
 
     fn run(
@@ -485,8 +520,16 @@ impl Window {
                             ui.empty.set_title(&s);
                         }
                         ui.progress.set_visible(false);
+                        ui.progress.update_property(&[gtk::accessible::Property::Label(&s)]);
                         phase = s;
                         percent.clear();
+                    }
+                    Event::Download(pct) => {
+                        phase = "Downloading".into();
+                        percent = progress_label(u64::from(pct), 100);
+                        ui.progress.update_property(&[gtk::accessible::Property::Label(&phase)]);
+                        ui.progress.set_fraction(f64::from(pct) / 100.0);
+                        ui.progress.set_visible(true);
                     }
                     Event::Progress(done, total) => {
                         ui.progress.set_visible(total > 0);
@@ -576,7 +619,50 @@ impl Window {
         }
     }
 
+    fn update_review_action(&self) {
+        if let Step::Review(_, scan, _) = &*self.mode.borrow() {
+            let mode = scan["modes"][self.recipe.selected() as usize]["id"].as_str();
+            self.primary.set_label(if needs_setup(self.setup_ready.get(), mode) {
+                "Check setup…"
+            } else {
+                "Process photograph"
+            });
+        }
+    }
+
     fn display(self: &Rc<Self>, step: Step) {
+        // Keep the existing review widgets and their selections until the user
+        // explicitly starts processing, including on download failure or cancel.
+        if let Step::ReviewSetup(files) = step {
+            if files.is_empty() {
+                self.setup_ready.set(true);
+                self.update_review_action();
+                self.empty.set_description(Some("Setup complete. Your selection is unchanged."));
+                self.status.set_label("Ready to process.");
+                self.primary.grab_focus();
+            } else {
+                self.status.set_label("Processing files required.");
+                let dialog = gtk::AlertDialog::builder()
+                    .message("Download processing files?")
+                    .detail("Full processing needs models and colour profiles (up to 750 MB). Your selection will stay open.")
+                    .buttons(["Cancel", "Download files"])
+                    .cancel_button(0)
+                    .default_button(0)
+                    .modal(true)
+                    .build();
+                let weak = Rc::downgrade(self);
+                dialog.choose(Some(&self.shell), None::<&gio::Cancellable>, move |result| {
+                    if let Some(ui) = weak.upgrade() {
+                        if matches!(result, Ok(1)) {
+                            ui.review_setup(files);
+                        } else {
+                            ui.primary.grab_focus();
+                        }
+                    }
+                });
+            }
+            return;
+        }
         if let Step::Calibration(update, excluded) = step {
             if let Step::Review(_, scan, skip) = &mut *self.mode.borrow_mut() {
                 for key in ["digest", "dark", "darkDelta", "library", "issue"] {
@@ -587,6 +673,7 @@ impl Window {
                 self.excluded.replace(excluded);
                 self.calibration_details(scan, *skip);
                 self.status.set_label("");
+                self.frames.grab_focus();
             }
             return;
         }
@@ -732,6 +819,7 @@ impl Window {
                 self.picture.set_paintable(Some(texture));
             }
             Step::Frames(_)
+            | Step::ReviewSetup(_)
             | Step::Calibration(..)
             | Step::Saved(_)
             | Step::Library(_)
@@ -752,12 +840,21 @@ impl Window {
             self.recipe.set_selected(selected);
             self.recipe.set_visible(choices.n_items() > 0);
             if !self.setup_ready.get() && scan["displayOnly"] != true {
-                self.empty.set_description(Some("For full processing, choose New photograph to check and download the required models and colour profiles."));
+                self.empty.set_description(Some("For full processing, choose Check setup to verify the required files without losing your selection."));
             }
         }
+        // Disabling the action panel during the job can leave focus on a
+        // hidden Cancel button. Land on the next choice once it is enabled.
+        let review = matches!(step, Step::Review(..));
+        let setup = matches!(step, Step::Setup(..) | Step::DarkIssue(..));
         self.mode.replace(step);
+        self.update_review_action();
         if finished {
             self.jpeg.grab_focus();
+        } else if review && self.recipe.is_visible() {
+            self.recipe.grab_focus();
+        } else if review || setup {
+            self.primary.grab_focus();
         }
     }
 
@@ -824,7 +921,7 @@ impl Window {
                     return;
                 }
                 if needs_setup(self.setup_ready.get(), choice.as_str()) {
-                    self.job_error("Choose New photograph to check and download the required models and colour profiles before full processing.");
+                    self.review_setup(vec![]);
                     return;
                 }
                 if scan["imageFormat"].is_string() {
@@ -1069,7 +1166,7 @@ impl Window {
 fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let shell = adw::ApplicationWindow::builder()
         .application(app)
-        .title("Darkroom · Beta 3")
+        .title("Darkroom · Beta 4")
         .default_width(1040)
         .default_height(720)
         .build();
@@ -1128,6 +1225,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     folder.set_visible(false);
     let actions = gtk::Box::new(gtk::Orientation::Vertical, 10);
     let primary = gtk::Button::with_label("Check setup");
+    primary.update_relation(&[gtk::accessible::Relation::DescribedBy(&[details.upcast_ref()])]);
     primary.add_css_class("suggested-action");
     let jpeg = gtk::Button::with_label("Export JPEG");
     jpeg.update_property(&[gtk::accessible::Property::Description(
@@ -1135,6 +1233,9 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     )]);
     jpeg.add_css_class("suggested-action");
     let tiff = gtk::Button::with_label("Export 16-bit TIFF");
+    tiff.update_property(&[gtk::accessible::Property::Description(
+        "The original TIFF may contain private metadata.",
+    )]);
     jpeg.set_visible(false);
     tiff.set_visible(false);
     let new = gtk::Button::with_label("New photograph");
@@ -1153,6 +1254,7 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
     let edit = gtk::Button::with_label("Edit and compare");
     let prior = gtk::Button::with_label("Open previous project");
     let frames = gtk::Button::with_label("Review frames…");
+    frames.update_relation(&[gtk::accessible::Relation::DescribedBy(&[details.upcast_ref()])]);
     prior.set_visible(false);
     frames.set_visible(false);
     let add = gtk::Button::with_label("Add another night");
@@ -1201,6 +1303,12 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
         excluded: RefCell::default(),
         recipe,
         look,
+    });
+    let weak = Rc::downgrade(&ui);
+    ui.recipe.connect_selected_notify(move |_| {
+        if let Some(ui) = weak.upgrade() {
+            ui.update_review_action();
+        }
     });
     for (button, action) in [
         (&ui.primary, Window::primary as fn(&Rc<Window>)),
@@ -1258,13 +1366,11 @@ fn build(app: &adw::Application, initial: Option<PathBuf>) {
                 _ => return,
             };
             ui.run("Preparing frame previews", move |tx| {
-                let data = helper(&["--session"], Some(request), tx)?;
-                Ok(Step::Frames(
-                    data["cards"]
-                        .as_array()
-                        .ok_or("Missing exposure review")?
-                        .clone(),
-                ))
+                let mut data = helper(&["--session"], Some(request), tx)?;
+                match data.get_mut("cards").map(Value::take) {
+                    Some(Value::Array(cards)) => Ok(Step::Frames(cards)),
+                    _ => Err("Missing exposure review".into()),
+                }
             });
         }),
         (&ui.prior, |ui| {
@@ -1384,7 +1490,9 @@ mod tests {
             "Aligning and stacking · 3%"
         );
         assert_eq!(progress_label(1, 0), "");
-        assert_eq!(stage_label("58"), "Downloading · 58%");
+        assert!(matches!(stage_event("58"), Event::Download(58)));
+        assert!(matches!(stage_event("101"), Event::Download(100)));
+        assert!(matches!(stage_event("stack"), Event::Stage(s) if s == "Aligning and stacking"));
     }
 
     #[test]

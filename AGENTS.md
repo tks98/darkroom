@@ -6,7 +6,7 @@ This file is for coding agents that read `AGENTS.md`. People should start with t
 
 - Use the [agent workflow](docs/agent-workflow.md) for MCP grants, snapshots and shared Mac projects. Check permissions and revisions before proposing edits. For CLI automation, see [agent setup](docs/agents.md). The stable CLI predates MCP.
 - The desktop apps use the Rust workspace helper under `examples/workspace`. Keep image maths, scan decisions, checkpoint validation and stage reuse in Rust. The Windows helper is private to the app. Use a separate CLI build for shell commands.
-- Desktop Beta 3 supports standalone import, editing, versions and additional nights on all three platforms. See the [shared desktop editor](docs/desktop-editor.md). Define looks, control bounds, rendering and draft history in Rust under `src/editor/`. Preserve Mac history and agent grants. Never assume project libraries across platforms are interchangeable.
+- Desktop Beta 4 supports standalone import, editing, versions and additional nights on all three platforms. See the [shared desktop editor](docs/desktop-editor.md). Define looks, control bounds, rendering and draft history in Rust under `src/editor/`. Preserve Mac history and agent grants. Never assume project libraries across platforms are interchangeable.
 - Put shared beginner instructions in the README, illustrated walkthroughs in `tutorials/`, requirements and setup in [installation](docs/install.md), and current platform details in the corresponding app guide. Preserve dated benchmarks and release records. Stage new documentation and run `python3 docs/check_links.py` to check local links, images and heading anchors.
 
 ## Processing images

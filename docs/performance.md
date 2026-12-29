@@ -35,7 +35,11 @@ The PC has only the first session of M81, so its M81 column has fewer subs. With
 
 ![How stack is built: pass 1 on the CPU, registration, and the GPU stack phase](images/diagrams/stack_overview.png)
 
-The default frame budget is a quarter of physical memory, capped at 16 GB. When memory detection fails it uses 2 GiB. The cap holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
+The default frame budget is a quarter of physical memory, capped at 16 GB. On Linux with a standard cgroup v2 mount, Darkroom also considers the smallest visible `memory.max` in the process hierarchy before taking that quarter. When memory detection fails it uses 2 GiB. The cap holds up to 964 full-size Seestar S30 Pro subs as f16. When a session exceeds the budget, pass 1 uses up to half of it to retain calibrated frames. The stack phase rereads the remaining kept subs and calibrates the rows it needs.
+
+`DARKROOM_STACK_RAM_GB` overrides the frame budget in decimal GB. Leave room for read-ahead, output images, calibration, registration and GPU buffers. With `DARKROOM_PROFILE=1`, the stack log reports logical FITS bytes reread after pass 1 (including calibration margins), rows repacked (excluding margins) and bytes read from the temporary cache. These counts include repeated requests even when the OS serves the bytes from memory.
+
+Building a master from a folder now combines corresponding row bands across the frames. The target for decoded bands and raw input buffers together is 128 MiB, with a minimum of one row per frame. The output plane, optional bias and median samples use additional memory. Large flat sets need a separate pass to measure each bias-corrected frame's normalization across the whole image. This pass reads at least one complete frame at a time. A supplied master skips construction. See the [Phase 4 measurements](beta-4-audit.md#phase-4--low-memory-stacking-and-screen-readers).
 
 ## Changes that help both machines
 
@@ -219,7 +223,7 @@ On macOS, `bge` uses ONNX Runtime's CPU provider for its single 256-pixel tile. 
 - `MLProgram` model format, and `CPUAndGPU` compute units. The Neural Engine was no faster for these models.
 - Static input shapes, `FastPrediction` and low-precision accumulation on the GPU. Together with the model cache, they cut the warm load from 1.1 s to 0.3 to 0.4 s (tks98/darkroom#40).
 - A model cache under darkroom's cache folder, so later runs skip CoreML's 2 to 3 s compile (tks98/darkroom#35). The cache is keyed by the model's path, size and date.
-- A fixed batch size of 8 for `denoise` and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
+- A fixed batch size of 8 for `denoise` (1 on Macs with at most 8 GiB of physical memory in Beta 4) and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
 
 The `deconv` override is important. CoreML runs only models with fixed shapes. Without the override, ONNX Runtime ran the whole deconvolution model on the CPU, and the stage took 187 s instead of 15 s. The log still said CoreML (tks98/darkroom#43). After any change to an ONNX session, compare the time per tile in the stage log with the time before.
 
@@ -481,3 +485,77 @@ On the offline Windows 11 Enterprise LTSC x64 VM, a standard account installed B
 In a 201-entry library (one real project and 200 test records), the first thumbnail stayed blank on Builds 14 and 15. Changing the order moved the problem to the new first project. Build 16 loads the first preview when the dialog opens and the remaining previews as rows appear. After upgrading through Build 15 to 16, the first and last previews appeared, including after rapid scrolling. A broken JPEG left its own preview blank. With the exposure folder offline, M42 reopened and exported both formats byte for byte. The library record was unchanged.
 
 A new Build 16 project processed the same nine crops in 53 seconds on the VM's CPU. Its finished JPEG and TIFF matched the offline exports of the upgraded project byte for byte. Removing the app preserved the checked stack and background files, both exports, the original project record and all nine source hashes. All 514 files in the Build 16 MSI matched the staged files. These were offline, passive MSI installs with local models and catalogue data. The [candidate checks](releases/beta2-desktop-checks.md) describe the earlier builds.
+
+## Beta 4 frame review and preview rendering
+
+Compared the Phase 1 source at `2b3ceb1` with the Phase 2 release-mode workspace helper on one M1 Max, 32 GiB, local APFS. The [audit fixtures and reproduction steps](beta-4-audit.md#repeating-the-measurements) describe the synthetic inputs. These measurements cover the Rust helper and the local caller. They exclude native display, input handling and slider delays. Installed Windows and Linux performance remains unmeasured.
+
+### Frame inspection
+
+Windows requests a summary and Linux requests three sample images. Both can subsequently request a complete contact sheet. The first pass now builds the cards while the calibrated luminance is in memory. The clients still receive only the requested detail. Opening Review repeats discovery, header and calibration checks. A cache hit avoids decoding all the exposures and repeating star detection. Mac already requests a complete first scan.
+
+The [review cache](../src/import/review.rs) keeps one replaceable `frame-review.bin` in the local Darkroom cache. This file contains small monochrome JPEGs and captions including observation timestamps and quality warnings. It omits file paths and raw FITS headers. It can remain after closing the app. Delete it with the app closed to clear those previews. The input folder, master files, project and saved versions do not depend on it.
+
+The entry is limited to 48 MiB and 4,096 frames. The ordered light group includes excluded frames. Source metadata, file change stamps and the matched master fingerprint bind the sheet to the reviewed inputs. This does not hash every light's pixels. A filesystem that conceals all changes to identity and timestamps can defeat metadata-based invalidation. Missing, mismatched or damaged entries fall back to inspection. The cache never authorizes a stack, a recovery or a saved edit. The [desktop smoke test](../tests/desktop_smoke.py) exercises the helper across processes.
+
+| Frames | Operation | Phase 1 seconds | Phase 2 seconds | Phase 1 peak MiB | Phase 2 peak MiB |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 1,500 | Initial scan | 3.94 | 3.92 | 277 | 293 |
+| 1,500 | Open Review | 3.57 | 0.26 | 332 | 48 |
+| 3,000 | Initial scan | 8.53 | 8.38 | 278 | 318 |
+| 3,000 | Open Review | 7.96 | 0.56 | 415 | 83 |
+
+At 1,500 frames these are medians of four paired sequences in alternating build order, two starting with summary and two with samples. Review cache hits ranged from 0.25 to 1.84 seconds. At 3,000 frames these are single samples → review sequences on the same files. Every compared response matched byte for byte. These APFS clones isolate repeated processing and cannot characterize an external drive.
+
+The first scan still costs more memory even if Review is skipped. Writing the sheet one card at a time reduced the 3,000-frame initial peak from 359 MiB in the first prototype to 318 MiB. The full 31.79 MiB review response still crosses the client boundary. The next check is time to the first visible card and memory in the native client.
+
+### Editing
+
+The shared editor keeps the decoded intermediate images for the duration of one request. Each look starts with the same source pixels. The source hashes from the project revision are checked against the finish record and verified again before returning a re-rendered gallery. The HDR guided filter reuses its moment buffers for the linear coefficients. The [filter regression](../src/finish.rs) compares the result bit for bit with separate buffers.
+
+Fresh helpers on a synthetic 2,160 × 3,840 image, with one warm-up discarded. Median times use six trials per preview and three for the gallery. Peak resident memory comes from separate single calls.
+
+| Operation | Phase 1 ms | Phase 2 ms | Phase 1 MiB | Phase 2 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| Midtone | 327 | 282 | 427 | 396 |
+| Compare to original | 367 | 324 | 430 | 397 |
+| Background light | 198 | 200 | 300 | 301 |
+| Five looks | 897 | 626 | 746 | 618 |
+
+Opening the editor and changing the background alone were effectively unchanged. Synthetic comparison, mask-free previews, both galleries including a cropped selective edit, JPEG and TIFF exports matched exactly.
+
+For the Mac worker, the reference already passes through TIFF16 rounding. Storing the rounded samples directly reduces the reference from 12 to 6 bytes per pixel. The two masks still use 8 bytes per pixel combined. The 192 MiB retained-pixel budget now covers up to 14,380,470 pixels, previously 10,066,329. Larger frames still render without reuse. This budget does not include transient rendering buffers.
+
+| Alternating background light, reused worker | Phase 1 median ms | Phase 2 median ms |
+| --- | ---: | ---: |
+| 2,160 × 3,840 | 62.2 | 50.5 |
+| 2,456 × 4,096 | 73.9 | 61.0 |
+| 2,460 × 4,096 | 297.0 | 61.4 |
+
+Each row used a discarded warm-up and 12 pairs of fresh and reused workers, alternating order. Both settings produced distinct TIFFs. Those TIFFs matched across builds, fresh and reused workers, and the shared full-resolution export.
+
+### Real project checks
+
+These are single baseline-first observations on isolated copies of existing QA projects with stars kept. They indicate the scale of the change. They cannot establish a general speedup across machines.
+
+| Five-look gallery | Phase 1 ms | Phase 2 ms | Phase 1 MiB | Phase 2 MiB |
+| --- | ---: | ---: | ---: | ---: |
+| M31 | 1,321 | 1,141 | 667 | 577 |
+| M42 | 1,163 | 936 | 592 | 511 |
+| M81 | 1,721 | 1,358 | 912 | 810 |
+| M110 | 1,642 | 1,324 | 855 | 753 |
+
+On all four targets the gallery images, comparison and mask preview responses matched the baseline. Full-resolution JPEG and TIFF exports matched byte for byte after a midtone change to 0.345, background light +0.10, subject colour −0.20 and trims of 3% left and 5% bottom. Export timings varied. For example, the M31 JPEG took 596 ms before and 657 ms after in this run. No general export speedup is claimed.
+
+## Beta 4 low-memory Mac denoising
+
+The [Phase 5 checks](beta-4-audit.md#phase-5--storage-independent-calibration-and-recovery) found a low-swap termination on an 8 GiB Sonoma guest. The smaller batch limits simultaneous inference work. It does not cap total process memory. A changed batch uses a separate compiled Core ML graph and invalidates the prediction cache. Allow free disk space for compilation, intermediate images and swap.
+
+We timed a single replay per batch on the **32 GiB M1 Max** using identical colour-stage inputs, no saved prediction and stride 192. A test build selected the small batch on the larger machine. Tile time divides the denoiser loop time by the number of tiles. Load is separate. The first run for each shape may include compilation.
+
+| Field | Tiles | Session load, 8 → 1 | Mean per tile, 8 → 1 | Maximum RSS, 8 → 1 |
+|---|---:|---:|---:|---:|
+| M31 | 200 | 2.7 → 3.6 s | 65 → 99.5 ms | 2.30 → 2.14 GB |
+| M42 | 180 | 1.1 → 1.0 s | 52.2 → 56.1 ms | 1.76 → 1.76 GB |
+
+One tile costs throughput on this host. Keep eight on larger Macs. These RSS measurements exclude some GPU allocations. The guest has a virtual GPU, so its absolute timing cannot predict performance on an 8 GiB physical Mac.
