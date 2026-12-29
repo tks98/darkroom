@@ -130,7 +130,7 @@ To see exactly which subs survive registration and the quality cuts, run `darkro
 
 ## Re-running
 
-**Desktop Beta 3 uses stack algorithm 8. Projects processed with version 7 or earlier need one restack when processing reaches that stage.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
+**Desktop Beta 4 uses stack algorithm 8. Projects processed with version 7 or earlier need one restack when processing reaches that stage.** Connect the original drives for the first `darkroom run`. Darkroom then records the algorithm version, the requested settings and a checksum of `stack.fit`. A restack also reruns the downstream stages included in that command.
 
 `run` runs the stages in order and skips each stage whose output is up to date. A stage counts as up to date when all of these are true:
 

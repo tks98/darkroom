@@ -3,14 +3,14 @@
 Turn a folder of Seestar exposures into a finished deep-sky photograph. Darkroom stacks the frames, corrects uneven skies, calibrates colour against Gaia stars and reduces noise. Processing runs locally on your computer.
 
 <p align="center">
-  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.0-beta.3-build.27-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
-  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.21-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
-  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.3/Darkroom-0.1.0-beta.3-build.20-linux-amd64.deb"><img src="docs/images/button_linux_2026-12-21.svg" width="276" alt="Download Darkroom for Linux (Ubuntu DEB)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.0-beta.4-build.28-macOS-arm64-adhoc.dmg"><img src="docs/images/button_mac_2026-12-19.png" width="266" alt="Download Darkroom for Mac (DMG)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.22-win-x64.msi"><img src="docs/images/button_windows_2026-12-19.png" width="318" alt="Download Darkroom for Windows (MSI)"></a>
+  <a href="https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.0-beta.4-build.21-linux-amd64.deb"><img src="docs/images/button_linux_2026-12-21.svg" width="276" alt="Download Darkroom for Linux (Ubuntu DEB)"></a>
 </p>
 
 <p align="center">
-  Beta 3 · Apple silicon, macOS 14+ · Windows 11 x64 · Ubuntu 24.04 amd64<br>
-  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/desktop-beta.3">Release notes and checksums</a>
+  Beta 4 · Apple silicon, macOS 14+ · Windows 11 x64 · Ubuntu 24.04 amd64<br>
+  <a href="tutorials/">Tutorials</a> · <a href="docs/install.md">Installation help</a> · <a href="https://github.com/tks98/darkroom/releases/tag/desktop-beta.4">Release notes and checksums</a>
 </p>
 
 ## Example photographs
@@ -31,11 +31,11 @@ The Andromeda comparison uses one night in Seestar and three in Darkroom. Both O
 
 </details>
 
-## What’s new in Beta 3
+## What’s new in Beta 4
 
-Darkroom now rechecks the dark frame after you exclude exposures and verifies saved images before reusing them. If processing stops, you can view the last verified photograph while keeping the project available to resume. If you stop setup, Darkroom keeps files that finished downloading and passed verification.
+Darkroom can reopen frame review faster, uses less memory when building calibration files and makes it easier to edit with the keyboard. If a preview fails, you can return to your last accepted edit. On Macs with 8 GiB of memory or less, denoising uses smaller batches and may take longer.
 
-**Upgrading?** Back up your projects, library and edit history. You can still open finished photographs offline. Reprocessing an older project needs the original exposures and may take a full run. The corrected stretch can give a darker sky, especially with a custom black point. [See the changes and upgrade guide](docs/releases/desktop-beta.3.md)
+**Upgrading?** Back up your projects, library and edit history. Install under the same account. You can still open finished photographs offline. Reconnect the original drives to resume processing. [See the changes and upgrade guide](docs/releases/desktop-beta.4.md)
 
 ## Your first photograph
 

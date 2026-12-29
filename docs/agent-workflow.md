@@ -1,4 +1,4 @@
-# Agent workflow · Beta 3
+# Agent workflow · Beta 4
 
 Use the current source build or the bundled executable at `/Applications/Darkroom Beta.app/Contents/MacOS/darkroom-cli`. Quote the path in a shell. The stable v2.0.0 CLI predates MCP. The Windows MSI contains a private workspace helper. Build the [current CLI](install.md#install-from-source) separately for MCP on Windows. Mac library grants and edit history are specific to the Mac app.
 

@@ -1,6 +1,6 @@
 # Your first photograph on Ubuntu
 
-[Install Linux Beta 3](../docs/install.md#darkroom-for-linux) on Ubuntu 24.04 amd64. Open **Darkroom Beta** from Applications. Choose **Download files** if prompted. Allow about 750 MB and stay online for the first colour calibration of a new field.
+[Install Linux Beta 4](../docs/install.md#darkroom-for-linux) on Ubuntu 24.04 amd64. Open **Darkroom Beta** from Applications. Choose **Download files** if prompted. Allow about 750 MB and stay online for the first colour calibration of a new field.
 
 ## Check the field
 

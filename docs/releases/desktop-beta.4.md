@@ -1,12 +1,12 @@
-# Darkroom Desktop Beta 4 candidate
+# Darkroom Desktop Beta 4
 
-**Feature freeze.** This is a draft for testing. [Desktop Beta 3](desktop-beta.3.md) remains the public download. The candidate builds come from [8e64504](https://github.com/tks98/darkroom/tree/8e645042736b5ce4a8cbcd035d87b4a02a2a41cb).
+[Downloads and checksums](https://github.com/tks98/darkroom/releases/tag/desktop-beta.4) · [Installation and security prompts](../install.md) · [First photograph](../../tutorials/) · [Test results](beta4-desktop-checks.md)
 
-| Platform | Candidate | Requirements |
-|---|---|---|
-| Mac | Build 28, DMG | Apple silicon, macOS 14 or later. Ad hoc signed, without notarization. |
-| Windows | Build 22, MSI 0.1.22 | Windows 11 x64 and the Visual C++ v14 x64 runtime 14.44 or newer. Unsigned, per user. |
-| Linux | Build 21, DEB | Ubuntu 24.04 amd64. Unsigned. CPU inference, with Vulkan stacking on supported devices. |
+| Download | Requirements |
+| --- | --- |
+| [Mac Build 28 · DMG](https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.0-beta.4-build.28-macOS-arm64-adhoc.dmg) | Apple silicon, macOS 14 or later. Ad hoc signed, without Apple notarization. |
+| [Windows Build 22 · MSI 0.1.22](https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.22-win-x64.msi) | Windows 11 x64, Visual C++ v14 x64 runtime 14.44 or newer. Unsigned per-user installer. |
+| [Linux Build 21 · DEB](https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.0-beta.4-build.21-linux-amd64.deb) | Ubuntu 24.04 amd64. Unsigned package. Vulkan stacking where supported, CPU inference. |
 
 ## What changes for photographers
 
@@ -22,10 +22,10 @@ Close Darkroom and back up the library, project folders, named versions and orig
 
 GraXpert remains the default. Existing exports stay intact. When you reprocess on a low-memory Mac, Darkroom recomputes denoising because changing the batch can affect rounding. On the two [measured images](../history.md#beta-4-development--denoising-on-low-memory-macs), finished 16-bit TIFFs changed by at most two levels per channel.
 
-## Candidate verification
+Beta 3 stacks remain compatible. Upgrades from Beta 1 or 2 may need a full restack. Allow time and disk space for that first run.
 
-The [candidate test workflow](https://github.com/tks98/darkroom/actions/runs/52410017297) passed on all three platforms. The Mac build passed the disk image, ad hoc signature, bundled notices and helper checks. The [Windows and Ubuntu packages](https://github.com/tks98/darkroom/actions/runs/52410016988) passed their checksum checks. Compared with the Phase 4 packages, the Ubuntu GTK executable matched exactly and the helper changed. Of 514 files in the MSI cabinets, the two Windows app binaries, helper and source pointer changed. File differences alone do not establish behaviour. The earlier VM checks apply to the builds identified in the audit.
+## Source and checksums
 
-## Checks before publication
+All three installers use [8e64504](https://github.com/tks98/darkroom/tree/8e645042736b5ce4a8cbcd035d87b4a02a2a41cb). The [matching source archive](https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.0-beta.4-source.tar.gz) covers all three. The combined desktop tag includes the publication notes. Each installer includes third-party notices. The [Linux notices](https://github.com/tks98/darkroom/releases/download/desktop-beta.4/Darkroom-0.1.0-beta.4-build.21-linux-amd64-notices.tar.gz) are also available separately.
 
-The [engineering audit](../beta-4-audit.md) records measurements and their limits. Follow the [release checklist](README.md) with the final installers. Test upgrading from Beta 3 on each platform, including reopening earlier edits and versions, processing an additional night, cancelling and resuming, and checking both exports. Include a physical 8 GiB Mac in the low-memory check where available. Recheck GPU providers on supported hardware. Keep the public download links on Beta 3 until the new assets and their checksums are verified.
+Check your download against its individual `.sha256` file or [SHA256SUMS.txt](https://github.com/tks98/darkroom/releases/download/desktop-beta.4/SHA256SUMS.txt). [Stable CLI downloads](https://github.com/tks98/darkroom/releases/tag/v2.0.0) remain separate.

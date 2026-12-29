@@ -223,7 +223,7 @@ On macOS, `bge` uses ONNX Runtime's CPU provider for its single 256-pixel tile. 
 - `MLProgram` model format, and `CPUAndGPU` compute units. The Neural Engine was no faster for these models.
 - Static input shapes, `FastPrediction` and low-precision accumulation on the GPU. Together with the model cache, they cut the warm load from 1.1 s to 0.3 to 0.4 s (tks98/darkroom#40).
 - A model cache under darkroom's cache folder, so later runs skip CoreML's 2 to 3 s compile (tks98/darkroom#35). The cache is keyed by the model's path, size and date.
-- A fixed batch size of 8 for `denoise` (1 on Macs with at most 8 GiB of physical memory in Beta 4 development) and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
+- A fixed batch size of 8 for `denoise` (1 on Macs with at most 8 GiB of physical memory in Beta 4) and a dimension override of 3 for `deconv`'s symbolic batch size, one entry for each color channel of the tile.
 
 The `deconv` override is important. CoreML runs only models with fixed shapes. Without the override, ONNX Runtime ran the whole deconvolution model on the CPU, and the stage took 187 s instead of 15 s. The log still said CoreML (tks98/darkroom#43). After any change to an ONNX session, compare the time per tile in the stage log with the time before.
 

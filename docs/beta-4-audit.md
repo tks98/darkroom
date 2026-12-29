@@ -1,5 +1,7 @@
 # Beta 4 performance and usability audit
 
+[Beta 4 release notes](releases/desktop-beta.4.md) · [Final upgrade and hardware checks](releases/beta4-desktop-checks.md)
+
 **Decision.** Fix how the editors handle failed and superseded requests first. Keep the existing processing algorithms, GraXpert default and export protections. Measure the native apps before choosing a new worker architecture.
 
 The audit baseline was [Desktop Beta 3](releases/desktop-beta.3.md) at [94e5a4e](https://github.com/tks98/darkroom/tree/94e5a4ec41c96a386e37bfa80a5c058cb9629a49). The published installers remain unchanged. No Windows or Linux desktop was timed in this audit. Three reviewers separately traced the Rust engine, shared editor and Mac, and WinUI and GTK. Each challenged the others' priorities. All three agreed on the order below after reviewing the measurements.
